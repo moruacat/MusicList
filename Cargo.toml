@@ -1,0 +1,22 @@
+[package]
+name = "musiclist"
+version = "0.1.0"
+edition = "2021"
+description = "音乐节目排歌软件：分项目/节目管理播放列表与音效板，同时支持普通音乐播放器模式"
+
+[dependencies]
+eframe = "0.31.1"
+egui = "0.31.1"
+cpal = "0.15.3"
+symphonia = { version = "0.5.4", features = ["all"] }
+rfd = "0.15.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+arc-swap = "1"
+png = "0.17"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true

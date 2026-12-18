@@ -1,0 +1,387 @@
+//! 音频引擎：cpal 输出流 + 混音器（音乐通道 + 多音效通道 + 三组音量）
+
+use crate::audio::track::{render_track, TrackRuntime};
+use crate::model::TrackItem;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SizedSample};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+fn store_f32(a: &AtomicU32, v: f32) {
+    a.store(v.to_bits(), Ordering::Relaxed);
+}
+
+fn load_f32(a: &AtomicU32) -> f32 {
+    f32::from_bits(a.load(Ordering::Relaxed))
+}
+
+/// 当前音乐播放状态快照
+#[derive(Clone, Debug)]
+pub struct MusicStatus {
+    /// 绝对曲目位置（秒，含起始段偏移）
+    pub pos_sec: f64,
+    /// 曲目总时长（秒），未知为 0
+    pub duration_sec: f64,
+}
+
+struct Mixer {
+    music: Option<TrackRuntime>,
+    sfx: Vec<TrackRuntime>,
+    /// 正在淡出的旧轨道（切换/停止时避免爆音）
+    dying: Vec<TrackRuntime>,
+    music_cur: f32,
+    sfx_cur: f32,
+    master_cur: f32,
+}
+
+impl Mixer {
+    fn new() -> Self {
+        Self {
+            music: None,
+            sfx: Vec::new(),
+            dying: Vec::new(),
+            music_cur: 0.0,
+            sfx_cur: 0.0,
+            master_cur: 0.0,
+        }
+    }
+}
+
+struct EngineInner {
+    mixer: Mutex<Mixer>,
+    master_vol: AtomicU32,
+    music_vol: AtomicU32,
+    sfx_vol: AtomicU32,
+    /// 音乐自然播放结束事件（存曲目 id，0 表示无）
+    finished_event: AtomicU64,
+    sample_rate: u32,
+}
+
+/// 回调上下文：持有临时混音缓冲
+struct CallbackCtx {
+    inner: Arc<EngineInner>,
+    tmp: TmpBuffers,
+}
+
+struct TmpBuffers {
+    mus_l: Vec<f32>,
+    mus_r: Vec<f32>,
+    sfx_l: Vec<f32>,
+    sfx_r: Vec<f32>,
+}
+
+impl TmpBuffers {
+    fn new() -> Self {
+        Self {
+            mus_l: Vec::new(),
+            mus_r: Vec::new(),
+            sfx_l: Vec::new(),
+            sfx_r: Vec::new(),
+        }
+    }
+
+    fn prepare(&mut self, frames: usize) {
+        for v in [&mut self.mus_l, &mut self.mus_r, &mut self.sfx_l, &mut self.sfx_r] {
+            v.clear();
+            v.resize(frames, 0.0);
+        }
+    }
+}
+
+impl CallbackCtx {
+    fn new(inner: Arc<EngineInner>) -> Self {
+        Self {
+            inner,
+            tmp: TmpBuffers::new(),
+        }
+    }
+
+    /// 渲染一块到临时缓冲，返回平滑后的三组音量
+    fn render(&mut self, frames: usize) -> (f32, f32, f32) {
+        self.tmp.prepare(frames);
+        let inner = &self.inner;
+        let mut mixer = inner.mixer.lock().unwrap();
+        let master_target = load_f32(&inner.master_vol);
+        let music_target = load_f32(&inner.music_vol);
+        let sfx_target = load_f32(&inner.sfx_vol);
+        let rate = inner.sample_rate as f32;
+        let t = &mut self.tmp;
+
+        // 音乐通道
+        if let Some(track) = &mixer.music {
+            render_track(track, frames, rate, &mut t.mus_l, &mut t.mus_r);
+        }
+        mixer.music_cur += (music_target - mixer.music_cur) * 0.25;
+
+        // 音效通道（含淡出中的旧轨道）
+        for track in mixer.sfx.iter().chain(mixer.dying.iter()) {
+            render_track(track, frames, rate, &mut t.sfx_l, &mut t.sfx_r);
+        }
+        mixer.sfx_cur += (sfx_target - mixer.sfx_cur) * 0.25;
+        mixer.master_cur += (master_target - mixer.master_cur) * 0.25;
+
+        // 清理已结束的音乐轨道并发出事件
+        if let Some(track) = &mixer.music {
+            if track.is_finished() {
+                let id = track.id;
+                mixer.music = None;
+                inner.finished_event.store(id, Ordering::Release);
+            }
+        }
+        // 清理已结束的音效
+        mixer.sfx.retain(|t| !t.is_finished());
+        mixer.dying.retain(|t| !t.is_finished());
+
+        (mixer.music_cur, mixer.sfx_cur, mixer.master_cur)
+    }
+
+    /// 混音并写入输出设备格式
+    fn fill<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T], channels: usize) {
+        let frames = data.len() / channels.max(1);
+        if frames == 0 {
+            return;
+        }
+        let (music_cur, sfx_cur, master_cur) = self.render(frames);
+        let tmp = &self.tmp;
+        for i in 0..frames {
+            let l = ((tmp.mus_l[i] * music_cur + tmp.sfx_l[i] * sfx_cur) * master_cur).clamp(-1.0, 1.0);
+            let r = ((tmp.mus_r[i] * music_cur + tmp.sfx_r[i] * sfx_cur) * master_cur).clamp(-1.0, 1.0);
+            let base = i * channels;
+            match channels {
+                0 => {}
+                1 => {
+                    data[base] = T::from_sample((l + r) * 0.5);
+                }
+                _ => {
+                    data[base] = T::from_sample(l);
+                    data[base + 1] = T::from_sample(r);
+                    for c in 2..channels {
+                        data[base + c] = T::from_sample(0.0f32);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn build_stream<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    inner: Arc<EngineInner>,
+) -> Result<cpal::Stream, String>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let mut ctx = CallbackCtx::new(inner.clone());
+    let channels = config.channels as usize;
+    device
+        .build_output_stream(
+            config,
+            move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+                ctx.fill(data, channels);
+            },
+            |err| {
+                eprintln!("[MusicList] 音频输出流错误：{err}");
+            },
+            None,
+        )
+        .map_err(|e| format!("无法创建音频输出流：{e}"))
+}
+
+/// 音频引擎（持有 cpal 输出流）
+pub struct AudioEngine {
+    _stream: cpal::Stream,
+    inner: Arc<EngineInner>,
+    pub sample_rate: u32,
+    pub device_name: String,
+}
+
+impl AudioEngine {
+    pub fn new() -> Result<Self, String> {
+        let host = cpal::default_host();
+        let device = host
+            .default_output_device()
+            .ok_or_else(|| "未找到可用的音频输出设备".to_string())?;
+        let device_name = device.name().unwrap_or_else(|_| "未知输出设备".into());
+        let supported = device
+            .default_output_config()
+            .map_err(|e| format!("无法获取输出设备配置：{e}"))?;
+        let sample_rate = supported.sample_rate().0;
+        let sample_format = supported.sample_format();
+        let config: cpal::StreamConfig = supported.into();
+        let inner = Arc::new(EngineInner {
+            mixer: Mutex::new(Mixer::new()),
+            master_vol: AtomicU32::new(1.0f32.to_bits()),
+            music_vol: AtomicU32::new(1.0f32.to_bits()),
+            sfx_vol: AtomicU32::new(1.0f32.to_bits()),
+            finished_event: AtomicU64::new(0),
+            sample_rate,
+        });
+        let stream = match sample_format {
+            cpal::SampleFormat::F32 => build_stream::<f32>(&device, &config, inner.clone())?,
+            cpal::SampleFormat::I16 => build_stream::<i16>(&device, &config, inner.clone())?,
+            cpal::SampleFormat::U16 => build_stream::<u16>(&device, &config, inner.clone())?,
+            cpal::SampleFormat::I32 => build_stream::<i32>(&device, &config, inner.clone())?,
+            cpal::SampleFormat::F64 => build_stream::<f64>(&device, &config, inner.clone())?,
+            other => {
+                return Err(format!("不支持的输出采样格式：{other:?}"));
+            }
+        };
+        stream
+            .play()
+            .map_err(|e| format!("无法启动音频输出：{e}"))?;
+        Ok(Self {
+            _stream: stream,
+            inner,
+            sample_rate,
+            device_name,
+        })
+    }
+
+    pub fn set_master_volume(&self, v: f32) {
+        store_f32(&self.inner.master_vol, v.clamp(0.0, 1.5));
+    }
+
+    pub fn set_music_volume(&self, v: f32) {
+        store_f32(&self.inner.music_vol, v.clamp(0.0, 1.5));
+    }
+
+    pub fn set_sfx_volume(&self, v: f32) {
+        store_f32(&self.inner.sfx_vol, v.clamp(0.0, 1.5));
+    }
+
+    /// 开始播放音乐（替换当前音乐通道，旧曲目短暂淡出）
+    pub fn play_music(&self, item: &TrackItem) -> Result<(), String> {
+        let rt = TrackRuntime::start(item, self.sample_rate)?;
+        let mut mixer = self.inner.mixer.lock().unwrap();
+        if let Some(old) = mixer.music.take() {
+            old.stop_fade.store(true, Ordering::Relaxed);
+            mixer.dying.push(old);
+        }
+        mixer.music = Some(rt);
+        Ok(())
+    }
+
+    pub fn stop_music(&self) {
+        let mut mixer = self.inner.mixer.lock().unwrap();
+        if let Some(old) = mixer.music.take() {
+            old.stop_fade.store(true, Ordering::Relaxed);
+            mixer.dying.push(old);
+        }
+    }
+
+    pub fn set_music_paused(&self, paused: bool) {
+        let mixer = self.inner.mixer.lock().unwrap();
+        if let Some(t) = &mixer.music {
+            t.set_paused(paused);
+        }
+    }
+
+    pub fn seek_music(&self, abs_sec: f64) {
+        let mixer = self.inner.mixer.lock().unwrap();
+        if let Some(t) = &mixer.music {
+            t.seek(abs_sec);
+        }
+    }
+
+    /// 实时更新当前音乐的属性（音量、EQ、淡入淡出、循环）
+    pub fn update_music_params(&self, item: &TrackItem) {
+        let mixer = self.inner.mixer.lock().unwrap();
+        if let Some(t) = &mixer.music {
+            if t.id == item.id {
+                t.update_params(item);
+            }
+        }
+    }
+
+    pub fn music_status(&self) -> Option<MusicStatus> {
+        let mixer = self.inner.mixer.lock().unwrap();
+        let t = mixer.music.as_ref()?;
+        Some(MusicStatus {
+            pos_sec: t.position_sec(),
+            duration_sec: t.duration_sec,
+        })
+    }
+
+    /// 取出并清除"音乐自然播放结束"事件
+    pub fn take_finished_event(&self) -> Option<u64> {
+        let id = self.inner.finished_event.swap(0, Ordering::AcqRel);
+        if id == 0 {
+            None
+        } else {
+            Some(id)
+        }
+    }
+
+    /// 触发/停止音效（同一音效正在播放时再次触发即停止）
+    pub fn toggle_sfx(&self, item: &TrackItem) -> Result<(), String> {
+        {
+            let mut mixer = self.inner.mixer.lock().unwrap();
+            if let Some(pos) = mixer
+                .sfx
+                .iter()
+                .position(|t| t.id == item.id && !t.is_finished())
+            {
+                let t = mixer.sfx.remove(pos);
+                t.stop_fade.store(true, Ordering::Relaxed);
+                mixer.dying.push(t);
+                return Ok(());
+            }
+        }
+        let rt = TrackRuntime::start(item, self.sample_rate)?;
+        let mut mixer = self.inner.mixer.lock().unwrap();
+        if mixer.sfx.iter().any(|t| t.id == item.id) {
+            return Ok(());
+        }
+        // 同时播放的音效数量上限，避免意外堆积
+        const MAX_SFX: usize = 24;
+        if mixer.sfx.len() >= MAX_SFX {
+            return Err("同时播放的音效数量已达上限".into());
+        }
+        mixer.sfx.push(rt);
+        Ok(())
+    }
+
+    pub fn stop_sfx(&self, id: u64) {
+        let mut mixer = self.inner.mixer.lock().unwrap();
+        if let Some(pos) = mixer.sfx.iter().position(|t| t.id == id) {
+            let t = mixer.sfx.remove(pos);
+            t.stop_fade.store(true, Ordering::Relaxed);
+            mixer.dying.push(t);
+        }
+    }
+
+    pub fn stop_all_sfx(&self) {
+        let mut mixer = self.inner.mixer.lock().unwrap();
+        let drained: Vec<TrackRuntime> = mixer.sfx.drain(..).collect();
+        for t in drained {
+            t.stop_fade.store(true, Ordering::Relaxed);
+            mixer.dying.push(t);
+        }
+    }
+
+    pub fn update_sfx_params(&self, item: &TrackItem) {
+        let mixer = self.inner.mixer.lock().unwrap();
+        for t in mixer.sfx.iter() {
+            if t.id == item.id {
+                t.update_params(item);
+            }
+        }
+    }
+
+    /// 正在播放的音效：返回 (id, 播放进度 0..1)
+    pub fn sfx_playing(&self) -> Vec<(u64, f32)> {
+        let mut mixer = self.inner.mixer.lock().unwrap();
+        mixer.sfx.retain(|t| !t.is_finished());
+        mixer
+            .sfx
+            .iter()
+            .map(|t| (t.id, t.progress()))
+            .collect()
+    }
+
+    pub fn is_sfx_playing(&self, id: u64) -> bool {
+        let mixer = self.inner.mixer.lock().unwrap();
+        mixer.sfx.iter().any(|t| t.id == id && !t.is_finished())
+    }
+}

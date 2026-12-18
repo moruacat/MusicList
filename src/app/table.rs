@@ -1,0 +1,272 @@
+//! 曲目表格（播放列表 / 播放队列共用）：表头与自绘行
+
+use crate::app::theme::Palette;
+use crate::app::widgets::*;
+use crate::model::TrackItem;
+use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, Sense, Ui};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum RowAction {
+    Play(usize),
+    MoveUp(usize),
+    MoveDown(usize),
+    Duplicate(usize),
+    Delete(usize),
+}
+
+pub struct TrackCols {
+    pub idx: f32,
+    pub title: f32,
+    pub dur: f32,
+    pub vol: f32,
+    pub range: f32,
+    pub eq: f32,
+    pub fade: f32,
+    pub lp: f32,
+}
+
+pub fn track_cols(width: f32) -> TrackCols {
+    let idx = 38.0;
+    let dur = 56.0;
+    let vol = 64.0;
+    let range = 104.0;
+    let eq = 44.0;
+    let fade = 66.0;
+    let lp = 40.0;
+    let title = (width - idx - dur - vol - range - eq - fade - lp - 8.0).max(100.0);
+    TrackCols {
+        idx,
+        title,
+        dur,
+        vol,
+        range,
+        eq,
+        fade,
+        lp,
+    }
+}
+
+pub fn track_table_header(ui: &mut Ui, p: &Palette, width: f32) {
+    let cols = track_cols(width);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
+    let painter = ui.painter();
+    let font = FontId::proportional(11.5);
+    let color = p.text_tertiary;
+    let items: [(&str, f32, bool); 8] = [
+        ("#", cols.idx, false),
+        ("标题", cols.title, true),
+        ("时长", cols.dur, false),
+        ("音量", cols.vol, false),
+        ("区间", cols.range, false),
+        ("EQ", cols.eq, false),
+        ("淡入/出", cols.fade, false),
+        ("循环", cols.lp, false),
+    ];
+    let mut x = rect.left() + 4.0;
+    for (text, w, left) in items {
+        let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
+        if left {
+            painter.text(
+                pos2(r.left() + 6.0, r.center().y),
+                Align2::LEFT_CENTER,
+                text,
+                font.clone(),
+                color,
+            );
+        } else {
+            painter.text(r.center(), Align2::CENTER_CENTER, text, font.clone(), color);
+        }
+        x += w;
+    }
+}
+
+fn cell_text(
+    painter: &egui::Painter,
+    rect: Rect,
+    x: f32,
+    w: f32,
+    text: &str,
+    font: FontId,
+    color: Color32,
+) {
+    let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
+    painter.text(r.center(), Align2::CENTER_CENTER, text, font, color);
+}
+
+pub struct RowHit {
+    pub clicked: bool,
+    pub double_clicked: bool,
+}
+
+/// 绘制一行曲目，右键菜单动作写入 actions
+pub fn track_row(
+    ui: &mut Ui,
+    p: &Palette,
+    width: f32,
+    item: &TrackItem,
+    index: usize,
+    is_playing: bool,
+    is_paused: bool,
+    selected: bool,
+    actions: &mut Vec<RowAction>,
+) -> RowHit {
+    let cols = track_cols(width);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+    let clicked = resp.clicked();
+    let double = resp.double_clicked();
+    let hovered = resp.hovered();
+    let painter = ui.painter();
+    let radius = CornerRadius::same(6);
+    if selected {
+        painter.rect_filled(rect, radius, p.selection);
+    } else if hovered {
+        painter.rect_filled(rect, radius, p.hover);
+    }
+    if is_playing {
+        let bar = Rect::from_min_size(
+            pos2(rect.left() + 1.0, rect.top() + 6.0),
+            vec2(3.0, rect.height() - 12.0),
+        );
+        painter.rect_filled(bar, CornerRadius::same(2), p.accent);
+    }
+
+    let mut x = rect.left() + 4.0;
+    // 序号 / 播放指示
+    let idx_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.idx, rect.height()));
+    if is_playing {
+        paint_icon(
+            painter,
+            Rect::from_center_size(idx_rect.center(), vec2(11.0, 11.0)),
+            if is_paused { Icon::Pause } else { Icon::Play },
+            p.accent,
+        );
+    } else {
+        painter.text(
+            idx_rect.center(),
+            Align2::CENTER_CENTER,
+            format!("{}", index + 1),
+            FontId::proportional(12.0),
+            p.text_tertiary,
+        );
+    }
+    x += cols.idx;
+
+    // 标题（单行截断）
+    let title_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.title, rect.height()));
+    let title_color = if is_playing { p.accent } else { p.text };
+    let clipped = painter.with_clip_rect(title_rect.shrink2(vec2(0.0, 2.0)));
+    let g = clipped.layout_no_wrap(item.title.clone(), FontId::proportional(13.0), title_color);
+    clipped.galley(
+        pos2(title_rect.left() + 6.0, title_rect.center().y - g.size().y / 2.0),
+        g,
+        title_color,
+    );
+    x += cols.title;
+
+    let font = FontId::proportional(12.0);
+    let dur = item
+        .duration
+        .map(fmt_time)
+        .unwrap_or_else(|| "—".to_string());
+    cell_text(painter, rect, x, cols.dur, &dur, font.clone(), p.text_secondary);
+    x += cols.dur;
+
+    let vol = fmt_db(item.gain_db);
+    cell_text(
+        painter,
+        rect,
+        x,
+        cols.vol,
+        &vol,
+        font.clone(),
+        if item.gain_db.abs() > 0.05 {
+            p.text
+        } else {
+            p.text_tertiary
+        },
+    );
+    x += cols.vol;
+
+    let (range, range_color) = if item.has_trim() {
+        let end = item
+            .effective_end()
+            .map(fmt_time)
+            .unwrap_or_else(|| "尾".to_string());
+        (format!("{}→{}", fmt_time(item.start_time), end), p.text_secondary)
+    } else {
+        ("完整".to_string(), p.text_tertiary)
+    };
+    cell_text(painter, rect, x, cols.range, &range, font.clone(), range_color);
+    x += cols.range;
+
+    let (eq, eq_color) = if item.eq.enabled {
+        ("启用".to_string(), p.accent)
+    } else {
+        ("关".to_string(), p.text_tertiary)
+    };
+    cell_text(painter, rect, x, cols.eq, &eq, font.clone(), eq_color);
+    x += cols.eq;
+
+    let (fade, fade_color) = if item.fade_in > 0.001 || item.fade_out > 0.001 {
+        (
+            format!("{:.1}/{:.1}", item.fade_in, item.fade_out),
+            p.text_secondary,
+        )
+    } else {
+        ("—".to_string(), p.text_tertiary)
+    };
+    cell_text(painter, rect, x, cols.fade, &fade, font.clone(), fade_color);
+    x += cols.fade;
+
+    let (lp, lp_color) = if item.loop_track {
+        ("循环".to_string(), p.accent)
+    } else {
+        ("—".to_string(), p.text_tertiary)
+    };
+    cell_text(painter, rect, x, cols.lp, &lp, font, lp_color);
+
+    resp.context_menu(|ui| {
+        if ui.button("播放").clicked() {
+            actions.push(RowAction::Play(index));
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("上移").clicked() {
+            actions.push(RowAction::MoveUp(index));
+            ui.close_menu();
+        }
+        if ui.button("下移").clicked() {
+            actions.push(RowAction::MoveDown(index));
+            ui.close_menu();
+        }
+        if ui.button("复制一份").clicked() {
+            actions.push(RowAction::Duplicate(index));
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("删除").clicked() {
+            actions.push(RowAction::Delete(index));
+            ui.close_menu();
+        }
+    });
+
+    RowHit {
+        clicked,
+        double_clicked: double,
+    }
+}
+
+/// 小号空列表提示（用于卡片内部）
+pub fn inline_empty(ui: &mut Ui, icon: Icon, title: &str, desc: &str, p: &Palette) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(18.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+        ui.painter().circle_filled(rect.center(), 20.0, p.hover);
+        paint_icon(ui.painter(), rect.shrink(10.0), icon, p.text_tertiary);
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(title).size(13.0).color(p.text_secondary));
+        ui.add_space(2.0);
+        ui.label(egui::RichText::new(desc).size(11.5).color(p.text_tertiary));
+        ui.add_space(14.0);
+    });
+}

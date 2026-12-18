@@ -1,0 +1,704 @@
+//! 播放器模式主区域：播放队列 + 音乐库
+
+use crate::app::table::{inline_empty, track_row, track_table_header, RowAction};
+use crate::app::theme::Palette;
+use crate::app::widgets::*;
+use crate::app::{AddTarget, ConfirmAction, MusicListApp, ToastKind};
+use crate::controller::PlaySource;
+use crate::model::LibraryEntry;
+use egui::{
+    pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Rect, RichText, Sense,
+    Ui,
+};
+
+#[derive(Clone, Debug)]
+enum LibAction {
+    Play(String),
+    AddToQueue(String),
+    RemoveEntry(String),
+    Select(String),
+}
+
+enum QueueHeadAction {
+    Clear,
+    RemoveSelected,
+    MoveSelected(i32),
+    AddFiles,
+    AddFolder,
+}
+
+struct LibCols {
+    title: f32,
+    artist: f32,
+    album: f32,
+    dur: f32,
+    folder: f32,
+}
+
+fn lib_cols(width: f32) -> LibCols {
+    let dur = 56.0;
+    let folder = 96.0;
+    let artist = 120.0;
+    let album = 110.0;
+    let title = (width - dur - folder - artist - album - 12.0).max(100.0);
+    LibCols {
+        title,
+        artist,
+        album,
+        dur,
+        folder,
+    }
+}
+
+fn library_header(ui: &mut Ui, p: &Palette, width: f32) {
+    let cols = lib_cols(width);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
+    let painter = ui.painter();
+    let font = FontId::proportional(11.5);
+    let color = p.text_tertiary;
+    let items: [(&str, f32, bool); 5] = [
+        ("标题", cols.title, true),
+        ("艺术家", cols.artist, true),
+        ("专辑", cols.album, true),
+        ("时长", cols.dur, false),
+        ("文件夹", cols.folder, true),
+    ];
+    let mut x = rect.left() + 4.0;
+    for (text, w, left) in items {
+        let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
+        if left {
+            painter.text(
+                pos2(r.left() + 6.0, r.center().y),
+                Align2::LEFT_CENTER,
+                text,
+                font.clone(),
+                color,
+            );
+        } else {
+            painter.text(r.center(), Align2::CENTER_CENTER, text, font.clone(), color);
+        }
+        x += w;
+    }
+}
+
+fn cell_clipped(
+    painter: &egui::Painter,
+    rect: Rect,
+    x: f32,
+    w: f32,
+    text: &str,
+    color: Color32,
+) {
+    let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
+    let clipped = painter.with_clip_rect(r.shrink2(vec2(4.0, 2.0)));
+    let g = clipped.layout_no_wrap(text.to_string(), FontId::proportional(12.5), color);
+    clipped.galley(
+        pos2(r.left() + 6.0, r.center().y - g.size().y / 2.0),
+        g,
+        color,
+    );
+}
+
+struct LibHit {
+    clicked: bool,
+    double_clicked: bool,
+}
+
+fn library_row(
+    ui: &mut Ui,
+    p: &Palette,
+    width: f32,
+    entry: &LibraryEntry,
+    playing: bool,
+    selected: bool,
+    actions: &mut Vec<LibAction>,
+) -> LibHit {
+    let cols = lib_cols(width);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
+    let clicked = resp.clicked();
+    let double = resp.double_clicked();
+    let hovered = resp.hovered();
+    let painter = ui.painter();
+    let radius = CornerRadius::same(6);
+    if selected {
+        painter.rect_filled(rect, radius, p.selection);
+    } else if hovered {
+        painter.rect_filled(rect, radius, p.hover);
+    }
+    if playing {
+        let bar = Rect::from_min_size(
+            pos2(rect.left() + 1.0, rect.top() + 5.0),
+            vec2(3.0, rect.height() - 10.0),
+        );
+        painter.rect_filled(bar, CornerRadius::same(2), p.accent);
+        paint_icon(
+            painter,
+            Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(11.0, 11.0)),
+            Icon::Play,
+            p.accent,
+        );
+    }
+    let mut x = rect.left() + 4.0;
+    let title_color = if playing { p.accent } else { p.text };
+    cell_clipped(painter, rect, x, cols.title, &entry.title, title_color);
+    x += cols.title;
+    let artist = if entry.artist.is_empty() { "—" } else { &entry.artist };
+    cell_clipped(
+        painter,
+        rect,
+        x,
+        cols.artist,
+        artist,
+        if entry.artist.is_empty() { p.text_tertiary } else { p.text_secondary },
+    );
+    x += cols.artist;
+    let album = if entry.album.is_empty() { "—" } else { &entry.album };
+    cell_clipped(
+        painter,
+        rect,
+        x,
+        cols.album,
+        album,
+        if entry.album.is_empty() { p.text_tertiary } else { p.text_secondary },
+    );
+    x += cols.album;
+    let dur = entry
+        .duration
+        .map(fmt_time)
+        .unwrap_or_else(|| "—".to_string());
+    let dur_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.dur, rect.height()));
+    painter.text(
+        dur_rect.center(),
+        Align2::CENTER_CENTER,
+        dur,
+        FontId::proportional(12.0),
+        p.text_secondary,
+    );
+    x += cols.dur;
+    let folder = crate::app::sidebar::folder_display_name(&entry.folder);
+    cell_clipped(painter, rect, x, cols.folder, &folder, p.text_tertiary);
+
+    let path = entry.path.clone();
+    resp.context_menu(|ui| {
+        if ui.button("立即播放").clicked() {
+            actions.push(LibAction::Play(path.clone()));
+            ui.close_menu();
+        }
+        if ui.button("添加到队列").clicked() {
+            actions.push(LibAction::AddToQueue(path.clone()));
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("从音乐库移除").clicked() {
+            actions.push(LibAction::RemoveEntry(path.clone()));
+            ui.close_menu();
+        }
+    });
+
+    LibHit {
+        clicked,
+        double_clicked: double,
+    }
+}
+
+impl MusicListApp {
+    pub fn ui_player_mode(&mut self, ui: &mut Ui) {
+        let p = self.p;
+        let avail_w = (ui.available_width() - 28.0).max(360.0);
+        let avail_h = (ui.available_height() - 12.0).max(240.0);
+        let queue_h = (avail_h * 0.44).clamp(140.0, (avail_h - 140.0).max(140.0));
+        let lib_h = (avail_h - queue_h - 10.0).max(120.0);
+
+        ui.add_space(8.0);
+
+        let now = self.controller.now.clone();
+        let paused = self.controller.paused;
+        let playing_item = match now.as_ref().map(|n| &n.source) {
+            Some(PlaySource::Player { .. }) => now.as_ref().map(|n| n.item_id),
+            _ => None,
+        };
+        let playing_index = match now.as_ref().map(|n| &n.source) {
+            Some(PlaySource::Player { index }) => Some(*index),
+            _ => None,
+        };
+
+        let mut row_actions: Vec<RowAction> = Vec::new();
+        let mut head_actions: Vec<QueueHeadAction> = Vec::new();
+        let mut select_after_click: Option<u64> = None;
+
+        // ---------- 播放队列卡片 ----------
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            Frame::new()
+                .fill(p.card_bg)
+                .stroke(egui::Stroke::new(1.0_f32, p.border))
+                .corner_radius(CornerRadius::same(8))
+                .show(ui, |ui| {
+                    ui.set_min_size(vec2(avail_w, queue_h));
+                    ui.set_max_size(vec2(avail_w, queue_h));
+                    ui.vertical(|ui| {
+                    ui.set_width(avail_w);
+                    let queue = &self.data.player.queue;
+                    let total_dur: f64 = queue.iter().filter_map(|t| t.clip_len()).sum();
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        ui.label(RichText::new("播放队列").size(14.0).strong().color(p.text));
+                        ui.label(
+                            RichText::new(format!("{} 首 · {}", queue.len(), fmt_time(total_dur)))
+                                .size(11.5)
+                                .color(p.text_tertiary),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_space(12.0);
+                            if btn_small(ui, "清空队列", &p).clicked() {
+                                head_actions.push(QueueHeadAction::Clear);
+                            }
+                            if btn_small(ui, "移除选中", &p).clicked() {
+                                head_actions.push(QueueHeadAction::RemoveSelected);
+                            }
+                            if btn_small(ui, "下移", &p).clicked() {
+                                head_actions.push(QueueHeadAction::MoveSelected(1));
+                            }
+                            if btn_small(ui, "上移", &p).clicked() {
+                                head_actions.push(QueueHeadAction::MoveSelected(-1));
+                            }
+                            if btn_primary(ui, "＋ 添加文件", &p).clicked() {
+                                head_actions.push(QueueHeadAction::AddFiles);
+                            }
+                            if btn(ui, "添加文件夹", &p).clicked() {
+                                head_actions.push(QueueHeadAction::AddFolder);
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    hline(ui, &p);
+                    let inner_w = (avail_w - 20.0).max(300.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        track_table_header(ui, &p, inner_w);
+                    });
+                    hline(ui, &p);
+                    let scroll_h = (queue_h - 108.0).max(50.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("queue_scroll")
+                        .max_height(scroll_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if queue.is_empty() {
+                                inline_empty(
+                                    ui,
+                                    Icon::Music,
+                                    "播放队列是空的",
+                                    "在下方音乐库中双击曲目，或点击「添加文件」/ 把音频拖进窗口",
+                                    &p,
+                                );
+                            } else {
+                                for (i, item) in queue.iter().enumerate() {
+                                    let is_playing = playing_item == Some(item.id);
+                                    let selected = self.selected_item == Some(item.id);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(10.0);
+                                        let hit = track_row(
+                                            ui,
+                                            &p,
+                                            inner_w,
+                                            item,
+                                            i,
+                                            is_playing,
+                                            paused,
+                                            selected,
+                                            &mut row_actions,
+                                        );
+                                        if hit.clicked {
+                                            select_after_click = Some(item.id);
+                                        }
+                                        if hit.double_clicked {
+                                            row_actions.push(RowAction::Play(i));
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    ui.add_space(4.0);
+                    hline(ui, &p);
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "共 {} 首 · 总时长 {}",
+                                queue.len(),
+                                fmt_time(total_dur)
+                            ))
+                            .size(11.5)
+                            .color(p.text_tertiary),
+                        );
+                        if let Some(idx) = playing_index {
+                            if idx < queue.len() {
+                                ui.label(
+                                    RichText::new(format!("· 正在播放第 {} 首", idx + 1))
+                                        .size(11.5)
+                                        .color(p.accent),
+                                );
+                            }
+                        }
+                    });
+                    });
+                });
+        });
+
+        ui.add_space(10.0);
+
+        // ---------- 音乐库卡片 ----------
+        let mut lib_actions: Vec<LibAction> = Vec::new();
+        let mut lib_head: Vec<&'static str> = Vec::new();
+
+        let selected_folder = self.selected_folder.clone();
+        let search = self.search.trim().to_lowercase();
+        let filtered: Vec<usize> = self
+            .data
+            .player
+            .library
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                if let Some(folder) = &selected_folder {
+                    if &e.folder != folder {
+                        return false;
+                    }
+                }
+                if !search.is_empty() {
+                    let hay = format!(
+                        "{} {} {} {}",
+                        e.title.to_lowercase(),
+                        e.artist.to_lowercase(),
+                        e.album.to_lowercase(),
+                        e.path.to_lowercase()
+                    );
+                    if !hay.contains(&search) {
+                        return false;
+                    }
+                }
+                true
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let total_lib = self.data.player.library.len();
+        let playing_path: Option<String> = playing_item
+            .and_then(|id| self.data.player.queue.iter().find(|t| t.id == id))
+            .map(|t| t.path.to_string_lossy().to_string());
+        let library_selected = self.library_selected.clone();
+
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            Frame::new()
+                .fill(p.card_bg)
+                .stroke(egui::Stroke::new(1.0_f32, p.border))
+                .corner_radius(CornerRadius::same(8))
+                .show(ui, |ui| {
+                    ui.set_min_size(vec2(avail_w, lib_h));
+                    ui.set_max_size(vec2(avail_w, lib_h));
+                    ui.vertical(|ui| {
+                    ui.set_width(avail_w);
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        ui.label(RichText::new("音乐库").size(14.0).strong().color(p.text));
+                        ui.label(
+                            RichText::new(format!("{} / {} 首", filtered.len(), total_lib))
+                                .size(11.5)
+                                .color(p.text_tertiary),
+                        );
+                        ui.add_space(8.0);
+                        let search_resp = ui.add(
+                            egui::TextEdit::singleline(&mut self.search)
+                                .hint_text("搜索标题 / 艺术家 / 专辑")
+                                .desired_width(170.0),
+                        );
+                        let _ = search_resp;
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_space(12.0);
+                            if btn(ui, "立即播放", &p).clicked() {
+                                lib_head.push("play_selected");
+                            }
+                            if btn(ui, "添加到队列", &p).clicked() {
+                                lib_head.push("add_selected");
+                            }
+                            if btn(ui, "＋ 添加文件夹", &p).clicked() {
+                                lib_head.push("add_folder");
+                            }
+                            if btn(ui, "＋ 添加文件", &p).clicked() {
+                                lib_head.push("add_files");
+                            }
+                        });
+                    });
+                    ui.add_space(6.0);
+                    hline(ui, &p);
+                    let inner_w = (avail_w - 20.0).max(300.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        library_header(ui, &p, inner_w);
+                    });
+                    hline(ui, &p);
+                    let scroll_h = (lib_h - 112.0).max(50.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("library_scroll")
+                        .max_height(scroll_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            if total_lib == 0 {
+                                if self.data.player.folders.is_empty() {
+                                    inline_empty(
+                                        ui,
+                                        Icon::Folder,
+                                        "音乐库是空的",
+                                        "点击「添加文件夹」扫描本地音乐，或直接添加音频文件到队列",
+                                        &p,
+                                    );
+                                } else {
+                                    inline_empty(
+                                        ui,
+                                        Icon::Search,
+                                        "正在等待扫描结果",
+                                        "扫描完成后音乐会自动出现在这里，也可以在左侧重新扫描",
+                                        &p,
+                                    );
+                                }
+                            } else if filtered.is_empty() {
+                                inline_empty(
+                                    ui,
+                                    Icon::Search,
+                                    "没有匹配的曲目",
+                                    "换个关键词，或在左侧选择「全部音乐」",
+                                    &p,
+                                );
+                            } else {
+                                for &idx in &filtered {
+                                    let entry = &self.data.player.library[idx];
+                                    let is_playing = playing_path
+                                        .as_deref()
+                                        .map(|pp| pp == entry.path)
+                                        .unwrap_or(false);
+                                    let selected = library_selected
+                                        .as_deref()
+                                        .map(|sp| sp == entry.path)
+                                        .unwrap_or(false);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(10.0);
+                                        let hit = library_row(
+                                            ui,
+                                            &p,
+                                            inner_w,
+                                            entry,
+                                            is_playing,
+                                            selected,
+                                            &mut lib_actions,
+                                        );
+                                        if hit.clicked {
+                                            lib_actions.push(LibAction::Select(entry.path.clone()));
+                                        }
+                                        if hit.double_clicked {
+                                            lib_actions.push(LibAction::Play(entry.path.clone()));
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    });
+                });
+        });
+
+        // 应用队列交互
+        if let Some(id) = select_after_click {
+            self.selected_item = Some(id);
+        }
+        for a in head_actions {
+            self.apply_queue_head_action(a);
+        }
+        self.apply_queue_row_actions(row_actions);
+        self.apply_lib_actions(lib_actions, lib_head);
+    }
+
+    fn apply_queue_head_action(&mut self, action: QueueHeadAction) {
+        match action {
+            QueueHeadAction::Clear => {
+                if self.data.player.queue.is_empty() {
+                    return;
+                }
+                self.open_confirm(
+                    "清空播放队列",
+                    "确定清空播放队列吗？不会删除音乐库中的曲目。",
+                    "清空",
+                    ConfirmAction::ClearQueue,
+                );
+            }
+            QueueHeadAction::RemoveSelected => {
+                let Some(sel) = self.selected_item else {
+                    self.show_toast(ToastKind::Info, "请先在队列中选择一首曲目");
+                    return;
+                };
+                let Some(idx) = self.data.player.queue.iter().position(|t| t.id == sel) else {
+                    return;
+                };
+                self.delete_queue_item(idx);
+            }
+            QueueHeadAction::MoveSelected(delta) => {
+                let Some(sel) = self.selected_item else {
+                    self.show_toast(ToastKind::Info, "请先在队列中选择一首曲目");
+                    return;
+                };
+                let Some(idx) = self.data.player.queue.iter().position(|t| t.id == sel) else {
+                    return;
+                };
+                self.move_queue_item(idx, delta);
+            }
+            QueueHeadAction::AddFiles => self.pick_files(AddTarget::Queue),
+            QueueHeadAction::AddFolder => self.pick_folder(AddTarget::Queue),
+        }
+    }
+
+    fn apply_queue_row_actions(&mut self, actions: Vec<RowAction>) {
+        for action in actions {
+            match action {
+                RowAction::Play(i) => {
+                    if let Some(id) = self.data.player.queue.get(i).map(|t| t.id) {
+                        self.selected_item = Some(id);
+                    }
+                    self.controller
+                        .play_player(self.engine.as_ref(), &self.data, i);
+                }
+                RowAction::MoveUp(i) => self.move_queue_item(i, -1),
+                RowAction::MoveDown(i) => self.move_queue_item(i, 1),
+                RowAction::Duplicate(i) => self.duplicate_queue_item(i),
+                RowAction::Delete(i) => self.delete_queue_item(i),
+            }
+        }
+    }
+
+    pub fn move_queue_item(&mut self, index: usize, delta: i32) {
+        let len = self.data.player.queue.len() as i32;
+        let target = index as i32 + delta;
+        if target < 0 || target >= len {
+            return;
+        }
+        self.data.player.queue.swap(index, target as usize);
+        self.mark_dirty();
+        self.sync_playback_index();
+    }
+
+    fn duplicate_queue_item(&mut self, index: usize) {
+        if index >= self.data.player.queue.len() {
+            return;
+        }
+        let new_id = self.data.new_id();
+        let mut copy = self.data.player.queue[index].clone();
+        copy.id = new_id;
+        copy.title = format!("{} (副本)", copy.title);
+        self.data.player.queue.insert(index + 1, copy);
+        self.mark_dirty();
+        self.sync_playback_index();
+    }
+
+    fn delete_queue_item(&mut self, index: usize) {
+        if index >= self.data.player.queue.len() {
+            return;
+        }
+        let removed = self.data.player.queue.remove(index);
+        self.controller
+            .on_item_removed(self.engine.as_ref(), removed.id);
+        if self.selected_item == Some(removed.id) {
+            self.selected_item = None;
+        }
+        self.mark_dirty();
+        self.sync_playback_index();
+    }
+
+    fn apply_lib_actions(&mut self, actions: Vec<LibAction>, head: Vec<&'static str>) {
+        for a in actions {
+            match a {
+                LibAction::Select(path) => {
+                    self.library_selected = Some(path);
+                    self.selected_item = None;
+                }
+                LibAction::Play(path) => self.play_library_path(&path),
+                LibAction::AddToQueue(path) => {
+                    if let Some(entry) = self
+                        .data
+                        .player
+                        .library
+                        .iter()
+                        .find(|e| e.path == path)
+                        .cloned()
+                    {
+                        self.add_library_to_queue(vec![entry], false);
+                    }
+                }
+                LibAction::RemoveEntry(path) => {
+                    self.data.player.library.retain(|e| e.path != path);
+                    if self.library_selected.as_deref() == Some(path.as_str()) {
+                        self.library_selected = None;
+                    }
+                    self.mark_dirty();
+                }
+            }
+        }
+        for h in head {
+            match h {
+                "add_files" => self.pick_files(AddTarget::Queue),
+                "add_folder" => self.add_library_folder(),
+                "add_selected" => {
+                    if let Some(path) = self.library_selected.clone() {
+                        if let Some(entry) = self
+                            .data
+                            .player
+                            .library
+                            .iter()
+                            .find(|e| e.path == path)
+                            .cloned()
+                        {
+                            self.add_library_to_queue(vec![entry], false);
+                        }
+                    } else {
+                        self.show_toast(ToastKind::Info, "请先在音乐库中选择一首曲目");
+                    }
+                }
+                "play_selected" => {
+                    if let Some(path) = self.library_selected.clone() {
+                        self.play_library_path(&path);
+                    } else {
+                        self.show_toast(ToastKind::Info, "请先在音乐库中选择一首曲目");
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn play_library_path(&mut self, path: &str) {
+        // 队列中已有相同路径则直接播放，否则加入队列后播放
+        if let Some(idx) = self
+            .data
+            .player
+            .queue
+            .iter()
+            .position(|t| t.path.to_string_lossy() == path)
+        {
+            if let Some(id) = self.data.player.queue.get(idx).map(|t| t.id) {
+                self.selected_item = Some(id);
+            }
+            self.controller
+                .play_player(self.engine.as_ref(), &self.data, idx);
+            return;
+        }
+        if let Some(entry) = self
+            .data
+            .player
+            .library
+            .iter()
+            .find(|e| e.path == path)
+            .cloned()
+        {
+            self.add_library_to_queue(vec![entry], true);
+        }
+    }
+}

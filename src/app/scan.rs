@@ -1,0 +1,106 @@
+//! 音乐库后台扫描与曲目探测
+
+use crate::audio::decode::{is_audio_file, probe_meta};
+use crate::model::LibraryEntry;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender};
+
+/// 递归收集文件夹内的音频文件（不跟随符号链接，避免循环）
+pub fn collect_audio_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            collect_audio_files(&path, out);
+        } else if ft.is_file() && is_audio_file(&path) {
+            out.push(path);
+        }
+    }
+}
+
+pub enum ScanMsg {
+    Entry(LibraryEntry),
+    Done,
+}
+
+pub struct ScanState {
+    pub rx: Option<Receiver<ScanMsg>>,
+    pub running: bool,
+    pub scanned: usize,
+}
+
+impl ScanState {
+    pub fn new() -> Self {
+        Self {
+            rx: None,
+            running: false,
+            scanned: 0,
+        }
+    }
+}
+
+/// 后台扫描多个文件夹，逐个发送音乐库条目
+pub fn spawn_scan(folders: Vec<String>, tx: Sender<ScanMsg>) {
+    std::thread::spawn(move || {
+        for folder in folders {
+            let root = PathBuf::from(&folder);
+            if !root.is_dir() {
+                continue;
+            }
+            let mut files = Vec::new();
+            collect_audio_files(&root, &mut files);
+            files.sort();
+            for path in files {
+                let meta = probe_meta(&path);
+                let file_stem = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "未知曲目".to_string());
+                let (title, artist, album, duration) = match meta {
+                    Ok(m) => (
+                        m.title.unwrap_or_else(|| file_stem.clone()),
+                        m.artist.unwrap_or_default(),
+                        m.album.unwrap_or_default(),
+                        m.duration,
+                    ),
+                    Err(_) => (file_stem, String::new(), String::new(), None),
+                };
+                let entry = LibraryEntry {
+                    path: path.to_string_lossy().to_string(),
+                    title,
+                    artist,
+                    album,
+                    duration,
+                    folder: folder.clone(),
+                };
+                if tx.send(ScanMsg::Entry(entry)).is_err() {
+                    return;
+                }
+            }
+        }
+        let _ = tx.send(ScanMsg::Done);
+    });
+}
+
+/// 异步探测任务：添加曲目后回填时长与标签
+pub struct ProbeMsg {
+    pub id: u64,
+    pub duration: Option<f64>,
+    pub title: Option<String>,
+}
+
+pub fn spawn_probe(id: u64, path: PathBuf, tx: Sender<ProbeMsg>) {
+    std::thread::spawn(move || {
+        if let Ok(meta) = probe_meta(&path) {
+            let _ = tx.send(ProbeMsg {
+                id,
+                duration: meta.duration,
+                title: meta.title,
+            });
+        }
+    });
+}
