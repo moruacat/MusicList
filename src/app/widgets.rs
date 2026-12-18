@@ -17,8 +17,10 @@ pub enum Icon {
     Next,
     Plus,
     Close,
+    ChevronUp,
     ChevronDown,
     ChevronRight,
+    Grip,
     Folder,
     Music,
     Settings,
@@ -105,6 +107,25 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             let h = s * 0.26;
             painter.line_segment([pos2(c.x - h, c.y - h * 0.5), pos2(c.x, c.y + h * 0.5)], stroke);
             painter.line_segment([pos2(c.x, c.y + h * 0.5), pos2(c.x + h, c.y - h * 0.5)], stroke);
+        }
+        Icon::ChevronUp => {
+            let h = s * 0.26;
+            painter.line_segment([pos2(c.x - h, c.y + h * 0.5), pos2(c.x, c.y - h * 0.5)], stroke);
+            painter.line_segment([pos2(c.x, c.y - h * 0.5), pos2(c.x + h, c.y + h * 0.5)], stroke);
+        }
+        Icon::Grip => {
+            for row in 0..3 {
+                for col in 0..2 {
+                    painter.circle_filled(
+                        pos2(
+                            c.x - s * 0.1 + col as f32 * s * 0.2,
+                            c.y - s * 0.2 + row as f32 * s * 0.2,
+                        ),
+                        (s * 0.065).max(1.0),
+                        color,
+                    );
+                }
+            }
         }
         Icon::ChevronRight => {
             let h = s * 0.26;
@@ -350,6 +371,10 @@ pub fn btn(ui: &mut Ui, text: &str, p: &Palette) -> Response {
 
 pub fn btn_primary(ui: &mut Ui, text: &str, p: &Palette) -> Response {
     text_button_impl(ui, text, p, BtnStyle::Primary, 30.0)
+}
+
+pub fn btn_primary_small(ui: &mut Ui, text: &str, p: &Palette) -> Response {
+    text_button_impl(ui, text, p, BtnStyle::Primary, 24.0)
 }
 
 pub fn btn_danger(ui: &mut Ui, text: &str, p: &Palette) -> Response {

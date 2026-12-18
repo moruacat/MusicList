@@ -1,107 +1,96 @@
-//! 项目模式主区域：播放列表 + 音效板
+//! 项目模式主区域：播放列表（支持音乐组）+ 下方属性面板（音效板在右侧面板）
 
 use crate::app::table::{inline_empty, track_row, track_table_header, RowAction};
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
-use crate::app::{AddTarget, ConfirmAction, DialogAction, MusicListApp, ToastKind};
+use crate::app::{
+    AddTarget, ConfirmAction, DialogAction, DragSource, MusicListApp, NewProjectDialog,
+    NewProjectMode,
+};
 use crate::controller::PlaySource;
-use crate::model::TrackItem;
+use crate::model::MusicGroup;
 use egui::{
     pos2, vec2, Align, Align2, CornerRadius, FontId, Frame, Layout, Rect, Response, RichText,
     Sense, Stroke, StrokeKind, Ui,
 };
+use std::collections::HashSet;
 
 enum ListHeadAction {
-    Clear,
-    RemoveSelected,
-    MoveSelected(i32),
-}
-
-enum SbAction {
     AddFiles,
     AddFolder,
-    StopAll,
-    Toggle(u64),
-    Select(u64),
+    NewGroup,
+    SetAutoNext(bool),
+    Clear,
+}
+
+enum GroupAction {
+    NewGroup,
+    ToggleAutoNext(u64, bool),
     Rename(u64),
     Delete(u64),
 }
 
-fn soundboard_button(
+/// 组头行：组名 + 组内自动下一首开关 + 右键菜单（重命名 / 删除）
+fn group_header_row(
     ui: &mut Ui,
     p: &Palette,
-    item: &TrackItem,
-    progress: Option<f32>,
-    selected: bool,
+    width: f32,
+    g: &MusicGroup,
+    actions: &mut Vec<GroupAction>,
 ) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(136.0, 58.0), Sense::click());
-    let playing = progress.is_some();
-    let hovered = resp.hovered();
-    let pressed = resp.is_pointer_button_down_on();
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
     let painter = ui.painter();
-    let radius = CornerRadius::same(8);
-    let bg = if playing {
-        p.selection
-    } else if pressed {
-        p.pressed
-    } else if hovered {
-        p.tile_hover
-    } else {
-        p.tile_bg
-    };
-    painter.rect_filled(rect, radius, bg);
-    let border = if playing || selected {
-        p.accent
-    } else {
-        p.border
-    };
+    let radius = CornerRadius::same(6);
+    painter.rect_filled(rect, radius, p.tile_bg);
     painter.rect_stroke(
         rect,
         radius,
-        Stroke::new(if playing || selected { 1.5_f32 } else { 1.0_f32 }, border),
+        Stroke::new(1.0_f32, p.border),
         StrokeKind::Inside,
     );
-    let icon_color = if playing { p.accent } else { p.text_secondary };
     paint_icon(
         painter,
-        Rect::from_min_size(pos2(rect.left() + 10.0, rect.top() + 10.0), vec2(14.0, 14.0)),
-        Icon::Sfx,
-        icon_color,
+        Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 7.0), vec2(14.0, 14.0)),
+        Icon::Folder,
+        p.accent,
     );
-    let text_rect = Rect::from_min_max(
-        pos2(rect.left() + 29.0, rect.top() + 6.0),
-        pos2(rect.right() - 8.0, rect.bottom() - 8.0),
+    let name_clip = Rect::from_min_max(
+        pos2(rect.left() + 30.0, rect.top()),
+        pos2((rect.right() - 200.0).max(rect.left() + 60.0), rect.bottom()),
     );
-    let title_color = if playing { p.accent } else { p.text };
-    let clipped = painter.with_clip_rect(text_rect);
-    let g = clipped.layout_no_wrap(item.title.clone(), FontId::proportional(12.5), title_color);
-    clipped.galley(pos2(text_rect.left(), rect.top() + 10.0), g, title_color);
-
-    if let Some(pr) = progress {
-        let bar = Rect::from_min_max(
-            pos2(rect.left() + 10.0, rect.bottom() - 8.0),
-            pos2(rect.right() - 10.0, rect.bottom() - 5.0),
-        );
-        painter.rect_filled(bar, CornerRadius::same(2), p.pressed);
-        let fill = Rect::from_min_max(
-            bar.min,
-            pos2(bar.left() + bar.width() * pr.clamp(0.0, 1.0), bar.max.y),
-        );
-        painter.rect_filled(fill, CornerRadius::same(2), p.accent);
-    } else {
-        let info = if item.loop_track {
-            format!("{} · 循环", fmt_db(item.gain_db))
-        } else {
-            fmt_db(item.gain_db)
-        };
-        painter.text(
-            pos2(rect.left() + 10.0, rect.bottom() - 16.0),
-            Align2::LEFT_CENTER,
-            info,
-            FontId::proportional(10.5),
-            p.text_tertiary,
-        );
+    let clipped = painter.with_clip_rect(name_clip);
+    let galley = clipped.layout_no_wrap(g.name.clone(), FontId::proportional(12.5), p.text);
+    clipped.galley(
+        pos2(rect.left() + 30.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        p.text,
+    );
+    // 组内自动下一首开关
+    let mut auto = g.auto_next;
+    let cb_rect = Rect::from_min_size(
+        pos2(rect.right() - 190.0, rect.center().y - 10.0),
+        vec2(180.0, 20.0),
+    );
+    let cb = ui.put(
+        cb_rect,
+        egui::Checkbox::new(
+            &mut auto,
+            RichText::new("组内自动下一首").size(12.0).color(p.text_secondary),
+        ),
+    );
+    if cb.changed() {
+        actions.push(GroupAction::ToggleAutoNext(g.id, auto));
     }
+    resp.context_menu(|ui| {
+        if ui.button("重命名音乐组").clicked() {
+            actions.push(GroupAction::Rename(g.id));
+            ui.close_menu();
+        }
+        if ui.button("删除音乐组（曲目保留）").clicked() {
+            actions.push(GroupAction::Delete(g.id));
+            ui.close_menu();
+        }
+    });
     resp
 }
 
@@ -114,11 +103,16 @@ impl MusicListApp {
                     ui,
                     Icon::Folder,
                     "还没有项目",
-                    "在左侧新建项目，然后为每个项目创建节目并编排播放列表",
+                    "新建项目时需要选择存储位置：引用模式（单个项目文件，引用原音频）或复制模式（项目文件夹，复制音频）",
                     &p,
                 );
                 if btn_primary(ui, "＋ 新建项目", &p).clicked() {
-                    self.open_input_dialog("新建项目", "输入项目名称", "", DialogAction::NewProject);
+                    self.new_project = Some(NewProjectDialog {
+                        name: String::new(),
+                        mode: NewProjectMode::File,
+                        path: String::new(),
+                        error: None,
+                    });
                 }
             });
             return;
@@ -129,7 +123,7 @@ impl MusicListApp {
                     ui,
                     Icon::Music,
                     &format!("「{}」还没有节目", project.name),
-                    "节目用于组织一场演出 / 一期节目的播放列表与音效板",
+                    "在左侧项目的节目列表末尾点击「＋ 新建节目」",
                     &p,
                 );
                 if btn_primary(ui, "＋ 新建节目", &p).clicked() {
@@ -146,37 +140,10 @@ impl MusicListApp {
         let pid = project.id;
         let gid = program.id;
 
-        // 工具栏
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.add_space(14.0);
-            ui.label(RichText::new(&project.name).size(14.0).strong().color(p.text));
-            ui.label(RichText::new("›").size(14.0).color(p.text_tertiary));
-            ui.label(RichText::new(&program.name).size(14.0).color(p.text_secondary));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(14.0);
-                if btn_primary(ui, "＋ 添加曲目", &p).clicked() {
-                    self.pick_files(AddTarget::Playlist);
-                }
-                if btn(ui, "添加文件夹", &p).clicked() {
-                    self.pick_folder(AddTarget::Playlist);
-                }
-                if btn(ui, "＋ 新建节目", &p).clicked() {
-                    self.open_input_dialog(
-                        "新建节目",
-                        "为该项目创建一个新节目",
-                        "",
-                        DialogAction::NewProgram(pid),
-                    );
-                }
-            });
-        });
-        ui.add_space(8.0);
-
-        let avail_w = (ui.available_width() - 28.0).max(360.0);
-        let avail_h = (ui.available_height() - 12.0).max(200.0);
-        let sb_h = 182.0f32.min((avail_h - 150.0).max(118.0));
-        let list_h = (avail_h - sb_h - 10.0).max(120.0);
+        let avail_w = (ui.available_width() - 24.0).max(360.0);
+        let avail_h = (ui.available_height() - 8.0).max(240.0);
+        let props_h = 320.0f32.min((avail_h * 0.5).max(240.0));
+        let list_h = (avail_h - props_h - 8.0).max(120.0);
 
         let now = self.controller.now.clone();
         let paused = self.controller.paused;
@@ -192,11 +159,16 @@ impl MusicListApp {
 
         let mut row_actions: Vec<RowAction> = Vec::new();
         let mut head_actions: Vec<ListHeadAction> = Vec::new();
+        let mut group_actions: Vec<GroupAction> = Vec::new();
         let mut select_after_click: Option<u64> = None;
+        let mut drag_start: Option<u64> = None;
+        let mut playlist_area = Rect::NOTHING;
+        let mut row_rects: Vec<(u64, Rect)> = Vec::new();
 
-        // 播放列表卡片
+        ui.add_space(8.0);
+        // ---------- 播放列表卡片 ----------
         ui.horizontal(|ui| {
-            ui.add_space(14.0);
+            ui.add_space(12.0);
             Frame::new()
                 .fill(p.card_bg)
                 .stroke(Stroke::new(1.0_f32, p.border))
@@ -205,225 +177,281 @@ impl MusicListApp {
                     ui.set_min_size(vec2(avail_w, list_h));
                     ui.set_max_size(vec2(avail_w, list_h));
                     ui.vertical(|ui| {
-                    ui.set_width(avail_w);
-                    let total_dur: f64 = program.playlist.iter().filter_map(|t| t.clip_len()).sum();
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        ui.label(RichText::new("播放列表").size(14.0).strong().color(p.text));
-                        ui.label(
-                            RichText::new(format!(
-                                "{} 首 · {}",
-                                program.playlist.len(),
-                                fmt_time(total_dur)
-                            ))
-                            .size(11.5)
-                            .color(p.text_tertiary),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add_space(12.0);
-                            if btn_small(ui, "清空列表", &p).clicked() {
-                                head_actions.push(ListHeadAction::Clear);
-                            }
-                            if btn_small(ui, "移除选中", &p).clicked() {
-                                head_actions.push(ListHeadAction::RemoveSelected);
-                            }
-                            if btn_small(ui, "下移", &p).clicked() {
-                                head_actions.push(ListHeadAction::MoveSelected(1));
-                            }
-                            if btn_small(ui, "上移", &p).clicked() {
-                                head_actions.push(ListHeadAction::MoveSelected(-1));
-                            }
-                        });
-                    });
-                    ui.add_space(6.0);
-                    hline(ui, &p);
-                    let inner_w = (avail_w - 20.0).max(300.0);
-                    ui.horizontal(|ui| {
+                        ui.set_width(avail_w);
+                        let total_dur: f64 =
+                            program.playlist.iter().filter_map(|t| t.clip_len()).sum();
                         ui.add_space(10.0);
-                        track_table_header(ui, &p, inner_w);
-                    });
-                    hline(ui, &p);
-                    let scroll_h = (list_h - 108.0).max(50.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("playlist_scroll")
-                        .max_height(scroll_h)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            if program.playlist.is_empty() {
-                                inline_empty(
-                                    ui,
-                                    Icon::Music,
-                                    "播放列表是空的",
-                                    "点击右上角「添加曲目」，或把音频文件 / 文件夹拖进窗口",
-                                    &p,
-                                );
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            ui.label(
+                                RichText::new(&project.name)
+                                    .size(13.0)
+                                    .color(p.text_secondary),
+                            );
+                            ui.label(RichText::new("›").size(13.0).color(p.text_tertiary));
+                            ui.label(RichText::new(&program.name).size(14.0).strong().color(p.text));
+                            ui.label(
+                                RichText::new(format!(
+                                    "· {} 首 · {}",
+                                    program.playlist.len(),
+                                    fmt_time(total_dur)
+                                ))
+                                .size(11.5)
+                                .color(p.text_tertiary),
+                            );
+                            ui.add_space(4.0);
+                            // 音乐列表自动下一组（没有组时显示为自动下一首）
+                            let mut list_auto = program.auto_next_group;
+                            let auto_label = if program.groups.is_empty() {
+                                "自动下一首"
                             } else {
-                                for (i, item) in program.playlist.iter().enumerate() {
-                                    let is_playing = playing_item == Some(item.id);
-                                    let selected = self.selected_item == Some(item.id);
+                                "自动下一组"
+                            };
+                            if ui
+                                .add(egui::Checkbox::new(
+                                    &mut list_auto,
+                                    RichText::new(auto_label).size(12.0).color(p.text_secondary),
+                                ))
+                                .on_hover_text("音乐列表级开关：没有音乐组时控制自动下一首，有组时控制组结束后是否自动进入下一组")
+                                .changed()
+                            {
+                                head_actions.push(ListHeadAction::SetAutoNext(list_auto));
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add_space(10.0);
+                                if btn_small(ui, "清空列表", &p).clicked() {
+                                    head_actions.push(ListHeadAction::Clear);
+                                }
+                                if btn_small(ui, "＋ 添加文件夹", &p).clicked() {
+                                    head_actions.push(ListHeadAction::AddFolder);
+                                }
+                                if btn_primary_small(ui, "＋ 添加曲目", &p).clicked() {
+                                    head_actions.push(ListHeadAction::AddFiles);
+                                }
+                                if btn_small(ui, "＋ 新建组", &p).clicked() {
+                                    head_actions.push(ListHeadAction::NewGroup);
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        hline(ui, &p);
+                        let inner_w = (avail_w - 20.0).max(300.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(10.0);
+                            track_table_header(ui, &p, inner_w);
+                        });
+                        hline(ui, &p);
+                        let scroll_h = (ui.available_height() - 32.0).max(50.0);
+                        let groups_list: Vec<(u64, String)> = program
+                            .groups
+                            .iter()
+                            .map(|g| (g.id, g.name.clone()))
+                            .collect();
+                        egui::ScrollArea::vertical()
+                            .id_salt("playlist_scroll")
+                            .max_height(scroll_h)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                playlist_area = ui.max_rect();
+                                if program.playlist.is_empty() && program.groups.is_empty() {
+                                    inline_empty(
+                                        ui,
+                                        Icon::Music,
+                                        "播放列表是空的",
+                                        "点击标题上的「添加曲目」，或把音频文件拖到播放列表（拖到右侧音效板会作为音效添加）",
+                                        &p,
+                                    );
+                                } else {
+                                    let mut rendered_groups: HashSet<u64> = HashSet::new();
+                                    let mut last_group: Option<u64> = None;
+                                    for (i, item) in program.playlist.iter().enumerate() {
+                                        if item.group_id != last_group {
+                                            if let Some(g) = item
+                                                .group_id
+                                                .and_then(|gid| program.groups.iter().find(|g| g.id == gid))
+                                            {
+                                                ui.horizontal(|ui| {
+                                                    ui.add_space(10.0);
+                                                    group_header_row(
+                                                        ui,
+                                                        &p,
+                                                        inner_w,
+                                                        g,
+                                                        &mut group_actions,
+                                                    );
+                                                });
+                                                rendered_groups.insert(g.id);
+                                            }
+                                            last_group = item.group_id;
+                                        }
+                                        let indent = if item.group_id.is_some() { 16.0 } else { 0.0 };
+                                        let is_playing = playing_item == Some(item.id);
+                                        let selected = self.selected_item == Some(item.id);
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(10.0 + indent);
+                                            let hit = track_row(
+                                                ui,
+                                                &p,
+                                                inner_w - indent,
+                                                item,
+                                                i,
+                                                is_playing,
+                                                paused,
+                                                selected,
+                                                &groups_list,
+                                                &mut row_actions,
+                                            );
+                                            row_rects.push((item.id, hit.rect));
+                                            if hit.clicked {
+                                                select_after_click = Some(item.id);
+                                            }
+                                            if hit.double_clicked {
+                                                row_actions.push(RowAction::Play(i));
+                                            }
+                                            if hit.drag_started {
+                                                drag_start = Some(item.id);
+                                            }
+                                        });
+                                    }
+                                    // 空组（还没有曲目）也显示组头
+                                    for g in &program.groups {
+                                        if !rendered_groups.contains(&g.id) {
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(10.0);
+                                                group_header_row(
+                                                    ui,
+                                                    &p,
+                                                    inner_w,
+                                                    g,
+                                                    &mut group_actions,
+                                                );
+                                            });
+                                        }
+                                    }
+                                    // 列表末尾：新建音乐组
                                     ui.horizontal(|ui| {
                                         ui.add_space(10.0);
-                                        let hit = track_row(
-                                            ui,
-                                            &p,
-                                            inner_w,
-                                            item,
-                                            i,
-                                            is_playing,
-                                            paused,
-                                            selected,
-                                            &mut row_actions,
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            vec2(inner_w, 26.0),
+                                            Sense::click(),
                                         );
-                                        if hit.clicked {
-                                            select_after_click = Some(item.id);
+                                        let painter = ui.painter();
+                                        if resp.hovered() {
+                                            painter.rect_filled(
+                                                rect,
+                                                CornerRadius::same(6),
+                                                p.hover,
+                                            );
                                         }
-                                        if hit.double_clicked {
-                                            row_actions.push(RowAction::Play(i));
+                                        paint_icon(
+                                            painter,
+                                            Rect::from_center_size(
+                                                pos2(rect.left() + 18.0, rect.center().y),
+                                                vec2(12.0, 12.0),
+                                            ),
+                                            Icon::Plus,
+                                            p.accent,
+                                        );
+                                        painter.text(
+                                            pos2(rect.left() + 30.0, rect.center().y),
+                                            Align2::LEFT_CENTER,
+                                            "新建音乐组",
+                                            FontId::proportional(12.0),
+                                            p.accent,
+                                        );
+                                        if resp.clicked() {
+                                            group_actions.push(GroupAction::NewGroup);
                                         }
                                     });
                                 }
+                            });
+                        ui.add_space(4.0);
+                        hline(ui, &p);
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            ui.label(
+                                RichText::new(format!(
+                                    "共 {} 首 · 总时长 {} · 拖动左侧手柄可排序，拖入/拖出组可加入或移出音乐组",
+                                    program.playlist.len(),
+                                    fmt_time(total_dur)
+                                ))
+                                .size(11.5)
+                                .color(p.text_tertiary),
+                            );
+                            if playing_here {
+                                ui.label(
+                                    RichText::new("· 正在播放本节目").size(11.5).color(p.accent),
+                                );
                             }
                         });
-                    ui.add_space(4.0);
-                    hline(ui, &p);
-                    ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "共 {} 首 · 总时长 {}",
-                                program.playlist.len(),
-                                fmt_time(total_dur)
-                            ))
-                            .size(11.5)
-                            .color(p.text_tertiary),
-                        );
-                        if playing_here {
-                            ui.label(RichText::new("· 正在播放本节目").size(11.5).color(p.accent));
-                        }
-                    });
                     });
                 });
         });
 
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
-        // 音效板卡片
-        let mut sb_actions: Vec<SbAction> = Vec::new();
+        // ---------- 下方属性面板（横向） ----------
         ui.horizontal(|ui| {
-            ui.add_space(14.0);
+            ui.add_space(12.0);
             Frame::new()
                 .fill(p.card_bg)
                 .stroke(Stroke::new(1.0_f32, p.border))
                 .corner_radius(CornerRadius::same(8))
                 .show(ui, |ui| {
-                    ui.set_min_size(vec2(avail_w, sb_h));
-                    ui.set_max_size(vec2(avail_w, sb_h));
+                    ui.set_min_size(vec2(avail_w, props_h));
+                    ui.set_max_size(vec2(avail_w, props_h));
                     ui.vertical(|ui| {
-                    ui.set_width(avail_w);
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        ui.label(RichText::new("音效板").size(14.0).strong().color(p.text));
-                        ui.label(
-                            RichText::new(format!(
-                                "{} 个音效 · 点击按钮触发 / 停止，右键可重命名或删除",
-                                program.soundboard.len()
-                            ))
-                            .size(11.5)
-                            .color(p.text_tertiary),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add_space(12.0);
-                            if btn_small(ui, "停止全部", &p).clicked() {
-                                sb_actions.push(SbAction::StopAll);
-                            }
-                            if btn_small(ui, "＋ 添加文件夹", &p).clicked() {
-                                sb_actions.push(SbAction::AddFolder);
-                            }
-                            if btn_small(ui, "＋ 添加音效", &p).clicked() {
-                                sb_actions.push(SbAction::AddFiles);
-                            }
-                        });
-                    });
-                    ui.add_space(6.0);
-                    hline(ui, &p);
-                    ui.add_space(8.0);
-                    let scroll_h = (sb_h - 90.0).max(36.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("soundboard_scroll")
-                        .max_height(scroll_h)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            if program.soundboard.is_empty() {
-                                inline_empty(
-                                    ui,
-                                    Icon::Sfx,
-                                    "音效板是空的",
-                                    "添加音效文件后，可一键触发并在右侧单独设置音量、起始段与均衡器",
-                                    &p,
-                                );
-                            } else {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.add_space(10.0);
-                                    for item in &program.soundboard {
-                                        let progress = self
-                                            .sfx_playing
-                                            .iter()
-                                            .find(|(id, _)| *id == item.id)
-                                            .map(|(_, pr)| *pr);
-                                        let selected = self.selected_item == Some(item.id);
-                                        let resp =
-                                            soundboard_button(ui, &p, item, progress, selected);
-                                        let clicked = resp.clicked();
-                                        if clicked {
-                                            sb_actions.push(SbAction::Select(item.id));
-                                            sb_actions.push(SbAction::Toggle(item.id));
-                                        }
-                                        resp.context_menu(|ui| {
-                                            if ui.button("编辑属性").clicked() {
-                                                sb_actions.push(SbAction::Select(item.id));
-                                                ui.close_menu();
-                                            }
-                                            if ui.button("重命名").clicked() {
-                                                sb_actions.push(SbAction::Rename(item.id));
-                                                ui.close_menu();
-                                            }
-                                            if ui.button("试听 / 停止").clicked() {
-                                                sb_actions.push(SbAction::Toggle(item.id));
-                                                ui.close_menu();
-                                            }
-                                            ui.separator();
-                                            if ui.button("删除").clicked() {
-                                                sb_actions.push(SbAction::Delete(item.id));
-                                                ui.close_menu();
-                                            }
-                                        });
-                                    }
-                                });
-                            }
-                        });
+                        ui.set_width(avail_w);
+                        self.ui_props_bottom(ui, avail_w, props_h);
                     });
                 });
         });
 
         // 应用交互动作
+        self.playlist_rect = playlist_area;
+        self.playlist_rows = row_rects;
         if let Some(id) = select_after_click {
             self.selected_item = Some(id);
+        }
+        if let Some(id) = drag_start {
+            self.start_drag_track(
+                DragSource::Playlist {
+                    project_id: pid,
+                    program_id: gid,
+                },
+                id,
+            );
         }
         for a in head_actions {
             self.apply_list_head_action(pid, gid, a);
         }
+        self.apply_group_actions(pid, gid, group_actions);
         self.apply_playlist_row_actions(pid, gid, row_actions);
-        self.apply_soundboard_actions(sb_actions);
     }
 
     fn apply_list_head_action(&mut self, pid: u64, gid: u64, action: ListHeadAction) {
         match action {
+            ListHeadAction::AddFiles => self.pick_files(AddTarget::Playlist),
+            ListHeadAction::AddFolder => self.pick_folder(AddTarget::Playlist),
+            ListHeadAction::NewGroup => self.open_input_dialog(
+                "新建音乐组",
+                "输入音乐组名称（当前选中的曲目会自动移入该组；之后可右键曲目或拖动加入/移出）",
+                "",
+                DialogAction::NewGroup {
+                    project_id: pid,
+                    program_id: gid,
+                },
+            ),
+            ListHeadAction::SetAutoNext(v) => {
+                if let Some(prog) = self.data.program_mut(pid, gid) {
+                    prog.auto_next_group = v;
+                }
+                self.mark_dirty();
+            }
             ListHeadAction::Clear => {
                 self.open_confirm(
                     "清空播放列表",
-                    "确定清空当前节目的播放列表吗？此操作不会删除音效板。",
+                    "确定清空当前节目的播放列表吗？此操作不会删除音效板和音乐组定义。",
                     "清空",
                     ConfirmAction::ClearPlaylist {
                         project_id: pid,
@@ -431,33 +459,60 @@ impl MusicListApp {
                     },
                 );
             }
-            ListHeadAction::RemoveSelected => {
-                let Some(sel) = self.selected_item else {
-                    self.show_toast(ToastKind::Info, "请先在列表中选择一首曲目");
-                    return;
-                };
-                let Some(idx) = self
-                    .data
-                    .program(pid, gid)
-                    .and_then(|g| g.playlist.iter().position(|t| t.id == sel))
-                else {
-                    return;
-                };
-                self.delete_playlist_item(pid, gid, idx);
-            }
-            ListHeadAction::MoveSelected(delta) => {
-                let Some(sel) = self.selected_item else {
-                    self.show_toast(ToastKind::Info, "请先在列表中选择一首曲目");
-                    return;
-                };
-                let Some(idx) = self
-                    .data
-                    .program(pid, gid)
-                    .and_then(|g| g.playlist.iter().position(|t| t.id == sel))
-                else {
-                    return;
-                };
-                self.move_playlist_item(pid, gid, idx, delta);
+        }
+    }
+
+    fn apply_group_actions(&mut self, pid: u64, gid: u64, actions: Vec<GroupAction>) {
+        for a in actions {
+            match a {
+                GroupAction::NewGroup => {
+                    self.open_input_dialog(
+                        "新建音乐组",
+                        "输入音乐组名称（当前选中的曲目会自动移入该组）",
+                        "",
+                        DialogAction::NewGroup {
+                            project_id: pid,
+                            program_id: gid,
+                        },
+                    );
+                }
+                GroupAction::ToggleAutoNext(group_id, v) => {
+                    if let Some(prog) = self.data.program_mut(pid, gid) {
+                        if let Some(g) = prog.groups.iter_mut().find(|g| g.id == group_id) {
+                            g.auto_next = v;
+                        }
+                    }
+                    self.mark_dirty();
+                }
+                GroupAction::Rename(group_id) => {
+                    let name = self
+                        .data
+                        .program(pid, gid)
+                        .and_then(|prog| prog.groups.iter().find(|g| g.id == group_id))
+                        .map(|g| g.name.clone())
+                        .unwrap_or_default();
+                    self.open_input_dialog(
+                        "重命名音乐组",
+                        "输入新的音乐组名称",
+                        &name,
+                        DialogAction::RenameGroup {
+                            project_id: pid,
+                            program_id: gid,
+                            group_id,
+                        },
+                    );
+                }
+                GroupAction::Delete(group_id) => {
+                    if let Some(prog) = self.data.program_mut(pid, gid) {
+                        for item in &mut prog.playlist {
+                            if item.group_id == Some(group_id) {
+                                item.group_id = None;
+                            }
+                        }
+                        prog.groups.retain(|g| g.id != group_id);
+                    }
+                    self.mark_dirty();
+                }
             }
         }
     }
@@ -481,6 +536,9 @@ impl MusicListApp {
                 RowAction::MoveDown(i) => self.move_playlist_item(pid, gid, i, 1),
                 RowAction::Duplicate(i) => self.duplicate_playlist_item(pid, gid, i),
                 RowAction::Delete(i) => self.delete_playlist_item(pid, gid, i),
+                RowAction::MoveToGroup { index, group_id } => {
+                    self.move_playlist_item_to_group(pid, gid, index, group_id)
+                }
             }
         }
     }
@@ -495,6 +553,53 @@ impl MusicListApp {
             return;
         }
         prog.playlist.swap(index, target as usize);
+        // 重排后按相邻关系刷新组归属，保证组内曲目连续
+        let groups: Vec<u64> = prog.groups.iter().map(|g| g.id).collect();
+        for i in 0..prog.playlist.len() {
+            let cur = prog.playlist[i].group_id;
+            if let Some(g) = cur {
+                if !groups.contains(&g) {
+                    prog.playlist[i].group_id = None;
+                }
+            }
+        }
+        self.mark_dirty();
+        self.sync_playback_index();
+    }
+
+    /// 把播放列表中第 index 首移入指定音乐组（group_id = None 表示移出组）
+    pub fn move_playlist_item_to_group(
+        &mut self,
+        pid: u64,
+        gid: u64,
+        index: usize,
+        group_id: Option<u64>,
+    ) {
+        let Some(prog) = self.data.program_mut(pid, gid) else {
+            return;
+        };
+        if index >= prog.playlist.len() {
+            return;
+        }
+        match group_id {
+            Some(g) => {
+                if !prog.groups.iter().any(|x| x.id == g) {
+                    return;
+                }
+                let mut item = prog.playlist.remove(index);
+                item.group_id = Some(g);
+                let insert_at = prog
+                    .playlist
+                    .iter()
+                    .rposition(|t| t.group_id == Some(g))
+                    .map(|i| i + 1)
+                    .unwrap_or(prog.playlist.len());
+                prog.playlist.insert(insert_at, item);
+            }
+            None => {
+                prog.playlist[index].group_id = None;
+            }
+        }
         self.mark_dirty();
         self.sync_playback_index();
     }
@@ -530,45 +635,5 @@ impl MusicListApp {
         }
         self.mark_dirty();
         self.sync_playback_index();
-    }
-
-    fn apply_soundboard_actions(&mut self, actions: Vec<SbAction>) {
-        for a in actions {
-            match a {
-                SbAction::AddFiles => self.pick_files(AddTarget::Soundboard),
-                SbAction::AddFolder => self.pick_folder(AddTarget::Soundboard),
-                SbAction::StopAll => {
-                    if let Some(e) = &self.engine {
-                        e.stop_all_sfx();
-                    }
-                }
-                SbAction::Toggle(id) => self.toggle_sfx_item(id),
-                SbAction::Select(id) => self.selected_item = Some(id),
-                SbAction::Rename(id) => {
-                    let name = self
-                        .data
-                        .find_track(id)
-                        .map(|t| t.title.clone())
-                        .unwrap_or_default();
-                    self.open_input_dialog(
-                        "重命名音效",
-                        "输入新的音效名称",
-                        &name,
-                        DialogAction::RenameTrack(id),
-                    );
-                }
-                SbAction::Delete(id) => {
-                    if let Some(e) = &self.engine {
-                        e.stop_sfx(id);
-                    }
-                    if self.remove_track_by_id(id) {
-                        if self.selected_item == Some(id) {
-                            self.selected_item = None;
-                        }
-                        self.mark_dirty();
-                    }
-                }
-            }
-        }
     }
 }

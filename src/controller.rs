@@ -228,6 +228,16 @@ impl PlaybackController {
                 program_id,
                 index,
             } => {
+                // 自动下一首：受单曲开关、组内开关、列表开关与覆盖设置影响
+                let should_continue = data
+                    .program(project_id, program_id)
+                    .map(|p| p.should_auto_next(index))
+                    .unwrap_or(true);
+                if !should_continue {
+                    self.now = None;
+                    self.paused = false;
+                    return;
+                }
                 let len = data
                     .program(project_id, program_id)
                     .map(|p| p.playlist.len())

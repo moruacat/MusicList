@@ -3,7 +3,7 @@
 use crate::app::table::{inline_empty, track_row, track_table_header, RowAction};
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
-use crate::app::{AddTarget, ConfirmAction, MusicListApp, ToastKind};
+use crate::app::{AddTarget, ConfirmAction, DragSource, MusicListApp, ToastKind};
 use crate::controller::PlaySource;
 use crate::model::LibraryEntry;
 use egui::{
@@ -22,7 +22,6 @@ enum LibAction {
 enum QueueHeadAction {
     Clear,
     RemoveSelected,
-    MoveSelected(i32),
     AddFiles,
     AddFolder,
 }
@@ -225,6 +224,9 @@ impl MusicListApp {
         let mut row_actions: Vec<RowAction> = Vec::new();
         let mut head_actions: Vec<QueueHeadAction> = Vec::new();
         let mut select_after_click: Option<u64> = None;
+        let mut drag_start: Option<u64> = None;
+        let mut queue_area = Rect::NOTHING;
+        let mut queue_row_rects: Vec<(u64, Rect)> = Vec::new();
 
         // ---------- 播放队列卡片 ----------
         ui.horizontal(|ui| {
@@ -257,17 +259,11 @@ impl MusicListApp {
                             if btn_small(ui, "移除选中", &p).clicked() {
                                 head_actions.push(QueueHeadAction::RemoveSelected);
                             }
-                            if btn_small(ui, "下移", &p).clicked() {
-                                head_actions.push(QueueHeadAction::MoveSelected(1));
-                            }
-                            if btn_small(ui, "上移", &p).clicked() {
-                                head_actions.push(QueueHeadAction::MoveSelected(-1));
-                            }
-                            if btn_primary(ui, "＋ 添加文件", &p).clicked() {
-                                head_actions.push(QueueHeadAction::AddFiles);
-                            }
-                            if btn(ui, "添加文件夹", &p).clicked() {
+                            if btn_small(ui, "＋ 添加文件夹", &p).clicked() {
                                 head_actions.push(QueueHeadAction::AddFolder);
+                            }
+                            if btn_primary_small(ui, "＋ 添加文件", &p).clicked() {
+                                head_actions.push(QueueHeadAction::AddFiles);
                             }
                         });
                     });
@@ -279,12 +275,13 @@ impl MusicListApp {
                         track_table_header(ui, &p, inner_w);
                     });
                     hline(ui, &p);
-                    let scroll_h = (queue_h - 108.0).max(50.0);
+                    let scroll_h = (ui.available_height() - 32.0).max(50.0);
                     egui::ScrollArea::vertical()
                         .id_salt("queue_scroll")
                         .max_height(scroll_h)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            queue_area = ui.max_rect();
                             if queue.is_empty() {
                                 inline_empty(
                                     ui,
@@ -308,13 +305,18 @@ impl MusicListApp {
                                             is_playing,
                                             paused,
                                             selected,
+                                            &[],
                                             &mut row_actions,
                                         );
+                                        queue_row_rects.push((item.id, hit.rect));
                                         if hit.clicked {
                                             select_after_click = Some(item.id);
                                         }
                                         if hit.double_clicked {
                                             row_actions.push(RowAction::Play(i));
+                                        }
+                                        if hit.drag_started {
+                                            drag_start = Some(item.id);
                                         }
                                     });
                                 }
@@ -440,7 +442,7 @@ impl MusicListApp {
                         library_header(ui, &p, inner_w);
                     });
                     hline(ui, &p);
-                    let scroll_h = (lib_h - 112.0).max(50.0);
+                    let scroll_h = (ui.available_height() - 32.0).max(50.0);
                     egui::ScrollArea::vertical()
                         .id_salt("library_scroll")
                         .max_height(scroll_h)
@@ -509,6 +511,11 @@ impl MusicListApp {
         });
 
         // 应用队列交互
+        self.queue_rect = queue_area;
+        self.queue_rows = queue_row_rects;
+        if let Some(id) = drag_start {
+            self.start_drag_track(DragSource::Queue, id);
+        }
         if let Some(id) = select_after_click {
             self.selected_item = Some(id);
         }
@@ -542,16 +549,6 @@ impl MusicListApp {
                 };
                 self.delete_queue_item(idx);
             }
-            QueueHeadAction::MoveSelected(delta) => {
-                let Some(sel) = self.selected_item else {
-                    self.show_toast(ToastKind::Info, "请先在队列中选择一首曲目");
-                    return;
-                };
-                let Some(idx) = self.data.player.queue.iter().position(|t| t.id == sel) else {
-                    return;
-                };
-                self.move_queue_item(idx, delta);
-            }
             QueueHeadAction::AddFiles => self.pick_files(AddTarget::Queue),
             QueueHeadAction::AddFolder => self.pick_folder(AddTarget::Queue),
         }
@@ -571,6 +568,7 @@ impl MusicListApp {
                 RowAction::MoveDown(i) => self.move_queue_item(i, 1),
                 RowAction::Duplicate(i) => self.duplicate_queue_item(i),
                 RowAction::Delete(i) => self.delete_queue_item(i),
+                RowAction::MoveToGroup { .. } => {}
             }
         }
     }

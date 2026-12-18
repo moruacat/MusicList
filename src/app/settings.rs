@@ -1,11 +1,26 @@
 //! 设置窗口：外观、音频输出、音量、数据与快捷键
 
+use crate::app::hotkeys;
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
-use crate::app::{MusicListApp, ToastKind};
+use crate::app::{HotkeyTarget, MusicListApp, ToastKind};
 use crate::model::ThemeMode;
 use crate::persist;
 use egui::{vec2, Align2, CornerRadius, RichText, Sense, Stroke, StrokeKind, Ui};
+
+fn name_label(ui: &mut Ui, p: &Palette, text: &str) {
+    ui.allocate_ui_with_layout(
+        vec2(170.0, 18.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_max_width(170.0);
+            ui.add(
+                egui::Label::new(RichText::new(text).size(12.0).color(p.text_secondary))
+                    .truncate(),
+            );
+        },
+    );
+}
 
 fn choice_button(ui: &mut Ui, p: &Palette, label: &str, active: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(86.0, 30.0), Sense::click());
@@ -53,6 +68,11 @@ impl MusicListApp {
         let mut volume_changed = false;
         let mut open_dir = false;
         let mut save_clicked = false;
+        let mut pick_device: Option<Option<String>> = None;
+        let mut new_recording: Option<HotkeyTarget> = None;
+        let recording = self.recording.clone();
+        let devices = self.audio_devices.clone();
+        let cur_device = self.data.settings.audio_device.clone();
 
         egui::Window::new("设置")
             .open(&mut open)
@@ -87,9 +107,36 @@ impl MusicListApp {
                 // 音频输出
                 ui.label(RichText::new("音频输出").size(13.0).strong().color(p.text));
                 ui.add_space(6.0);
+                setting_row(ui, &p, "输出设备", |ui| {
+                    let cur_text = match &cur_device {
+                        Some(n) => n.clone(),
+                        None => "系统默认设备".to_string(),
+                    };
+                    egui::ComboBox::from_id_salt("settings_device")
+                        .width(280.0)
+                        .selected_text(RichText::new(cur_text).size(12.5).color(p.text))
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(cur_device.is_none(), "系统默认设备")
+                                .clicked()
+                            {
+                                pick_device = Some(None);
+                                ui.close_menu();
+                            }
+                            for d in &devices {
+                                if ui
+                                    .selectable_label(cur_device.as_deref() == Some(d.as_str()), d)
+                                    .clicked()
+                                {
+                                    pick_device = Some(Some(d.clone()));
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                });
                 match &self.engine {
                     Some(engine) => {
-                        setting_row(ui, &p, "输出设备", |ui| {
+                        setting_row(ui, &p, "当前输出", |ui| {
                             ui.label(RichText::new(&engine.device_name).size(12.5).color(p.text));
                         });
                         setting_row(ui, &p, "采样率", |ui| {
@@ -220,22 +267,94 @@ impl MusicListApp {
                 ui.add_space(10.0);
 
                 // 快捷键
-                ui.label(RichText::new("快捷键").size(13.0).strong().color(p.text));
-                ui.add_space(6.0);
-                for (key, desc) in [
-                    ("空格", "播放 / 暂停"),
-                    ("Ctrl + O", "添加音频文件"),
-                    ("Esc", "关闭设置 / 取消选择"),
-                    ("双击列表项", "播放该曲目"),
-                    ("拖拽音频到窗口", "添加到当前播放列表 / 队列"),
-                ] {
+                ui.label(RichText::new("快捷键绑定").size(13.0).strong().color(p.text));
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("点击按钮后按下新按键即可绑定；Backspace 清除绑定，Esc 取消。")
+                        .size(11.0)
+                        .color(p.text_tertiary),
+                );
+                ui.add_space(4.0);
+                {
+                    let hk = &self.data.settings.hotkeys;
+                    let items: [(&str, &str, HotkeyTarget); 9] = [
+                        ("播放 / 暂停", &hk.play_pause, HotkeyTarget::PlayPause),
+                        ("停止", &hk.stop, HotkeyTarget::Stop),
+                        ("上一首", &hk.prev_track, HotkeyTarget::PrevTrack),
+                        ("下一首", &hk.next_track, HotkeyTarget::NextTrack),
+                        ("添加音频文件", &hk.add_files, HotkeyTarget::AddFiles),
+                        ("音效板上一页", &hk.sfx_page_prev, HotkeyTarget::SfxPagePrev),
+                        ("音效板下一页", &hk.sfx_page_next, HotkeyTarget::SfxPageNext),
+                        (
+                            "起点选择器 → 播放指示器",
+                            &hk.region_start_to_playhead,
+                            HotkeyTarget::RegionStart,
+                        ),
+                        (
+                            "终点选择器 → 播放指示器",
+                            &hk.region_end_to_playhead,
+                            HotkeyTarget::RegionEnd,
+                        ),
+                    ];
+                    for (label, binding, target) in items {
+                        ui.horizontal(|ui| {
+                            name_label(ui, &p, label);
+                            let is_rec = recording.as_ref() == Some(&target);
+                            if hotkeys::recorder_button(ui, &p, binding, is_rec) {
+                                new_recording = Some(target);
+                            }
+                        });
+                    }
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.add_sized(
-                            vec2(110.0, 18.0),
-                            egui::Label::new(RichText::new(key).size(12.0).color(p.accent).monospace()),
-                        );
-                        ui.label(RichText::new(desc).size(12.0).color(p.text_secondary));
+                        name_label(ui, &p, "数字键 1-9 触发音效");
+                        if ui
+                            .checkbox(
+                                &mut self.data.settings.sfx_keys_enabled,
+                                RichText::new("启用（小键盘或主键盘数字键）")
+                                    .size(12.0)
+                                    .color(p.text),
+                            )
+                            .changed()
+                        {
+                            self.mark_dirty();
+                        }
                     });
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new("节目快捷键（按下后切换到对应节目）")
+                            .size(12.0)
+                            .strong()
+                            .color(p.text_secondary),
+                    );
+                    ui.add_space(4.0);
+                    let programs: Vec<(u64, String, u64, String, Option<String>)> = self
+                        .data
+                        .projects
+                        .iter()
+                        .flat_map(|pr| {
+                            pr.programs.iter().map(move |g| {
+                                (pr.id, pr.name.clone(), g.id, g.name.clone(), g.hotkey.clone())
+                            })
+                        })
+                        .collect();
+                    if programs.is_empty() {
+                        ui.label(RichText::new("还没有节目").size(11.5).color(p.text_tertiary));
+                    }
+                    for (pid, pname, gid, gname, hk) in programs {
+                        ui.horizontal(|ui| {
+                            name_label(ui, &p, &format!("{pname} / {gname}"));
+                            let target = HotkeyTarget::Program {
+                                project_id: pid,
+                                program_id: gid,
+                            };
+                            let is_rec = recording.as_ref() == Some(&target);
+                            if hotkeys::recorder_button(ui, &p, hk.as_deref().unwrap_or(""), is_rec)
+                            {
+                                new_recording = Some(target);
+                            }
+                        });
+                    }
                 }
                 ui.add_space(12.0);
                 hline(ui, &p);
@@ -249,6 +368,12 @@ impl MusicListApp {
             });
 
         self.show_settings = open;
+        if let Some(dev) = pick_device {
+            self.switch_audio_device(dev);
+        }
+        if let Some(t) = new_recording {
+            self.recording = Some(t);
+        }
         if let Some(theme) = new_theme {
             self.data.settings.theme = theme;
             self.mark_dirty();

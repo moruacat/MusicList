@@ -197,11 +197,42 @@ pub struct AudioEngine {
 }
 
 impl AudioEngine {
-    pub fn new() -> Result<Self, String> {
+    /// 枚举系统输出设备名称
+    pub fn list_devices() -> Vec<String> {
         let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or_else(|| "未找到可用的音频输出设备".to_string())?;
+        let mut names = Vec::new();
+        if let Ok(devices) = host.output_devices() {
+            for d in devices {
+                if let Ok(name) = d.name() {
+                    if !name.is_empty() && !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        names
+    }
+
+    /// 打开输出引擎；`device_name` 为 None 时使用系统默认设备
+    pub fn new(device_name: Option<&str>) -> Result<Self, String> {
+        let host = cpal::default_host();
+        let device = match device_name {
+            Some(wanted) => {
+                let mut found = None;
+                if let Ok(devices) = host.output_devices() {
+                    for d in devices {
+                        if d.name().map(|n| n == wanted).unwrap_or(false) {
+                            found = Some(d);
+                            break;
+                        }
+                    }
+                }
+                found.ok_or_else(|| format!("未找到音频输出设备：{wanted}"))?
+            }
+            None => host
+                .default_output_device()
+                .ok_or_else(|| "未找到可用的音频输出设备".to_string())?,
+        };
         let device_name = device.name().unwrap_or_else(|_| "未知输出设备".into());
         let supported = device
             .default_output_config()

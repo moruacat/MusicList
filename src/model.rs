@@ -136,6 +136,18 @@ pub struct TrackItem {
     /// 单曲循环（音效循环播放直到手动停止）
     #[serde(default)]
     pub loop_track: bool,
+    /// 重复播放次数（1 表示播放一遍；开启循环时忽略）
+    #[serde(default = "default_repeat")]
+    pub repeat_count: u32,
+    /// 自动下一首（自身开关；关闭后本曲结束即停止）
+    #[serde(default = "default_true")]
+    pub auto_next: bool,
+    /// 覆盖上一级自动下一首设置（Some(true) 强制自动，Some(false) 强制停止，None 跟随上级）
+    #[serde(default)]
+    pub auto_next_override: Option<bool>,
+    /// 所属音乐组 id（None 表示不属于任何组）
+    #[serde(default)]
+    pub group_id: Option<u64>,
 }
 
 impl TrackItem {
@@ -156,6 +168,10 @@ impl TrackItem {
             fade_out: 0.0,
             eq: EqSettings::default(),
             loop_track: false,
+            repeat_count: 1,
+            auto_next: true,
+            auto_next_override: None,
+            group_id: None,
         }
     }
 
@@ -179,6 +195,16 @@ impl TrackItem {
     }
 }
 
+/// 音乐组：播放列表中的一组曲目
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MusicGroup {
+    pub id: u64,
+    pub name: String,
+    /// 组内自动下一首
+    #[serde(default = "default_true")]
+    pub auto_next: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Program {
     pub id: u64,
@@ -187,6 +213,15 @@ pub struct Program {
     pub playlist: Vec<TrackItem>,
     #[serde(default)]
     pub soundboard: Vec<TrackItem>,
+    /// 节目快捷键（如 "F1"、"Ctrl+1"），为空表示未绑定
+    #[serde(default)]
+    pub hotkey: Option<String>,
+    /// 音乐组
+    #[serde(default)]
+    pub groups: Vec<MusicGroup>,
+    /// 音乐列表自动下一组（没有组时显示为自动下一首）
+    #[serde(default = "default_true")]
+    pub auto_next_group: bool,
 }
 
 impl Program {
@@ -196,8 +231,56 @@ impl Program {
             name,
             playlist: Vec::new(),
             soundboard: Vec::new(),
+            hotkey: None,
+            groups: Vec::new(),
+            auto_next_group: true,
         }
     }
+
+    /// 第 index 首播放结束后是否自动播放下一首
+    pub fn should_auto_next(&self, index: usize) -> bool {
+        let Some(item) = self.playlist.get(index) else {
+            return false;
+        };
+        if !item.auto_next {
+            return false;
+        }
+        let parent_ok = match item.group_id {
+            Some(gid) => {
+                let next_in_group = self
+                    .playlist
+                    .get(index + 1)
+                    .map(|t| t.group_id == Some(gid))
+                    .unwrap_or(false);
+                if next_in_group {
+                    // 组内还有下一首：由组内自动下一首开关控制
+                    self.groups
+                        .iter()
+                        .find(|g| g.id == gid)
+                        .map(|g| g.auto_next)
+                        .unwrap_or(true)
+                } else {
+                    // 组内最后一首：由列表级自动下一组开关控制
+                    self.auto_next_group
+                }
+            }
+            None => self.auto_next_group,
+        };
+        item.auto_next_override.unwrap_or(parent_ok)
+    }
+}
+
+/// 项目存储方式
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(tag = "kind")]
+pub enum ProjectStorage {
+    /// 旧数据 / 未指定（仅保存在全局配置中）
+    #[default]
+    Internal,
+    /// 文件模式：项目保存为单个 JSON 文件，音频引用原位置
+    File { path: String },
+    /// 文件夹模式：项目保存到文件夹，添加的音频会复制到该文件夹内
+    Folder { dir: String },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -206,14 +289,17 @@ pub struct Project {
     pub name: String,
     #[serde(default)]
     pub programs: Vec<Program>,
+    #[serde(default)]
+    pub storage: ProjectStorage,
 }
 
 impl Project {
-    pub fn new(id: u64, name: String) -> Self {
+    pub fn new(id: u64, name: String, storage: ProjectStorage) -> Self {
         Self {
             id,
             name,
             programs: Vec::new(),
+            storage,
         }
     }
 }
@@ -247,6 +333,64 @@ pub struct PlayerData {
     pub queue: Vec<TrackItem>,
 }
 
+/// 可配置的快捷键（字符串形如 "Space"、"Ctrl+O"、"ArrowUp"、"[", "F1"；空字符串表示禁用）
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HotkeyConfig {
+    #[serde(default = "hk_play_pause")]
+    pub play_pause: String,
+    #[serde(default)]
+    pub stop: String,
+    #[serde(default)]
+    pub prev_track: String,
+    #[serde(default)]
+    pub next_track: String,
+    #[serde(default = "hk_add_files")]
+    pub add_files: String,
+    #[serde(default = "hk_page_prev")]
+    pub sfx_page_prev: String,
+    #[serde(default = "hk_page_next")]
+    pub sfx_page_next: String,
+    #[serde(default = "hk_region_start")]
+    pub region_start_to_playhead: String,
+    #[serde(default = "hk_region_end")]
+    pub region_end_to_playhead: String,
+}
+
+fn hk_play_pause() -> String {
+    "Space".into()
+}
+fn hk_add_files() -> String {
+    "Ctrl+O".into()
+}
+fn hk_page_prev() -> String {
+    "ArrowUp".into()
+}
+fn hk_page_next() -> String {
+    "ArrowDown".into()
+}
+fn hk_region_start() -> String {
+    "[".into()
+}
+fn hk_region_end() -> String {
+    "]".into()
+}
+
+impl Default for HotkeyConfig {
+    fn default() -> Self {
+        Self {
+            play_pause: hk_play_pause(),
+            stop: String::new(),
+            prev_track: String::new(),
+            next_track: String::new(),
+            add_files: hk_add_files(),
+            sfx_page_prev: hk_page_prev(),
+            sfx_page_next: hk_page_next(),
+            region_start_to_playhead: hk_region_start(),
+            region_end_to_playhead: hk_region_end(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
     #[serde(default)]
@@ -263,10 +407,26 @@ pub struct AppSettings {
     pub last_project_id: Option<u64>,
     #[serde(default)]
     pub last_program_id: Option<u64>,
+    /// 音频输出设备名称（None 表示系统默认设备）
+    #[serde(default)]
+    pub audio_device: Option<String>,
+    /// 是否启用数字键 1-9（含小键盘）触发当前页音效
+    #[serde(default = "default_true")]
+    pub sfx_keys_enabled: bool,
+    #[serde(default)]
+    pub hotkeys: HotkeyConfig,
 }
 
 fn default_volume() -> f32 {
     1.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_repeat() -> u32 {
+    1
 }
 
 fn default_master_volume() -> f32 {
@@ -283,6 +443,9 @@ impl Default for AppSettings {
             last_mode: AppMode::Project,
             last_project_id: None,
             last_program_id: None,
+            audio_device: None,
+            sfx_keys_enabled: true,
+            hotkeys: HotkeyConfig::default(),
         }
     }
 }
@@ -409,12 +572,20 @@ mod tests {
         let pid = data.new_id();
         let gid = data.new_id();
         let tid = data.new_id();
-        let mut project = Project::new(pid, "演出 A".into());
+        let mut project = Project::new(
+            pid,
+            "演出 A".into(),
+            ProjectStorage::Folder {
+                dir: "D:/shows/a".into(),
+            },
+        );
         let mut program = Program::new(gid, "开场".into());
+        program.hotkey = Some("F1".into());
         let mut item = TrackItem::new(tid, PathBuf::from("C:/music/a.flac"));
         item.gain_db = -3.5;
         item.eq.enabled = true;
         item.eq.bands_db[2] = 4.0;
+        item.repeat_count = 3;
         program.playlist.push(item);
         project.programs.push(program);
         data.projects.push(project);
@@ -422,9 +593,18 @@ mod tests {
         let json = serde_json::to_string(&data).unwrap();
         let back: AppData = serde_json::from_str(&json).unwrap();
         assert_eq!(back.projects.len(), 1);
-        let t = &back.projects[0].programs[0].playlist[0];
+        let proj = &back.projects[0];
+        assert_eq!(
+            proj.storage,
+            ProjectStorage::Folder {
+                dir: "D:/shows/a".into()
+            }
+        );
+        assert_eq!(proj.programs[0].hotkey.as_deref(), Some("F1"));
+        let t = &proj.programs[0].playlist[0];
         assert_eq!(t.gain_db, -3.5);
         assert_eq!(t.eq.bands_db[2], 4.0);
+        assert_eq!(t.repeat_count, 3);
         assert!(back.find_track(tid).is_some());
     }
 
@@ -434,7 +614,58 @@ mod tests {
         let data: AppData = serde_json::from_str(json).unwrap();
         let t = &data.projects[0].programs[0].playlist[0];
         assert_eq!(t.eq.bands_db, [0.0; 10]);
+        assert_eq!(t.repeat_count, 1);
+        assert_eq!(data.projects[0].storage, ProjectStorage::Internal);
+        assert!(data.projects[0].programs[0].hotkey.is_none());
         assert_eq!(data.settings.master_volume, 0.85);
         assert_eq!(data.settings.music_volume, 1.0);
+        assert!(data.settings.sfx_keys_enabled);
+        assert_eq!(data.settings.hotkeys.play_pause, "Space");
+        assert_eq!(data.settings.hotkeys.sfx_page_next, "ArrowDown");
+    }
+
+    #[test]
+    fn auto_next_logic() {
+        let mut prog = Program::new(1, "P".into());
+        prog.groups.push(MusicGroup {
+            id: 100,
+            name: "G1".into(),
+            auto_next: false,
+        });
+        let mut mk = |id: u64, group: Option<u64>| {
+            let mut t = TrackItem::new(id, PathBuf::from("x.wav"));
+            t.group_id = group;
+            t
+        };
+        prog.playlist.push(mk(1, None));
+        prog.playlist.push(mk(2, Some(100)));
+        prog.playlist.push(mk(3, Some(100)));
+        prog.playlist.push(mk(4, None));
+        assert!(prog.should_auto_next(0));
+        assert!(!prog.should_auto_next(1));
+        assert!(prog.should_auto_next(2));
+        prog.auto_next_group = false;
+        assert!(!prog.should_auto_next(0));
+        assert!(!prog.should_auto_next(2));
+        prog.playlist[1].auto_next_override = Some(true);
+        assert!(prog.should_auto_next(1));
+        prog.playlist[3].auto_next = false;
+        assert!(!prog.should_auto_next(3));
+        prog.playlist[3].auto_next_override = Some(true);
+        assert!(!prog.should_auto_next(3));
+    }
+
+    #[test]
+    fn project_storage_serde() {
+        let file = ProjectStorage::File {
+            path: "C:/shows/a.json".into(),
+        };
+        let json = serde_json::to_string(&file).unwrap();
+        let back: ProjectStorage = serde_json::from_str(&json).unwrap();
+        assert_eq!(file, back);
+        let internal = ProjectStorage::Internal;
+        let json = serde_json::to_string(&internal).unwrap();
+        let back: ProjectStorage = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, ProjectStorage::Internal);
     }
 }

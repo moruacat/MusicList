@@ -177,7 +177,12 @@ impl MusicListApp {
                 );
             }
             SideAction::NewProject => {
-                self.open_input_dialog("新建项目", "输入项目名称", "", DialogAction::NewProject);
+                self.new_project = Some(crate::app::NewProjectDialog {
+                    name: String::new(),
+                    mode: crate::app::NewProjectMode::File,
+                    path: String::new(),
+                    error: None,
+                });
             }
             SideAction::SelectFolder(f) => {
                 self.selected_folder = f;
@@ -266,7 +271,7 @@ impl MusicListApp {
         });
         ui.add_space(4.0);
 
-        let projects: Vec<(u64, String, bool, Vec<(u64, String)>)> = self
+        let projects: Vec<(u64, String, bool, Vec<(u64, String, Option<String>)>)> = self
             .data
             .projects
             .iter()
@@ -275,7 +280,10 @@ impl MusicListApp {
                     pr.id,
                     pr.name.clone(),
                     self.expanded_projects.contains(&pr.id),
-                    pr.programs.iter().map(|g| (g.id, g.name.clone())).collect(),
+                    pr.programs
+                        .iter()
+                        .map(|g| (g.id, g.name.clone(), g.hotkey.clone()))
+                        .collect(),
                 )
             })
             .collect();
@@ -348,10 +356,6 @@ impl MusicListApp {
                                 },
                             );
                             more_menu(ui, &p, |ui| {
-                                if ui.button("新建节目").clicked() {
-                                    actions.push(SideAction::NewProgram(*pid));
-                                    ui.close_menu();
-                                }
                                 if ui.button("重命名项目").clicked() {
                                     actions.push(SideAction::RenameProject(*pid));
                                     ui.close_menu();
@@ -377,7 +381,7 @@ impl MusicListApp {
                             });
                             ui.add_space(2.0);
                         }
-                        for (gid, gname) in programs {
+                        for (gid, gname, hotkey) in programs {
                             let gselected = selected_program == Some(*gid) && selected;
                             let (resp, _) = row_frame(
                                 ui,
@@ -396,7 +400,11 @@ impl MusicListApp {
                                         if gselected { p.accent } else { p.text_tertiary },
                                     );
                                     ui.add_space(1.0);
-                                    let name_w = (ui.available_width() - 34.0).max(30.0);
+                                    let hk_w = hotkey
+                                        .as_ref()
+                                        .map(|h| h.chars().count() as f32 * 6.5 + 16.0)
+                                        .unwrap_or(0.0);
+                                    let name_w = (ui.available_width() - 34.0 - hk_w).max(30.0);
                                     ui.allocate_ui_with_layout(
                                         egui::vec2(name_w, 22.0),
                                         Layout::left_to_right(Align::Center),
@@ -416,6 +424,29 @@ impl MusicListApp {
                                             );
                                         },
                                     );
+                                    if let Some(hk) = hotkey {
+                                        let galley = ui.painter().layout_no_wrap(
+                                            hk.clone(),
+                                            egui::FontId::proportional(10.5),
+                                            p.text_secondary,
+                                        );
+                                        let (r, _) = ui.allocate_exact_size(
+                                            egui::vec2(galley.size().x + 10.0, 16.0),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().rect_filled(
+                                            r,
+                                            egui::CornerRadius::same(3),
+                                            p.pressed,
+                                        );
+                                        ui.painter().text(
+                                            r.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            hk,
+                                            egui::FontId::proportional(10.5),
+                                            p.text_secondary,
+                                        );
+                                    }
                                     more_menu(ui, &p, |ui| {
                                         if ui.button("重命名节目").clicked() {
                                             actions.push(SideAction::RenameProgram(*pid, *gid));
@@ -431,6 +462,26 @@ impl MusicListApp {
                             if resp.clicked() {
                                 actions.push(SideAction::SelectProgram(*pid, *gid));
                             }
+                        }
+                        // 节目列表末尾的「新建节目」
+                        let (resp, _) = row_frame(
+                            ui,
+                            &p,
+                            egui::Id::new(("new_prog", *pid)),
+                            false,
+                            28.0,
+                            26.0,
+                            |ui| {
+                                let (ir, _) =
+                                    ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
+                                paint_icon(ui.painter(), ir, Icon::Plus, p.accent);
+                                ui.label(
+                                    RichText::new("新建节目").size(12.0).color(p.accent),
+                                );
+                            },
+                        );
+                        if resp.clicked() {
+                            actions.push(SideAction::NewProgram(*pid));
                         }
                     }
                     ui.add_space(2.0);

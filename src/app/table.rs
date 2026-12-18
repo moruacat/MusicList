@@ -12,6 +12,7 @@ pub enum RowAction {
     MoveDown(usize),
     Duplicate(usize),
     Delete(usize),
+    MoveToGroup { index: usize, group_id: Option<u64> },
 }
 
 pub struct TrackCols {
@@ -33,7 +34,7 @@ pub fn track_cols(width: f32) -> TrackCols {
     let eq = 44.0;
     let fade = 66.0;
     let lp = 40.0;
-    let title = (width - idx - dur - vol - range - eq - fade - lp - 8.0).max(100.0);
+    let title = (width - 16.0 - idx - dur - vol - range - eq - fade - lp - 8.0).max(100.0);
     TrackCols {
         idx,
         title,
@@ -62,7 +63,7 @@ pub fn track_table_header(ui: &mut Ui, p: &Palette, width: f32) {
         ("淡入/出", cols.fade, false),
         ("循环", cols.lp, false),
     ];
-    let mut x = rect.left() + 4.0;
+    let mut x = rect.left() + 4.0 + 16.0;
     for (text, w, left) in items {
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
         if left {
@@ -96,9 +97,11 @@ fn cell_text(
 pub struct RowHit {
     pub clicked: bool,
     pub double_clicked: bool,
+    pub drag_started: bool,
+    pub rect: Rect,
 }
 
-/// 绘制一行曲目，右键菜单动作写入 actions
+/// 绘制一行曲目，右键菜单动作写入 actions；`groups` 为可移入的音乐组列表
 pub fn track_row(
     ui: &mut Ui,
     p: &Palette,
@@ -108,6 +111,7 @@ pub fn track_row(
     is_playing: bool,
     is_paused: bool,
     selected: bool,
+    groups: &[(u64, String)],
     actions: &mut Vec<RowAction>,
 ) -> RowHit {
     let cols = track_cols(width);
@@ -130,7 +134,28 @@ pub fn track_row(
         painter.rect_filled(bar, CornerRadius::same(2), p.accent);
     }
 
-    let mut x = rect.left() + 4.0;
+    // 拖动手柄
+    let handle_rect = Rect::from_min_max(
+        pos2(rect.left() + 3.0, rect.top()),
+        pos2(rect.left() + 19.0, rect.bottom()),
+    );
+    let handle = ui.interact(handle_rect, ui.id().with(("grip", item.id)), Sense::drag());
+    let grip_color = if handle.hovered() || handle.dragged() {
+        p.accent
+    } else if hovered {
+        p.text_secondary
+    } else {
+        p.text_tertiary
+    };
+    paint_icon(
+        painter,
+        Rect::from_center_size(handle_rect.center(), vec2(12.0, 14.0)),
+        Icon::Grip,
+        grip_color,
+    );
+    let drag_started = handle.drag_started();
+
+    let mut x = rect.left() + 4.0 + 16.0;
     // 序号 / 播放指示
     let idx_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.idx, rect.height()));
     if is_playing {
@@ -243,6 +268,34 @@ pub fn track_row(
             actions.push(RowAction::Duplicate(index));
             ui.close_menu();
         }
+        if !groups.is_empty() || item.group_id.is_some() {
+            ui.separator();
+            ui.menu_button("移入音乐组", |ui| {
+                for (gid, name) in groups {
+                    let checked = item.group_id == Some(*gid);
+                    if ui
+                        .button(format!("{} {}", if checked { "●" } else { "○" }, name))
+                        .clicked()
+                    {
+                        actions.push(RowAction::MoveToGroup {
+                            index,
+                            group_id: Some(*gid),
+                        });
+                        ui.close_menu();
+                    }
+                }
+                if item.group_id.is_some() {
+                    ui.separator();
+                    if ui.button("移出音乐组").clicked() {
+                        actions.push(RowAction::MoveToGroup {
+                            index,
+                            group_id: None,
+                        });
+                        ui.close_menu();
+                    }
+                }
+            });
+        }
         ui.separator();
         if ui.button("删除").clicked() {
             actions.push(RowAction::Delete(index));
@@ -253,6 +306,8 @@ pub fn track_row(
     RowHit {
         clicked,
         double_clicked: double,
+        drag_started,
+        rect,
     }
 }
 

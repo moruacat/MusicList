@@ -7,7 +7,7 @@ use crate::model::TrackItem;
 use arc_swap::ArcSwap;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -85,6 +85,8 @@ pub struct TrackRuntime {
     pub id: u64,
     pub params: Arc<ArcSwap<TrackParams>>,
     pub loop_track: Arc<AtomicBool>,
+    /// 重复播放次数（1 表示播放一遍；loop_track 开启时无限循环）
+    pub repeat_count: Arc<AtomicU32>,
     pub paused: Arc<AtomicBool>,
     pub stop_fade: Arc<AtomicBool>,
     pub io: Arc<Mutex<TrackIo>>,
@@ -135,9 +137,11 @@ impl TrackRuntime {
             pause_env: 1.0,
         }));
         let loop_track = Arc::new(AtomicBool::new(item.loop_track));
+        let repeat_count = Arc::new(AtomicU32::new(item.repeat_count.max(1)));
         let shared = TrackShared {
             io: io.clone(),
             loop_track: loop_track.clone(),
+            repeat_count: repeat_count.clone(),
             start_sec,
             end_sec,
             path: item.path.clone(),
@@ -154,6 +158,7 @@ impl TrackRuntime {
             id: item.id,
             params: Arc::new(ArcSwap::from_pointee(params)),
             loop_track,
+            repeat_count,
             paused: Arc::new(AtomicBool::new(false)),
             stop_fade: Arc::new(AtomicBool::new(false)),
             io,
@@ -167,11 +172,13 @@ impl TrackRuntime {
         })
     }
 
-    /// 实时更新属性（音量、均衡器、淡入淡出、循环）
+    /// 实时更新属性（音量、均衡器、淡入淡出、循环、重复次数）
     pub fn update_params(&self, item: &TrackItem) {
         let p = TrackParams::from_item(item, self.duration_sec, self.out_rate);
         self.params.store(Arc::new(p));
         self.loop_track.store(item.loop_track, Ordering::Relaxed);
+        self.repeat_count
+            .store(item.repeat_count.max(1), Ordering::Relaxed);
     }
 
     pub fn seek(&self, abs_sec: f64) {
@@ -203,6 +210,7 @@ impl TrackRuntime {
 struct TrackShared {
     io: Arc<Mutex<TrackIo>>,
     loop_track: Arc<AtomicBool>,
+    repeat_count: Arc<AtomicU32>,
     start_sec: f64,
     end_sec: Option<f64>,
     path: PathBuf,
@@ -238,6 +246,7 @@ fn decoder_thread(mut dec: TrackDecoder, rx: Receiver<TrackCmd>, sh: TrackShared
     let mut produced: u64 = 0;
     let mut eof = false;
     let mut reached_end = false;
+    let mut rounds_done: u32 = 0;
     let mut stereo_in: Vec<[f32; 2]> = Vec::new();
     let mut out_tmp: Vec<f32> = Vec::new();
 
@@ -256,6 +265,7 @@ fn decoder_thread(mut dec: TrackDecoder, rx: Receiver<TrackCmd>, sh: TrackShared
                         produced = ((target - start_sec) * out_rate as f64) as u64;
                         eof = false;
                         reached_end = false;
+                        rounds_done = 0;
                         let mut g = sh.io.lock().unwrap();
                         g.buf.clear();
                         g.pending_pos = Some(produced);
@@ -267,14 +277,55 @@ fn decoder_thread(mut dec: TrackDecoder, rx: Receiver<TrackCmd>, sh: TrackShared
             }
         }
 
-        // 到达结尾/结束点
+        // 到达结尾/结束点：循环或按重复次数回绕
         if eof || reached_end {
-            if sh.loop_track.load(Ordering::Relaxed) {
+            let looping = sh.loop_track.load(Ordering::Relaxed);
+            let repeat = sh.repeat_count.load(Ordering::Relaxed).max(1);
+            if looping || rounds_done + 1 < repeat {
+                // 等待缓冲中剩余数据基本播完再回绕，避免提前清空造成跳音
+                let mut aborted = false;
+                loop {
+                    match rx.try_recv() {
+                        Err(TryRecvError::Disconnected) => return,
+                        Ok(TrackCmd::SeekTo(abs)) => {
+                            let mut target = abs.max(start_sec);
+                            if let Some(e) = sh.end_sec {
+                                target = target.min((e - 0.02).max(start_sec));
+                            }
+                            if do_seek(&mut dec, &sh.path, target) {
+                                resampler.reset();
+                                produced = ((target - start_sec) * out_rate as f64) as u64;
+                                eof = false;
+                                reached_end = false;
+                                rounds_done = 0;
+                                let mut g = sh.io.lock().unwrap();
+                                g.buf.clear();
+                                g.pending_pos = Some(produced);
+                                g.reset_dsp = true;
+                                g.eof = false;
+                            }
+                            aborted = true;
+                            break;
+                        }
+                        Err(TryRecvError::Empty) => {}
+                    }
+                    let buf_len = sh.io.lock().unwrap().buf.len();
+                    if buf_len <= 2048 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(4));
+                }
+                if aborted {
+                    continue;
+                }
                 if do_seek(&mut dec, &sh.path, start_sec) {
                     resampler.reset();
                     produced = 0;
                     eof = false;
                     reached_end = false;
+                    if !looping {
+                        rounds_done += 1;
+                    }
                     let mut g = sh.io.lock().unwrap();
                     g.buf.clear();
                     g.pending_pos = Some(0);
@@ -575,6 +626,22 @@ mod tests {
         // 位置在 0..0.4 之间回绕
         let pos = rt.position_sec();
         assert!(pos >= 0.0 && pos <= 0.42, "位置 = {pos}");
+    }
+
+    #[test]
+    fn repeat_count_replays() {
+        let path = temp_wav("tone_repeat.wav", 440.0, 0.4, RATE);
+        let mut item = make_item(path);
+        item.repeat_count = 3;
+        let rt = TrackRuntime::start(&item, RATE).unwrap();
+        let (l, _) = render(&rt, 2.0);
+        assert!(rt.is_finished(), "重复 3 次后应结束");
+        let frames = l.len();
+        let expected = RATE as usize * 12 / 10; // 3 × 0.4s = 1.2s
+        assert!(
+            frames > expected * 92 / 100 && frames <= expected + 2000,
+            "重复后帧数 = {frames}，期望 ≈ {expected}"
+        );
     }
 
     #[test]
