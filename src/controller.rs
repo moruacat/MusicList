@@ -297,7 +297,28 @@ impl PlaybackController {
                 now.title = item.title.clone();
             }
             if restart {
-                self.replay_current(Some(engine), data);
+                let pos = engine.music_status().map(|s| s.pos_sec);
+                let end = item.effective_end();
+                let in_region = match pos {
+                    Some(p) => {
+                        p >= item.start_time - 0.01
+                            && end.map(|e| p < e - 0.01).unwrap_or(true)
+                    }
+                    None => true,
+                };
+                if self.paused {
+                    // 暂停中：只更新参数，不重新播放（避免自动开播）；进度不在新区段内则静默跳回起点
+                    engine.update_music_params(item);
+                    if !in_region {
+                        engine.seek_music(item.start_time);
+                    }
+                } else if in_region {
+                    // 播放中且进度仍在新区段内：只更新参数，不打断当前播放
+                    engine.update_music_params(item);
+                } else {
+                    // 播放中且进度已不在新区段内：从新起点重新播放
+                    self.replay_current(Some(engine), data);
+                }
             } else {
                 engine.update_music_params(item);
             }

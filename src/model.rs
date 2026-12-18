@@ -22,6 +22,7 @@ pub enum AppMode {
     #[default]
     Project,
     Player,
+    Home,
 }
 
 /// 单个曲目/音效的均衡器设置
@@ -238,14 +239,19 @@ impl Program {
     }
 
     /// 第 index 首播放结束后是否自动播放下一首
+    ///
+    /// 「覆盖上级」是父开关，「自动下一首」是子开关：
+    /// - 父开关开启（`auto_next_override = Some(v)`）时由子开关 `auto_next` 决定（新 UI 中两者保持同步）；
+    /// - 父开关关闭（`None`）时跟随音乐组 / 音乐列表的上级设置，子开关不生效。
     pub fn should_auto_next(&self, index: usize) -> bool {
         let Some(item) = self.playlist.get(index) else {
             return false;
         };
-        if !item.auto_next {
-            return false;
+        if let Some(ov) = item.auto_next_override {
+            // 兼容旧数据：覆盖值与子开关都开启时才自动下一首（新 UI 中两者保持同步）
+            return item.auto_next && ov;
         }
-        let parent_ok = match item.group_id {
+        match item.group_id {
             Some(gid) => {
                 let next_in_group = self
                     .playlist
@@ -265,8 +271,7 @@ impl Program {
                 }
             }
             None => self.auto_next_group,
-        };
-        item.auto_next_override.unwrap_or(parent_ok)
+        }
     }
 }
 
@@ -340,9 +345,9 @@ pub struct HotkeyConfig {
     pub play_pause: String,
     #[serde(default)]
     pub stop: String,
-    #[serde(default)]
+    #[serde(default = "hk_prev_track")]
     pub prev_track: String,
-    #[serde(default)]
+    #[serde(default = "hk_next_track")]
     pub next_track: String,
     #[serde(default = "hk_add_files")]
     pub add_files: String,
@@ -358,6 +363,12 @@ pub struct HotkeyConfig {
 
 fn hk_play_pause() -> String {
     "Space".into()
+}
+fn hk_prev_track() -> String {
+    "ArrowLeft".into()
+}
+fn hk_next_track() -> String {
+    "ArrowRight".into()
 }
 fn hk_add_files() -> String {
     "Ctrl+O".into()
@@ -380,8 +391,8 @@ impl Default for HotkeyConfig {
         Self {
             play_pause: hk_play_pause(),
             stop: String::new(),
-            prev_track: String::new(),
-            next_track: String::new(),
+            prev_track: hk_prev_track(),
+            next_track: hk_next_track(),
             add_files: hk_add_files(),
             sfx_page_prev: hk_page_prev(),
             sfx_page_next: hk_page_next(),
@@ -415,6 +426,15 @@ pub struct AppSettings {
     pub sfx_keys_enabled: bool,
     #[serde(default)]
     pub hotkeys: HotkeyConfig,
+    /// 是否已完成初次启动引导
+    #[serde(default)]
+    pub onboarded: bool,
+    /// 最近打开的项目 id（按最近使用排序）
+    #[serde(default)]
+    pub recent_projects: Vec<u64>,
+    /// 修改后自动保存
+    #[serde(default = "default_true")]
+    pub auto_save: bool,
 }
 
 fn default_volume() -> f32 {
@@ -446,6 +466,9 @@ impl Default for AppSettings {
             audio_device: None,
             sfx_keys_enabled: true,
             hotkeys: HotkeyConfig::default(),
+            onboarded: false,
+            recent_projects: Vec::new(),
+            auto_save: true,
         }
     }
 }
@@ -622,6 +645,10 @@ mod tests {
         assert!(data.settings.sfx_keys_enabled);
         assert_eq!(data.settings.hotkeys.play_pause, "Space");
         assert_eq!(data.settings.hotkeys.sfx_page_next, "ArrowDown");
+        assert_eq!(data.settings.hotkeys.prev_track, "ArrowLeft");
+        assert_eq!(data.settings.hotkeys.next_track, "ArrowRight");
+        assert!(data.settings.auto_save);
+        assert!(!data.settings.onboarded);
     }
 
     #[test]
@@ -632,7 +659,7 @@ mod tests {
             name: "G1".into(),
             auto_next: false,
         });
-        let mut mk = |id: u64, group: Option<u64>| {
+        let mk = |id: u64, group: Option<u64>| {
             let mut t = TrackItem::new(id, PathBuf::from("x.wav"));
             t.group_id = group;
             t
@@ -641,17 +668,30 @@ mod tests {
         prog.playlist.push(mk(2, Some(100)));
         prog.playlist.push(mk(3, Some(100)));
         prog.playlist.push(mk(4, None));
+        // 未开启「覆盖上级」：跟随组 / 列表上级开关
         assert!(prog.should_auto_next(0));
         assert!(!prog.should_auto_next(1));
         assert!(prog.should_auto_next(2));
         prog.auto_next_group = false;
         assert!(!prog.should_auto_next(0));
         assert!(!prog.should_auto_next(2));
+        // 子开关在未覆盖时不生效
+        prog.playlist[0].auto_next = false;
+        prog.playlist[0].auto_next_override = None;
+        assert!(!prog.should_auto_next(0));
+        // 开启「覆盖上级」后由子开关决定（父开关为父，子开关为子）
         prog.playlist[1].auto_next_override = Some(true);
         assert!(prog.should_auto_next(1));
-        prog.playlist[3].auto_next = false;
-        assert!(!prog.should_auto_next(3));
+        prog.playlist[1].auto_next = false;
+        assert!(!prog.should_auto_next(1));
+        prog.playlist[1].auto_next = true;
+        prog.playlist[1].auto_next_override = Some(false);
+        assert!(!prog.should_auto_next(1));
+        // 强制开启覆盖后即使列表关闭也自动下一首
+        prog.playlist[3].auto_next = true;
         prog.playlist[3].auto_next_override = Some(true);
+        assert!(prog.should_auto_next(3));
+        prog.playlist[3].auto_next = false;
         assert!(!prog.should_auto_next(3));
     }
 

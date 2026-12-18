@@ -21,6 +21,8 @@ enum ListHeadAction {
     NewGroup,
     SetAutoNext(bool),
     Clear,
+    BatchDelete,
+    BatchMoveGroup(Option<u64>),
 }
 
 enum GroupAction {
@@ -71,13 +73,11 @@ fn group_header_row(
         pos2(rect.right() - 190.0, rect.center().y - 10.0),
         vec2(180.0, 20.0),
     );
-    let cb = ui.put(
-        cb_rect,
-        egui::Checkbox::new(
-            &mut auto,
-            RichText::new("组内自动下一首").size(12.0).color(p.text_secondary),
-        ),
-    );
+    let cb = ui
+        .scope_builder(egui::UiBuilder::new().max_rect(cb_rect), |ui| {
+            toggle(ui, &mut auto, "组内自动下一首", p)
+        })
+        .inner;
     if cb.changed() {
         actions.push(GroupAction::ToggleAutoNext(g.id, auto));
     }
@@ -113,6 +113,10 @@ impl MusicListApp {
                         path: String::new(),
                         error: None,
                     });
+                }
+                ui.add_space(4.0);
+                if btn(ui, "打开已有项目…", &p).clicked() {
+                    self.open_project = Some(crate::app::OpenProjectDialog { error: None });
                 }
             });
             return;
@@ -160,10 +164,11 @@ impl MusicListApp {
         let mut row_actions: Vec<RowAction> = Vec::new();
         let mut head_actions: Vec<ListHeadAction> = Vec::new();
         let mut group_actions: Vec<GroupAction> = Vec::new();
-        let mut select_after_click: Option<u64> = None;
+        let mut click_events: Vec<(u64, egui::Modifiers)> = Vec::new();
         let mut drag_start: Option<u64> = None;
         let mut playlist_area = Rect::NOTHING;
         let mut row_rects: Vec<(u64, Rect)> = Vec::new();
+        let mut group_rects: Vec<(u64, Rect)> = Vec::new();
 
         ui.add_space(8.0);
         // ---------- 播放列表卡片 ----------
@@ -207,11 +212,7 @@ impl MusicListApp {
                             } else {
                                 "自动下一组"
                             };
-                            if ui
-                                .add(egui::Checkbox::new(
-                                    &mut list_auto,
-                                    RichText::new(auto_label).size(12.0).color(p.text_secondary),
-                                ))
+                            if toggle(ui, &mut list_auto, auto_label, &p)
                                 .on_hover_text("音乐列表级开关：没有音乐组时控制自动下一首，有组时控制组结束后是否自动进入下一组")
                                 .changed()
                             {
@@ -272,13 +273,14 @@ impl MusicListApp {
                                             {
                                                 ui.horizontal(|ui| {
                                                     ui.add_space(10.0);
-                                                    group_header_row(
+                                                    let gr = group_header_row(
                                                         ui,
                                                         &p,
                                                         inner_w,
                                                         g,
                                                         &mut group_actions,
                                                     );
+                                                    group_rects.push((g.id, gr.rect));
                                                 });
                                                 rendered_groups.insert(g.id);
                                             }
@@ -286,7 +288,7 @@ impl MusicListApp {
                                         }
                                         let indent = if item.group_id.is_some() { 16.0 } else { 0.0 };
                                         let is_playing = playing_item == Some(item.id);
-                                        let selected = self.selected_item == Some(item.id);
+                                        let selected = self.is_selected(item.id);
                                         ui.horizontal(|ui| {
                                             ui.add_space(10.0 + indent);
                                             let hit = track_row(
@@ -303,7 +305,7 @@ impl MusicListApp {
                                             );
                                             row_rects.push((item.id, hit.rect));
                                             if hit.clicked {
-                                                select_after_click = Some(item.id);
+                                                click_events.push((item.id, hit.modifiers));
                                             }
                                             if hit.double_clicked {
                                                 row_actions.push(RowAction::Play(i));
@@ -318,13 +320,14 @@ impl MusicListApp {
                                         if !rendered_groups.contains(&g.id) {
                                             ui.horizontal(|ui| {
                                                 ui.add_space(10.0);
-                                                group_header_row(
+                                                let gr = group_header_row(
                                                     ui,
                                                     &p,
                                                     inner_w,
                                                     g,
                                                     &mut group_actions,
                                                 );
+                                                group_rects.push((g.id, gr.rect));
                                             });
                                         }
                                     }
@@ -367,6 +370,11 @@ impl MusicListApp {
                             });
                         ui.add_space(4.0);
                         hline(ui, &p);
+                        let sel_count = program
+                            .playlist
+                            .iter()
+                            .filter(|t| self.is_selected(t.id))
+                            .count();
                         ui.horizontal(|ui| {
                             ui.add_space(14.0);
                             ui.label(
@@ -382,6 +390,40 @@ impl MusicListApp {
                                 ui.label(
                                     RichText::new("· 正在播放本节目").size(11.5).color(p.accent),
                                 );
+                            }
+                            if sel_count > 1 {
+                                ui.label(
+                                    RichText::new(format!("· 已选 {sel_count} 首"))
+                                        .size(11.5)
+                                        .color(p.accent),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.add_space(10.0);
+                                    if btn_small(ui, "删除选中", &p).clicked() {
+                                        head_actions.push(ListHeadAction::BatchDelete);
+                                    }
+                                    egui::ComboBox::from_id_salt("batch_group_move")
+                                        .selected_text(RichText::new("移入音乐组").size(11.5))
+                                        .width(104.0)
+                                        .show_ui(ui, |ui| {
+                                            for g in &program.groups {
+                                                if ui.selectable_label(false, &g.name).clicked() {
+                                                    head_actions.push(
+                                                        ListHeadAction::BatchMoveGroup(Some(g.id)),
+                                                    );
+                                                    ui.close_menu();
+                                                }
+                                            }
+                                            if !program.groups.is_empty() {
+                                                ui.separator();
+                                            }
+                                            if ui.selectable_label(false, "移出音乐组").clicked() {
+                                                head_actions
+                                                    .push(ListHeadAction::BatchMoveGroup(None));
+                                                ui.close_menu();
+                                            }
+                                        });
+                                });
                             }
                         });
                     });
@@ -410,8 +452,10 @@ impl MusicListApp {
         // 应用交互动作
         self.playlist_rect = playlist_area;
         self.playlist_rows = row_rects;
-        if let Some(id) = select_after_click {
-            self.selected_item = Some(id);
+        self.playlist_group_rects = group_rects;
+        let order: Vec<u64> = program.playlist.iter().map(|t| t.id).collect();
+        for (id, modifiers) in click_events {
+            self.handle_row_select(id, modifiers, &order);
         }
         if let Some(id) = drag_start {
             self.start_drag_track(
@@ -459,7 +503,95 @@ impl MusicListApp {
                     },
                 );
             }
+            ListHeadAction::BatchDelete => self.delete_selected_playlist_items(pid, gid),
+            ListHeadAction::BatchMoveGroup(group_id) => {
+                self.move_selected_playlist_items_to_group(pid, gid, group_id)
+            }
         }
+    }
+
+    fn delete_selected_playlist_items(&mut self, pid: u64, gid: u64) {
+        let ids: HashSet<u64> = self.selected_set.iter().copied().collect();
+        if ids.is_empty() {
+            return;
+        }
+        let Some(prog) = self.data.program_mut(pid, gid) else {
+            return;
+        };
+        let removed: Vec<u64> = prog
+            .playlist
+            .iter()
+            .filter(|t| ids.contains(&t.id))
+            .map(|t| t.id)
+            .collect();
+        if removed.is_empty() {
+            return;
+        }
+        prog.playlist.retain(|t| !ids.contains(&t.id));
+        for id in removed {
+            self.controller
+                .on_item_removed(self.engine.as_ref(), id);
+        }
+        self.clear_selection();
+        self.mark_dirty();
+        self.sync_playback_index();
+    }
+
+    fn move_selected_playlist_items_to_group(
+        &mut self,
+        pid: u64,
+        gid: u64,
+        group_id: Option<u64>,
+    ) {
+        let ids: HashSet<u64> = self.selected_set.iter().copied().collect();
+        if ids.is_empty() {
+            return;
+        }
+        let Some(prog) = self.data.program_mut(pid, gid) else {
+            return;
+        };
+        match group_id {
+            Some(g) => {
+                if !prog.groups.iter().any(|x| x.id == g) {
+                    return;
+                }
+                let mut moving = Vec::new();
+                let mut rest = Vec::new();
+                for t in prog.playlist.drain(..) {
+                    if ids.contains(&t.id) {
+                        let mut t = t;
+                        t.group_id = Some(g);
+                        moving.push(t);
+                    } else {
+                        rest.push(t);
+                    }
+                }
+                if moving.is_empty() {
+                    prog.playlist = rest;
+                    return;
+                }
+                // 插入到该组最后一个曲目之后（空组则追加到末尾）
+                let insert_at = rest
+                    .iter()
+                    .rposition(|t| t.group_id == Some(g))
+                    .map(|i| i + 1)
+                    .unwrap_or(rest.len());
+                let mut result = Vec::with_capacity(rest.len() + moving.len());
+                result.extend(rest.drain(..insert_at));
+                result.extend(moving);
+                result.extend(rest);
+                prog.playlist = result;
+            }
+            None => {
+                for t in &mut prog.playlist {
+                    if ids.contains(&t.id) {
+                        t.group_id = None;
+                    }
+                }
+            }
+        }
+        self.mark_dirty();
+        self.sync_playback_index();
     }
 
     fn apply_group_actions(&mut self, pid: u64, gid: u64, actions: Vec<GroupAction>) {
@@ -527,7 +659,7 @@ impl MusicListApp {
                         .and_then(|g| g.playlist.get(i))
                         .map(|t| t.id)
                     {
-                        self.selected_item = Some(id);
+                        self.select_single(id);
                     }
                     self.controller
                         .play_project(self.engine.as_ref(), &self.data, pid, gid, i);
@@ -630,9 +762,7 @@ impl MusicListApp {
         let removed = prog.playlist.remove(index);
         self.controller
             .on_item_removed(self.engine.as_ref(), removed.id);
-        if self.selected_item == Some(removed.id) {
-            self.selected_item = None;
-        }
+        self.remove_from_selection(removed.id);
         self.mark_dirty();
         self.sync_playback_index();
     }

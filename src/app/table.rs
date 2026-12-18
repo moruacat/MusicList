@@ -98,6 +98,7 @@ pub struct RowHit {
     pub clicked: bool,
     pub double_clicked: bool,
     pub drag_started: bool,
+    pub modifiers: egui::Modifiers,
     pub rect: Rect,
 }
 
@@ -118,6 +119,7 @@ pub fn track_row(
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
     let clicked = resp.clicked();
     let double = resp.double_clicked();
+    let modifiers = ui.input(|i| i.modifiers);
     let hovered = resp.hovered();
     let painter = ui.painter();
     let radius = CornerRadius::same(6);
@@ -307,6 +309,7 @@ pub fn track_row(
         clicked,
         double_clicked: double,
         drag_started,
+        modifiers,
         rect,
     }
 }

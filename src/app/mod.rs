@@ -1,4 +1,6 @@
+pub mod home;
 pub mod hotkeys;
+pub mod integration;
 pub mod player;
 pub mod project;
 pub mod props;
@@ -18,8 +20,8 @@ use crate::model::*;
 use crate::persist;
 use eframe::App;
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Rect, Response, RichText,
-    Sense, Stroke, StrokeKind, Ui,
+    pos2, Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Rect, Response,
+    RichText, Sense, Stroke, StrokeKind, Ui,
 };
 use scan::{ProbeMsg, ScanMsg, ScanState};
 use std::collections::HashSet;
@@ -128,11 +130,30 @@ pub struct DragState {
     pub label: String,
 }
 
+/// 拖到播放列表时的音乐组归属提示
+#[derive(Clone, Debug, PartialEq)]
+pub enum GroupDropHint {
+    /// 加入指定音乐组
+    Join(u64),
+    /// 移出音乐组（留在组外）
+    Leave,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum DropTarget {
-    Playlist { project_id: u64, program_id: u64, index: usize },
+    Playlist {
+        project_id: u64,
+        program_id: u64,
+        index: usize,
+        group_hint: Option<GroupDropHint>,
+    },
     Soundboard { project_id: u64, program_id: u64, index: usize },
     Queue { index: usize },
+}
+
+/// 打开项目对话框（选择项目文件或包含 project.json 的文件夹）
+pub struct OpenProjectDialog {
+    pub error: Option<String>,
 }
 
 /// 自动化截图（由环境变量 MUSICLIST_SCREENSHOT 等触发，普通使用不会启用）
@@ -157,6 +178,10 @@ pub struct MusicListApp {
     pub selected_project: Option<u64>,
     pub selected_program: Option<u64>,
     pub selected_item: Option<u64>,
+    /// 多选集合（Ctrl / Shift 点击）
+    pub selected_set: HashSet<u64>,
+    /// Shift 连选的锚点
+    pub select_anchor: Option<u64>,
     pub expanded_projects: HashSet<u64>,
     // 播放器模式选择
     pub selected_folder: Option<String>,
@@ -174,6 +199,10 @@ pub struct MusicListApp {
     pub dialog: Option<InputDialog>,
     pub confirm: Option<ConfirmDialog>,
     pub new_project: Option<NewProjectDialog>,
+    pub open_project: Option<OpenProjectDialog>,
+    /// 初次启动引导选择
+    pub onboarding_choice: AppMode,
+    pub onboarding_assoc: bool,
     // 引擎状态缓存
     pub music_status: Option<MusicStatus>,
     pub sfx_playing: Vec<(u64, f32)>,
@@ -182,6 +211,8 @@ pub struct MusicListApp {
     // 音频设备
     pub audio_devices: Vec<String>,
     pub show_device_popup: bool,
+    /// 文件关联状态缓存
+    pub assoc_status: integration::AssocStatus,
     // 音效板分页
     pub sb_page: usize,
     sb_scroll_acc: f32,
@@ -194,8 +225,11 @@ pub struct MusicListApp {
     pub drag_hover: Option<DropTarget>,
     pub playlist_rect: Rect,
     pub playlist_rows: Vec<(u64, Rect)>,
+    pub playlist_group_rects: Vec<(u64, Rect)>,
     pub soundboard_rect: Rect,
+    pub soundboard_grid_rect: Rect,
     pub soundboard_btns: Vec<(u64, Rect)>,
+    sb_drag_flip_last: Instant,
     pub queue_rect: Rect,
     pub queue_rows: Vec<(u64, Rect)>,
     // 系统占用
@@ -251,6 +285,11 @@ impl MusicListApp {
         let (probe_tx, probe_rx) = channel();
         let applied_theme = data.settings.theme;
         let audio_devices = AudioEngine::list_devices();
+        let onboarding_choice = if mode == AppMode::Player {
+            AppMode::Player
+        } else {
+            AppMode::Project
+        };
         let mut sys = System::new();
         let sys_pid = Pid::from_u32(std::process::id());
         sys.refresh_process(sys_pid);
@@ -267,6 +306,8 @@ impl MusicListApp {
             selected_project,
             selected_program,
             selected_item: None,
+            selected_set: HashSet::new(),
+            select_anchor: None,
             expanded_projects,
             selected_folder: None,
             search: String::new(),
@@ -280,11 +321,15 @@ impl MusicListApp {
             dialog: None,
             confirm: None,
             new_project: None,
+            open_project: None,
+            onboarding_choice,
+            onboarding_assoc: false,
             music_status: None,
             sfx_playing: Vec::new(),
             trim_dirty: false,
             audio_devices,
             show_device_popup: false,
+            assoc_status: integration::association_status(),
             sb_page: 0,
             sb_scroll_acc: 0.0,
             recording: None,
@@ -293,8 +338,11 @@ impl MusicListApp {
             drag_hover: None,
             playlist_rect: Rect::NOTHING,
             playlist_rows: Vec::new(),
+            playlist_group_rects: Vec::new(),
             soundboard_rect: Rect::NOTHING,
+            soundboard_grid_rect: Rect::NOTHING,
             soundboard_btns: Vec::new(),
+            sb_drag_flip_last: Instant::now() - Duration::from_secs(2),
             queue_rect: Rect::NOTHING,
             queue_rows: Vec::new(),
             sys,
@@ -316,6 +364,7 @@ impl MusicListApp {
             },
         };
         app.apply_debug_env();
+        app.handle_startup_args();
         app
     }
 
@@ -326,7 +375,15 @@ impl MusicListApp {
                 self.mode = AppMode::Player;
             } else if m.eq_ignore_ascii_case("project") {
                 self.mode = AppMode::Project;
+            } else if m.eq_ignore_ascii_case("home") {
+                self.mode = AppMode::Home;
             }
+        }
+        if std::env::var("MUSICLIST_SHOW_ONBOARDING").is_ok() {
+            self.data.settings.onboarded = false;
+        }
+        if std::env::var("MUSICLIST_SKIP_ONBOARDING").is_ok() {
+            self.data.settings.onboarded = true;
         }
         if let Ok(t) = std::env::var("MUSICLIST_START_THEME") {
             if t.eq_ignore_ascii_case("light") {
@@ -349,14 +406,29 @@ impl MusicListApp {
         if let Ok(id) = std::env::var("MUSICLIST_SELECT_TRACK") {
             if let Ok(id) = id.parse::<u64>() {
                 if self.data.find_track(id).is_some() {
-                    self.selected_item = Some(id);
+                    self.select_single(id);
                 }
             }
         }
         if let Ok(id) = std::env::var("MUSICLIST_SELECT_LIBRARY") {
             if !id.is_empty() {
                 self.library_selected = Some(id);
-                self.selected_item = None;
+                self.clear_selection();
+            }
+        }
+        if let Ok(v) = std::env::var("MUSICLIST_SELECT_MULTI") {
+            let ids: Vec<u64> = v
+                .split(',')
+                .filter_map(|s| s.trim().parse::<u64>().ok())
+                .filter(|id| self.data.find_track(*id).is_some())
+                .collect();
+            if let Some(&first) = ids.first() {
+                self.select_single(first);
+                for id in &ids {
+                    self.selected_set.insert(*id);
+                }
+                self.selected_item = ids.last().copied();
+                self.select_anchor = Some(first);
             }
         }
         if let Ok(id) = std::env::var("MUSICLIST_PLAY_TRACK") {
@@ -458,14 +530,135 @@ impl MusicListApp {
         });
     }
 
-    pub fn save_now(&mut self) {
+    /// 保存成功返回 true；失败时保留未保存状态并提示错误
+    pub fn save_now(&mut self) -> bool {
         self.data.settings.last_mode = self.mode;
         self.data.settings.last_project_id = self.selected_project;
         self.data.settings.last_program_id = self.selected_program;
         if let Err(e) = persist::save(&self.data) {
             self.show_toast(ToastKind::Error, format!("保存失败：{e}"));
+            false
+        } else {
+            self.dirty = false;
+            true
         }
-        self.dirty = false;
+    }
+
+    /// 手动保存（Ctrl+S 或点击「未保存」指示器）
+    pub fn manual_save(&mut self) {
+        if self.save_now() {
+            self.show_toast(ToastKind::Success, "已保存");
+        }
+    }
+
+    // ---------- 多选与最近项目 ----------
+
+    pub fn is_selected(&self, id: u64) -> bool {
+        self.selected_set.contains(&id) || self.selected_item == Some(id)
+    }
+
+    pub fn select_single(&mut self, id: u64) {
+        self.selected_item = Some(id);
+        self.selected_set.clear();
+        self.selected_set.insert(id);
+        self.select_anchor = Some(id);
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected_item = None;
+        self.selected_set.clear();
+        self.select_anchor = None;
+    }
+
+    /// 从多选中移除一个条目（删除曲目时调用）
+    pub fn remove_from_selection(&mut self, id: u64) {
+        self.selected_set.remove(&id);
+        if self.selected_item == Some(id) {
+            self.selected_item = self.selected_set.iter().next().copied();
+        }
+        if self.select_anchor == Some(id) {
+            self.select_anchor = self.selected_item;
+        }
+    }
+
+    /// 处理列表行的点击选择：普通点击单选，Ctrl 切换多选，Shift 范围多选
+    pub fn handle_row_select(&mut self, id: u64, modifiers: egui::Modifiers, order: &[u64]) {
+        if modifiers.shift && !modifiers.ctrl && !modifiers.command {
+            let anchor = self.select_anchor.unwrap_or(id);
+            let a = order.iter().position(|x| *x == anchor);
+            let b = order.iter().position(|x| *x == id);
+            if let (Some(a), Some(b)) = (a, b) {
+                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                self.selected_set = order[lo..=hi].iter().copied().collect();
+                self.selected_item = Some(id);
+            } else {
+                self.select_single(id);
+            }
+        } else if modifiers.ctrl || modifiers.command {
+            if self.selected_set.contains(&id) {
+                self.selected_set.remove(&id);
+                if self.selected_item == Some(id) {
+                    self.selected_item = self.selected_set.iter().next().copied();
+                }
+            } else {
+                self.selected_set.insert(id);
+                self.selected_item = Some(id);
+            }
+            self.select_anchor = Some(id);
+        } else {
+            self.select_single(id);
+        }
+    }
+
+    pub fn record_recent_project(&mut self, id: u64) {
+        if self.data.project(id).is_none() {
+            return;
+        }
+        self.data.settings.recent_projects.retain(|x| *x != id);
+        self.data.settings.recent_projects.insert(0, id);
+        self.data.settings.recent_projects.truncate(8);
+    }
+
+    /// 命令行参数：打开音频文件（加入播放队列并播放）或项目文件
+    fn handle_startup_args(&mut self) {
+        let args: Vec<PathBuf> = std::env::args_os()
+            .skip(1)
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .collect();
+        if args.is_empty() {
+            return;
+        }
+        let mut audio_files = Vec::new();
+        let mut project_files = Vec::new();
+        for p in args {
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if ext == "json" {
+                project_files.push(p);
+            } else if is_audio_file(&p) {
+                audio_files.push(p);
+            }
+        }
+        for pf in project_files {
+            let storage = ProjectStorage::File {
+                path: pf.to_string_lossy().to_string(),
+            };
+            let _ = self.open_project_from_path(&pf, storage);
+        }
+        if !audio_files.is_empty() {
+            // 通过文件关联直接打开音频：跳过引导，进入播放器模式播放
+            self.data.settings.onboarded = true;
+            let start_idx = self.data.player.queue.len();
+            if self.add_paths_to_queue(audio_files) > 0 {
+                self.mode = AppMode::Player;
+                self.controller
+                    .play_player(self.engine.as_ref(), &self.data, start_idx);
+            }
+        }
     }
 
     pub fn sync_volumes(&self) {
@@ -486,7 +679,8 @@ impl MusicListApp {
         }
         self.mode = mode;
         self.data.settings.last_mode = mode;
-        self.selected_item = None;
+        self.clear_selection();
+        self.library_selected = None;
         self.mark_dirty();
     }
 
@@ -512,9 +706,10 @@ impl MusicListApp {
         self.data.projects.push(project);
         self.selected_project = Some(id);
         self.selected_program = None;
-        self.selected_item = None;
+        self.clear_selection();
         self.sb_page = 0;
         self.expanded_projects.insert(id);
+        self.record_recent_project(id);
         self.mark_dirty();
         self.save_now();
         self.show_toast(
@@ -535,9 +730,10 @@ impl MusicListApp {
         }
         self.selected_project = Some(project_id);
         self.selected_program = Some(gid);
-        self.selected_item = None;
+        self.clear_selection();
         self.sb_page = 0;
         self.expanded_projects.insert(project_id);
+        self.record_recent_project(project_id);
         self.mark_dirty();
     }
 
@@ -558,7 +754,12 @@ impl MusicListApp {
     }
 
     pub fn select_project(&mut self, pid: u64) {
+        if self.mode == AppMode::Home {
+            self.mode = AppMode::Project;
+            self.data.settings.last_mode = AppMode::Project;
+        }
         if self.selected_project == Some(pid) {
+            self.record_recent_project(pid);
             return;
         }
         self.selected_project = Some(pid);
@@ -567,22 +768,29 @@ impl MusicListApp {
             .data
             .project(pid)
             .and_then(|p| p.programs.first().map(|g| g.id));
-        self.selected_item = None;
+        self.clear_selection();
         self.sb_page = 0;
         self.stop_if_not_in_program();
+        self.record_recent_project(pid);
         self.mark_dirty();
     }
 
     pub fn select_program(&mut self, pid: u64, gid: u64) {
+        if self.mode == AppMode::Home {
+            self.mode = AppMode::Project;
+            self.data.settings.last_mode = AppMode::Project;
+        }
         if self.selected_project == Some(pid) && self.selected_program == Some(gid) {
+            self.record_recent_project(pid);
             return;
         }
         self.selected_project = Some(pid);
         self.selected_program = Some(gid);
-        self.selected_item = None;
+        self.clear_selection();
         self.sb_page = 0;
         self.expanded_projects.insert(pid);
         self.stop_if_not_in_program();
+        self.record_recent_project(pid);
         self.mark_dirty();
     }
 
@@ -620,11 +828,12 @@ impl MusicListApp {
                 .selected_project
                 .and_then(|pid| self.data.project(pid))
                 .and_then(|p| p.programs.first().map(|g| g.id));
-            self.selected_item = None;
+            self.clear_selection();
             if let Some(pid) = self.selected_project {
                 self.expanded_projects.insert(pid);
             }
         }
+        self.data.settings.recent_projects.retain(|x| *x != id);
         self.mark_dirty();
     }
 
@@ -652,7 +861,7 @@ impl MusicListApp {
             } else {
                 next
             };
-            self.selected_item = None;
+            self.clear_selection();
         }
         self.mark_dirty();
     }
@@ -675,6 +884,103 @@ impl MusicListApp {
             return true;
         }
         false
+    }
+
+    // ---------- 打开项目 ----------
+
+    /// 从项目文件（.json）打开项目
+    pub fn open_project_from_file(&mut self, path: &Path) -> Result<(), String> {
+        let storage = ProjectStorage::File {
+            path: path.to_string_lossy().to_string(),
+        };
+        self.open_project_from_path(path, storage)
+    }
+
+    /// 从项目文件夹（内含 project.json）打开项目
+    pub fn open_project_from_folder(&mut self, dir: &Path) -> Result<(), String> {
+        let json_path = dir.join("project.json");
+        if !json_path.is_file() {
+            return Err(format!("该文件夹中没有 project.json：{}", dir.display()));
+        }
+        let storage = ProjectStorage::Folder {
+            dir: dir.to_string_lossy().to_string(),
+        };
+        self.open_project_from_path(&json_path, storage)
+    }
+
+    fn open_project_from_path(&mut self, json_path: &Path, storage: ProjectStorage) -> Result<(), String> {
+        let raw = std::fs::read_to_string(json_path)
+            .map_err(|e| format!("无法读取项目文件：{e}"))?;
+        let text = raw.trim_start_matches('\u{feff}');
+        let mut project: Project =
+            serde_json::from_str(text).map_err(|e| format!("项目文件格式无效：{e}"))?;
+        if project.name.trim().is_empty() {
+            project.name = "未命名项目".into();
+        }
+        // 收集现有 id，判断是否需要重映射
+        let mut existing: HashSet<u64> = HashSet::new();
+        for p in &self.data.projects {
+            existing.insert(p.id);
+            for g in &p.programs {
+                existing.insert(g.id);
+                for grp in &g.groups {
+                    existing.insert(grp.id);
+                }
+                for t in g.playlist.iter().chain(g.soundboard.iter()) {
+                    existing.insert(t.id);
+                }
+            }
+        }
+        for t in &self.data.player.queue {
+            existing.insert(t.id);
+        }
+        let mut loaded_ids = vec![project.id];
+        for g in &project.programs {
+            loaded_ids.push(g.id);
+            for grp in &g.groups {
+                loaded_ids.push(grp.id);
+            }
+            for t in g.playlist.iter().chain(g.soundboard.iter()) {
+                loaded_ids.push(t.id);
+            }
+        }
+        if loaded_ids.iter().any(|id| existing.contains(id)) {
+            // 冲突：为打开的项目及其节目/组/曲目分配全新 id
+            project.id = self.data.new_id();
+            for g in &mut project.programs {
+                g.id = self.data.new_id();
+                let mut group_map = std::collections::HashMap::new();
+                for grp in &mut g.groups {
+                    let old = grp.id;
+                    grp.id = self.data.new_id();
+                    group_map.insert(old, grp.id);
+                }
+                for t in g.playlist.iter_mut().chain(g.soundboard.iter_mut()) {
+                    t.id = self.data.new_id();
+                    if let Some(gid) = t.group_id {
+                        t.group_id = group_map.get(&gid).copied();
+                    }
+                }
+            }
+        } else if let Some(max_id) = loaded_ids.into_iter().max() {
+            if self.data.next_id < max_id {
+                self.data.next_id = max_id;
+            }
+        }
+        project.storage = storage;
+        let name = project.name.clone();
+        let pid = project.id;
+        self.data.projects.push(project);
+        self.expanded_projects.insert(pid);
+        self.select_project(pid);
+        if self.mode != AppMode::Project {
+            self.switch_mode(AppMode::Project);
+        }
+        self.record_recent_project(pid);
+        self.mark_dirty();
+        self.save_now();
+        self.show_toast(ToastKind::Success, format!("已打开项目「{name}」"));
+        Ok(())
     }
 
     // ---------- 添加文件 ----------
@@ -994,6 +1300,7 @@ impl MusicListApp {
                     }
                 }
             }
+            AppMode::Home => {}
         }
     }
 
@@ -1173,12 +1480,13 @@ impl MusicListApp {
                 if let Some(prog) = self.data.program_mut(project_id, program_id) {
                     prog.playlist.clear();
                 }
+                self.selected_set.retain(|id| self.data.find_track(*id).is_some());
                 if self
                     .selected_item
                     .map(|id| self.data.find_track(id).is_none())
                     .unwrap_or(false)
                 {
-                    self.selected_item = None;
+                    self.selected_item = self.selected_set.iter().next().copied();
                 }
                 self.mark_dirty();
             }
@@ -1192,7 +1500,7 @@ impl MusicListApp {
                     self.controller.stop(self.engine.as_ref());
                 }
                 self.data.player.queue.clear();
-                self.selected_item = None;
+                self.clear_selection();
                 self.mark_dirty();
             }
             ConfirmAction::RemoveFolder(folder) => {
@@ -1285,8 +1593,13 @@ impl MusicListApp {
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
-        let (dropped, pointer) = ctx.input(|i| {
+        let (hovered, dropped, pointer) = ctx.input(|i| {
             (
+                i.raw
+                    .hovered_files
+                    .iter()
+                    .filter_map(|f| f.path.clone())
+                    .collect::<Vec<_>>(),
                 i.raw
                     .dropped_files
                     .iter()
@@ -1295,6 +1608,9 @@ impl MusicListApp {
                 i.pointer.latest_pos(),
             )
         });
+        if !hovered.is_empty() {
+            self.paint_file_drop_feedback(ctx, pointer);
+        }
         if dropped.is_empty() {
             return;
         }
@@ -1310,6 +1626,7 @@ impl MusicListApp {
             self.show_toast(ToastKind::Info, "未发现支持的音频文件");
             return;
         }
+        let pos = pointer.unwrap_or(egui::Pos2::ZERO);
         match self.mode {
             AppMode::Project => {
                 if self.current_program().is_none() {
@@ -1317,7 +1634,6 @@ impl MusicListApp {
                     return;
                 }
                 // 根据释放位置判断：落在音效板区域 → 音效；落在播放列表区域 → 音乐
-                let pos = pointer.unwrap_or(egui::Pos2::ZERO);
                 let into_soundboard = self.soundboard_rect.contains(pos);
                 let into_playlist = self.playlist_rect.contains(pos);
                 if into_soundboard && !into_playlist {
@@ -1331,7 +1647,79 @@ impl MusicListApp {
             AppMode::Player => {
                 self.add_paths_to_queue(files);
             }
+            AppMode::Home => {
+                self.switch_mode(AppMode::Player);
+                self.add_paths_to_queue(files);
+            }
         }
+    }
+
+    /// 外部文件拖入悬停时的目标区域高亮与提示
+    fn paint_file_drop_feedback(&self, ctx: &egui::Context, pointer: Option<egui::Pos2>) {
+        let p = self.p;
+        let pos = pointer.unwrap_or(egui::Pos2::ZERO);
+        let (highlight, text): (Rect, &str) = match self.mode {
+            AppMode::Project => {
+                let into_soundboard = self.soundboard_rect.contains(pos);
+                let into_playlist = self.playlist_rect.contains(pos);
+                if into_soundboard && !into_playlist {
+                    (self.soundboard_rect, "松手后添加到音效板（音效）")
+                } else {
+                    (self.playlist_rect, "松手后添加到播放列表（音乐）")
+                }
+            }
+            AppMode::Player => (self.queue_rect, "松手后添加到播放队列"),
+            AppMode::Home => (
+                Rect::NOTHING,
+                "松手后添加到播放队列（将进入播放器模式）",
+            ),
+        };
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("file-drop-feedback"),
+        ));
+        if highlight.width() > 0.0 && highlight.height() > 0.0 {
+            let tint = Color32::from_rgba_unmultiplied(
+                p.accent.r(),
+                p.accent.g(),
+                p.accent.b(),
+                if p.dark { 34 } else { 22 },
+            );
+            painter.rect_filled(highlight, CornerRadius::same(10), tint);
+            painter.rect_stroke(
+                highlight,
+                CornerRadius::same(10),
+                Stroke::new(2.0_f32, p.accent),
+                StrokeKind::Inside,
+            );
+        }
+        let galley = painter.layout_no_wrap(
+            text.to_string(),
+            FontId::proportional(13.0),
+            p.text,
+        );
+        let size = galley.size() + egui::vec2(22.0, 12.0);
+        let mut top_left = pos + egui::vec2(16.0, 16.0);
+        let screen = ctx.input(|i| i.screen_rect());
+        if top_left.x + size.x > screen.right() - 8.0 {
+            top_left.x = (screen.right() - 8.0 - size.x).max(screen.left() + 8.0);
+        }
+        if top_left.y + size.y > screen.bottom() - 8.0 {
+            top_left.y = pos.y - size.y - 12.0;
+        }
+        let badge = Rect::from_min_size(top_left, size);
+        painter.rect_filled(badge, CornerRadius::same(8), p.card_bg);
+        painter.rect_stroke(
+            badge,
+            CornerRadius::same(8),
+            Stroke::new(1.5_f32, p.accent),
+            StrokeKind::Inside,
+        );
+        painter.galley(
+            badge.min + egui::vec2(11.0, 6.0),
+            galley,
+            p.text,
+        );
     }
 
     /// 处理快捷键录制（在 update 早期调用）
@@ -1447,7 +1835,7 @@ impl MusicListApp {
         });
         if let Some(slot) = pressed {
             if let Some(&id) = ids.get(slot) {
-                self.selected_item = Some(id);
+                self.select_single(id);
                 self.toggle_sfx_item(id);
             }
         }
@@ -1468,13 +1856,19 @@ impl MusicListApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.recording.is_some()
+        if !self.data.settings.onboarded
+            || self.recording.is_some()
             || self.dialog.is_some()
             || self.confirm.is_some()
             || self.new_project.is_some()
+            || self.open_project.is_some()
             || self.wave_editor.is_some()
         {
             return;
+        }
+        // Ctrl+S 手动保存
+        if ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::S)) {
+            self.manual_save();
         }
         let wants_kb = ctx.wants_keyboard_input();
         let hk = self.data.settings.hotkeys.clone();
@@ -1482,6 +1876,7 @@ impl MusicListApp {
             match self.mode {
                 AppMode::Project => self.pick_files(AddTarget::Playlist),
                 AppMode::Player => self.pick_files(AddTarget::Queue),
+                AppMode::Home => {}
             }
         }
         if !wants_kb {
@@ -1520,8 +1915,10 @@ impl MusicListApp {
                 self.show_settings = false;
             } else if self.show_device_popup {
                 self.show_device_popup = false;
+            } else if self.open_project.is_some() {
+                self.open_project = None;
             } else {
-                self.selected_item = None;
+                self.clear_selection();
             }
         }
     }
@@ -1545,6 +1942,7 @@ impl MusicListApp {
                 .width(126.0)
                 .selected_text(
                     RichText::new(match self.mode {
+                        AppMode::Home => "首页",
                         AppMode::Project => "项目模式",
                         AppMode::Player => "播放器模式",
                     })
@@ -1552,6 +1950,13 @@ impl MusicListApp {
                     .color(p.text),
                 )
                 .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(self.mode == AppMode::Home, "首页")
+                        .clicked()
+                    {
+                        new_mode = Some(AppMode::Home);
+                        ui.close_menu();
+                    }
                     if ui
                         .selectable_label(self.mode == AppMode::Project, "项目模式")
                         .clicked()
@@ -1646,15 +2051,15 @@ impl MusicListApp {
             let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
             paint_icon(ui.painter(), r, icon, p.text_secondary);
             ui.add_sized(
-                egui::vec2(34.0, 18.0),
+                egui::vec2(38.0, 18.0),
                 egui::Label::new(RichText::new(label).size(11.5).color(p.text_secondary)),
             );
-            if h_slider(ui, value, 0.0, 1.0, 92.0, p, p.accent).changed() {
+            if h_slider(ui, value, 0.0, 1.0, 88.0, p, p.accent).changed() {
                 changed = true;
             }
             let mut pct = (value.clamp(0.0, 1.0) * 100.0).round() as i32;
             let resp = ui.add_sized(
-                egui::vec2(48.0, 18.0),
+                egui::vec2(46.0, 18.0),
                 egui::DragValue::new(&mut pct)
                     .range(0..=100)
                     .speed(1.0)
@@ -1675,7 +2080,7 @@ impl MusicListApp {
             .line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, p.divider));
         ui.add_space(6.0);
         let avail_w = ui.available_width();
-        let vol_w = 214.0;
+        let vol_w = 232.0;
         ui.horizontal(|ui| {
             ui.add_space(10.0);
             // 左侧：播放控制行 + 状态行
@@ -1795,6 +2200,22 @@ impl MusicListApp {
                             ("就绪".to_string(), p.text_tertiary)
                         };
                         ui.label(RichText::new(status).size(11.5).color(status_color));
+                        if self.dirty {
+                            let resp = ui.add(
+                                egui::Label::new(
+                                    RichText::new("● 未保存 · 点击保存")
+                                        .size(11.5)
+                                        .color(p.warning),
+                                )
+                                .sense(Sense::click()),
+                            );
+                            if resp
+                                .on_hover_text("有尚未保存的修改，点击保存（Ctrl+S）")
+                                .clicked()
+                            {
+                                self.manual_save();
+                            }
+                        }
                         if let Some(e) = &self.engine {
                             ui.label(
                                 RichText::new(format!("· {} · {} Hz", e.device_name, e.sample_rate))
@@ -1814,28 +2235,32 @@ impl MusicListApp {
                     });
                 },
             );
-            // 右侧：三组音量竖向排列
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 5.0;
-                let mut sfx = self.data.settings.sfx_volume;
-                if Self::volume_group_vertical(ui, &p, Icon::Sfx, "音效", &mut sfx) {
-                    self.data.settings.sfx_volume = sfx;
-                    self.sync_volumes();
-                    self.mark_dirty();
-                }
-                let mut music = self.data.settings.music_volume;
-                if Self::volume_group_vertical(ui, &p, Icon::Music, "音乐", &mut music) {
-                    self.data.settings.music_volume = music;
-                    self.sync_volumes();
-                    self.mark_dirty();
-                }
-                let mut master = self.data.settings.master_volume;
-                if Self::volume_group_vertical(ui, &p, Icon::Speaker, "总音量", &mut master) {
-                    self.data.settings.master_volume = master;
-                    self.sync_volumes();
-                    self.mark_dirty();
-                }
-            });
+            // 右侧：三组音量竖向排列（固定宽度区域，避免输入框超出窗口）
+            ui.allocate_ui_with_layout(
+                egui::vec2(vol_w - 8.0, 70.0),
+                Layout::top_down(Align::LEFT),
+                |ui| {
+                    ui.spacing_mut().item_spacing.y = 5.0;
+                    let mut sfx = self.data.settings.sfx_volume;
+                    if Self::volume_group_vertical(ui, &p, Icon::Sfx, "音效", &mut sfx) {
+                        self.data.settings.sfx_volume = sfx;
+                        self.sync_volumes();
+                        self.mark_dirty();
+                    }
+                    let mut music = self.data.settings.music_volume;
+                    if Self::volume_group_vertical(ui, &p, Icon::Music, "音乐", &mut music) {
+                        self.data.settings.music_volume = music;
+                        self.sync_volumes();
+                        self.mark_dirty();
+                    }
+                    let mut master = self.data.settings.master_volume;
+                    if Self::volume_group_vertical(ui, &p, Icon::Speaker, "总音量", &mut master) {
+                        self.data.settings.master_volume = master;
+                        self.sync_volumes();
+                        self.mark_dirty();
+                    }
+                },
+            );
         });
     }
 
@@ -2082,13 +2507,16 @@ impl MusicListApp {
                 ui.add_space(10.0);
                 ui.label(RichText::new("存储位置（必选）").size(12.0).color(p.text_secondary));
                 ui.add_space(4.0);
+                let card_w = ((ui.available_width() - 8.0) / 2.0).max(120.0);
                 ui.horizontal(|ui| {
                     let file_sel = dlg.mode == NewProjectMode::File;
                     if mode_card(
                         ui,
                         &p,
+                        card_w,
+                        78.0,
                         "引用模式 · 项目文件",
-                        "项目保存为一个文件，音频保持原位置引用",
+                        "保存为单个项目文件，音频保持原位置引用",
                         file_sel,
                     ) {
                         dlg.mode = NewProjectMode::File;
@@ -2099,8 +2527,10 @@ impl MusicListApp {
                     if mode_card(
                         ui,
                         &p,
+                        card_w,
+                        78.0,
                         "复制模式 · 项目文件夹",
-                        "项目保存到文件夹，添加的音频会复制到该文件夹内",
+                        "保存到项目文件夹，音频复制到该文件夹内",
                         folder_sel,
                     ) {
                         dlg.mode = NewProjectMode::Folder;
@@ -2201,6 +2631,206 @@ impl MusicListApp {
         }
     }
 
+    // ---------- 打开项目对话框 ----------
+
+    fn ui_open_project_dialog(&mut self, ctx: &egui::Context) {
+        let p = self.p;
+        if self.open_project.is_none() {
+            return;
+        }
+        let mut pick_file = false;
+        let mut pick_folder = false;
+        let mut cancel = false;
+        let error = self.open_project.as_ref().and_then(|d| d.error.clone());
+        egui::Window::new("打开项目")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(430.0)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(410.0);
+                ui.label(
+                    RichText::new(
+                        "选择之前保存的 MusicList 项目文件（.json），或包含 project.json 的项目文件夹。打开后会加入项目列表并切换到项目模式。",
+                    )
+                    .size(12.0)
+                    .color(p.text_secondary),
+                );
+                ui.add_space(12.0);
+                if btn_primary(ui, "选择项目文件（.json）…", &p).clicked() {
+                    pick_file = true;
+                }
+                ui.add_space(6.0);
+                if btn(ui, "选择项目文件夹…", &p).clicked() {
+                    pick_folder = true;
+                }
+                if let Some(err) = &error {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(err).size(11.5).color(p.danger));
+                }
+                ui.add_space(12.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if btn(ui, "取消", &p).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if pick_file {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("项目文件", &["json"])
+                .add_filter("所有文件", &["*"])
+                .pick_file()
+            {
+                match self.open_project_from_file(&path) {
+                    Ok(()) => self.open_project = None,
+                    Err(e) => {
+                        if let Some(d) = &mut self.open_project {
+                            d.error = Some(e);
+                        }
+                    }
+                }
+            }
+        }
+        if pick_folder {
+            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                match self.open_project_from_folder(&dir) {
+                    Ok(()) => self.open_project = None,
+                    Err(e) => {
+                        if let Some(d) = &mut self.open_project {
+                            d.error = Some(e);
+                        }
+                    }
+                }
+            }
+        }
+        if cancel {
+            self.open_project = None;
+        }
+    }
+
+    // ---------- 初次启动引导 ----------
+
+    fn ui_onboarding(&mut self, ctx: &egui::Context) {
+        if self.data.settings.onboarded {
+            return;
+        }
+        let p = self.p;
+        let mut finish = false;
+        let mut pick_project = false;
+        let mut pick_player = false;
+        egui::Window::new("欢迎使用 MusicList")
+            .collapsible(false)
+            .resizable(false)
+            .default_width(620.0)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(600.0);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(9), p.accent);
+                    paint_icon(ui.painter(), rect.shrink(6.0), Icon::Music, p.accent_text);
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("MusicList 初始设置").size(18.0).strong().color(p.text));
+                        ui.label(
+                            RichText::new("开始之前，请告诉我们你主要打算如何使用它")
+                                .size(12.0)
+                                .color(p.text_secondary),
+                        );
+                    });
+                });
+                ui.add_space(12.0);
+                ui.label(RichText::new("用途").size(12.5).strong().color(p.text_secondary));
+                ui.add_space(4.0);
+                let card_w = ((ui.available_width() - 10.0) / 2.0).max(180.0);
+                ui.horizontal(|ui| {
+                    if mode_card(
+                        ui,
+                        &p,
+                        card_w,
+                        112.0,
+                        "排歌 / 演出 · 项目模式",
+                        "按项目和节目组织播放列表与音效板，每首曲目可单独设置音量、区段与均衡器",
+                        self.onboarding_choice == AppMode::Project,
+                    ) {
+                        pick_project = true;
+                    }
+                    if mode_card(
+                        ui,
+                        &p,
+                        card_w,
+                        112.0,
+                        "日常听歌 · 播放器模式",
+                        "扫描本地音乐库，像普通播放器一样管理播放队列与音质属性",
+                        self.onboarding_choice == AppMode::Player,
+                    ) {
+                        pick_player = true;
+                    }
+                });
+                ui.add_space(12.0);
+                hline(ui, &p);
+                ui.add_space(10.0);
+                ui.label(RichText::new("文件关联").size(12.5).strong().color(p.text_secondary));
+                ui.add_space(4.0);
+                if toggle(
+                    ui,
+                    &mut self.onboarding_assoc,
+                    "关联音频文件格式（.mp3 / .flac / .wav / .ogg / .m4a 等）",
+                    &p,
+                )
+                .changed()
+                {
+                    // 仅记录选择，完成引导后统一写入注册表
+                }
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new("开启后双击音频文件会用 MusicList 打开；仅写入当前用户注册表，不会覆盖你已有的默认关联，可随时在设置中关闭。")
+                        .size(11.0)
+                        .color(p.text_tertiary),
+                );
+                ui.add_space(14.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if btn_primary(ui, "开始使用", &p).clicked() {
+                        finish = true;
+                    }
+                });
+            });
+        if pick_project {
+            self.onboarding_choice = AppMode::Project;
+        }
+        if pick_player {
+            self.onboarding_choice = AppMode::Player;
+        }
+        if finish {
+            self.data.settings.onboarded = true;
+            self.mode = self.onboarding_choice;
+            self.data.settings.last_mode = self.mode;
+            if self.onboarding_assoc {
+                match integration::register_audio_associations() {
+                    Ok(res) => {
+                        self.assoc_status = integration::association_status();
+                        self.show_toast(
+                            ToastKind::Success,
+                            format!(
+                                "已关联 {} 种音频格式{}",
+                                res.linked,
+                                if res.skipped > 0 {
+                                    format!("（跳过 {} 种已有默认关联的格式）", res.skipped)
+                                } else {
+                                    String::new()
+                                }
+                            ),
+                        );
+                    }
+                    Err(e) => self.show_toast(ToastKind::Error, format!("关联音频格式失败：{e}")),
+                }
+            }
+            self.mark_dirty();
+            self.save_now();
+        }
+    }
+
     fn ui_recording_overlay(&mut self, ctx: &egui::Context) {
         let p = self.p;
         egui::Area::new(egui::Id::new("recording-overlay"))
@@ -2230,6 +2860,9 @@ impl MusicListApp {
             return;
         };
         let label = item.title.clone();
+        if matches!(source, DragSource::Soundboard { .. }) {
+            self.sb_drag_flip_last = Instant::now() - Duration::from_secs(2);
+        }
         self.drag = Some(DragState {
             source,
             item_id,
@@ -2258,15 +2891,51 @@ impl MusicListApp {
                 });
             }
             if self.playlist_rect.contains(pos) {
+                let prog = self.data.program(pid, gid)?;
+                // 悬停在组头上：加入该音乐组（空组也支持）
+                if let Some((group_id, _)) = self
+                    .playlist_group_rects
+                    .iter()
+                    .find(|(_, r)| r.contains(pos))
+                {
+                    let index = prog
+                        .playlist
+                        .iter()
+                        .position(|t| t.group_id == Some(*group_id))
+                        .unwrap_or(prog.playlist.len());
+                    return Some(DropTarget::Playlist {
+                        project_id: pid,
+                        program_id: gid,
+                        index,
+                        group_hint: Some(GroupDropHint::Join(*group_id)),
+                    });
+                }
                 let index = list_insert_index(&self.playlist_rows, pos);
+                // 根据悬停的曲目行判断音乐组归属
+                let hovered_row = self
+                    .playlist_rows
+                    .iter()
+                    .find(|(_, r)| pos.y >= r.top() && pos.y <= r.bottom())
+                    .or_else(|| self.playlist_rows.get(index))
+                    .or_else(|| self.playlist_rows.last());
+                let group_hint = hovered_row.and_then(|(row_id, _)| {
+                    prog.playlist
+                        .iter()
+                        .find(|t| t.id == *row_id)
+                        .map(|t| match t.group_id {
+                            Some(g) => GroupDropHint::Join(g),
+                            None => GroupDropHint::Leave,
+                        })
+                });
                 return Some(DropTarget::Playlist {
                     project_id: pid,
                     program_id: gid,
                     index,
+                    group_hint,
                 });
             }
             None
-        } else if self.queue_rect.contains(pos) {
+        } else if self.mode != AppMode::Home && self.queue_rect.contains(pos) {
             let index = list_insert_index(&self.queue_rows, pos);
             Some(DropTarget::Queue { index })
         } else {
@@ -2293,6 +2962,7 @@ impl MusicListApp {
                 project_id,
                 program_id,
                 index,
+                group_hint,
             } => {
                 let same = matches!(
                     &drag.source,
@@ -2316,29 +2986,42 @@ impl MusicListApp {
                 let Some(prog) = self.data.program_mut(project_id, program_id) else {
                     return;
                 };
-                let mut idx = index.min(prog.playlist.len());
+                // 先按移除前的位置修正插入索引，再按移除后的长度截断
+                let mut idx = index;
                 if let Some(old) = old_idx {
                     if old < idx {
                         idx -= 1;
                     }
                 }
-                // 根据插入位置的相邻曲目判断组归属：拖入组内 → 加入该组；拖到组外 → 移出组
-                let prev_group = if idx > 0 {
-                    prog.playlist.get(idx - 1).and_then(|t| t.group_id)
-                } else {
-                    None
+                let idx = idx.min(prog.playlist.len());
+                item.group_id = match group_hint {
+                    Some(GroupDropHint::Join(g)) => {
+                        if prog.groups.iter().any(|x| x.id == g) {
+                            Some(g)
+                        } else {
+                            None
+                        }
+                    }
+                    Some(GroupDropHint::Leave) => None,
+                    None => {
+                        // 未提供组提示时按相邻曲目判断组归属
+                        let prev_group = if idx > 0 {
+                            prog.playlist.get(idx - 1).and_then(|t| t.group_id)
+                        } else {
+                            None
+                        };
+                        let next_group = prog.playlist.get(idx).and_then(|t| t.group_id);
+                        match (prev_group, next_group) {
+                            (Some(a), Some(b)) if a == b => Some(a),
+                            (Some(_), None) => None,
+                            (None, Some(b)) => Some(b),
+                            (Some(_), Some(b)) => Some(b),
+                            (None, None) => None,
+                        }
+                    }
                 };
-                let next_group = prog.playlist.get(idx).and_then(|t| t.group_id);
-                let new_group = match (prev_group, next_group) {
-                    (Some(a), Some(b)) if a == b => Some(a),
-                    (Some(_), None) => None,
-                    (None, Some(b)) => Some(b),
-                    (Some(_), Some(b)) => Some(b),
-                    (None, None) => None,
-                };
-                item.group_id = new_group;
                 prog.playlist.insert(idx, item);
-                self.selected_item = Some(id);
+                self.select_single(id);
                 self.mark_dirty();
                 self.sync_playback_index();
             }
@@ -2369,14 +3052,15 @@ impl MusicListApp {
                 let Some(prog) = self.data.program_mut(project_id, program_id) else {
                     return;
                 };
-                let mut idx = index.min(prog.soundboard.len());
+                let mut idx = index;
                 if let Some(old) = old_idx {
                     if old < idx {
                         idx -= 1;
                     }
                 }
+                let idx = idx.min(prog.soundboard.len());
                 prog.soundboard.insert(idx, item);
-                self.selected_item = Some(id);
+                self.select_single(id);
                 self.mark_dirty();
             }
             DropTarget::Queue { index } => {
@@ -2392,14 +3076,15 @@ impl MusicListApp {
                     self.stop_if_moved_playing(id);
                     None
                 };
-                let mut idx = index.min(self.data.player.queue.len());
+                let mut idx = index;
                 if let Some(old) = old_idx {
                     if old < idx {
                         idx -= 1;
                     }
                 }
+                let idx = idx.min(self.data.player.queue.len());
                 self.data.player.queue.insert(idx, item);
-                self.selected_item = Some(id);
+                self.select_single(id);
                 self.mark_dirty();
                 self.sync_playback_index();
             }
@@ -2413,7 +3098,18 @@ impl MusicListApp {
             egui::Id::new("drop-indicator"),
         ));
         match target {
-            DropTarget::Playlist { index, .. } => {
+            DropTarget::Playlist { index, group_hint, .. } => {
+                if let Some(GroupDropHint::Join(gid)) = group_hint {
+                    if let Some((_, r)) = self.playlist_group_rects.iter().find(|(id, _)| id == gid) {
+                        painter.rect_filled(*r, CornerRadius::same(6), p.selection);
+                        painter.rect_stroke(
+                            *r,
+                            CornerRadius::same(6),
+                            Stroke::new(1.5_f32, p.accent),
+                            StrokeKind::Inside,
+                        );
+                    }
+                }
                 let rows = &self.playlist_rows;
                 let y = if rows.is_empty() {
                     self.playlist_rect.center().y
@@ -2480,6 +3176,71 @@ impl MusicListApp {
         }
     }
 
+    fn drop_hint_text(&self, target: &DropTarget, drag: &DragState) -> Option<String> {
+        match target {
+            DropTarget::Playlist {
+                project_id,
+                program_id,
+                group_hint,
+                ..
+            } => match group_hint {
+                Some(GroupDropHint::Join(gid)) => {
+                    let name = self
+                        .data
+                        .program(*project_id, *program_id)
+                        .and_then(|p| p.groups.iter().find(|g| g.id == *gid))
+                        .map(|g| g.name.clone())?;
+                    Some(format!("松手后加入「{name}」"))
+                }
+                Some(GroupDropHint::Leave) => {
+                    let in_group = match &drag.source {
+                        DragSource::Playlist {
+                            project_id: sp,
+                            program_id: sg,
+                        } => self
+                            .data
+                            .program(*sp, *sg)
+                            .and_then(|p| p.playlist.iter().find(|t| t.id == drag.item_id))
+                            .and_then(|t| t.group_id)
+                            .is_some(),
+                        _ => false,
+                    };
+                    if in_group {
+                        Some("松手后移出音乐组".to_string())
+                    } else {
+                        Some("松手后移到此处".to_string())
+                    }
+                }
+                None => Some("松手后移到此处".to_string()),
+            },
+            DropTarget::Soundboard { .. } => Some("松手后移到音效板".to_string()),
+            DropTarget::Queue { .. } => Some("松手后移到播放队列".to_string()),
+        }
+    }
+
+    /// 音效板内拖动时实时重排（鼠标移到哪就移动到哪）
+    fn live_reorder_soundboard(&mut self, pid: u64, gid: u64, item_id: u64, index: usize) {
+        let Some(prog) = self.data.program_mut(pid, gid) else {
+            return;
+        };
+        let Some(cur) = prog.soundboard.iter().position(|t| t.id == item_id) else {
+            return;
+        };
+        let mut idx = index;
+        if cur < idx {
+            idx -= 1;
+        }
+        let new_len = prog.soundboard.len().saturating_sub(1);
+        let idx = idx.min(new_len);
+        if idx == cur {
+            return;
+        }
+        let item = prog.soundboard.remove(cur);
+        let insert_at = idx.min(prog.soundboard.len());
+        prog.soundboard.insert(insert_at, item);
+        self.mark_dirty();
+    }
+
     fn handle_drag_drop(&mut self, ctx: &egui::Context) {
         let Some(drag) = self.drag.clone() else {
             self.drag_hover = None;
@@ -2494,8 +3255,54 @@ impl MusicListApp {
                 i.pointer.primary_down(),
             )
         });
+        // 拖动音效到音效板顶部/底部边缘时自动翻页（带冷却）
+        let mut flipped = false;
         if let Some(pos) = pointer {
+            if self.mode == AppMode::Project
+                && matches!(drag.source, DragSource::Soundboard { .. })
+                && self.soundboard_rect.contains(pos)
+            {
+                let grid = if self.soundboard_grid_rect.width() > 0.0 {
+                    self.soundboard_grid_rect
+                } else {
+                    self.soundboard_rect
+                };
+                let near_top = pos.y < grid.top() + 8.0;
+                let near_bottom = pos.y > grid.bottom() - 8.0;
+                if (near_top || near_bottom)
+                    && self.sb_drag_flip_last.elapsed() > Duration::from_millis(550)
+                {
+                    let before = self.sb_page;
+                    self.sfx_page(if near_top { -1 } else { 1 });
+                    self.sb_drag_flip_last = Instant::now();
+                    if self.sb_page != before {
+                        flipped = true;
+                        self.sb_scroll_acc = 0.0;
+                    }
+                }
+            }
+        }
+        if flipped {
+            self.drag_hover = None;
+        } else if let Some(pos) = pointer {
             self.drag_hover = self.resolve_drop_target(pos);
+        }
+        // 音效板内拖动：实时跟随鼠标重排
+        if let Some(DropTarget::Soundboard {
+            project_id,
+            program_id,
+            index,
+        }) = self.drag_hover.clone()
+        {
+            if let DragSource::Soundboard {
+                project_id: sp,
+                program_id: sg,
+            } = &drag.source
+            {
+                if *sp == project_id && *sg == program_id {
+                    self.live_reorder_soundboard(*sp, *sg, drag.item_id, index);
+                }
+            }
         }
         if let Some(target) = &self.drag_hover {
             self.paint_drop_indicator(ctx, target);
@@ -2506,14 +3313,29 @@ impl MusicListApp {
                 egui::Order::Tooltip,
                 egui::Id::new("drag-layer"),
             ));
+            let hint = self
+                .drag_hover
+                .as_ref()
+                .and_then(|t| self.drop_hint_text(t, &drag));
             let g = painter.layout_no_wrap(
                 drag.label.clone(),
                 FontId::proportional(12.5),
                 p.text,
             );
+            let hg = hint.as_ref().map(|h| {
+                painter.layout_no_wrap(h.clone(), FontId::proportional(11.5), p.accent)
+            });
+            let g_size = g.size();
+            let w = g_size
+                .x
+                .max(hg.as_ref().map(|h| h.size().x).unwrap_or(0.0))
+                + 18.0;
+            let h = g_size.y
+                + hg.as_ref().map(|h| h.size().y + 4.0).unwrap_or(0.0)
+                + 10.0;
             let rect = Rect::from_min_size(
                 egui::pos2(pos.x + 14.0, pos.y + 10.0),
-                g.size() + egui::vec2(16.0, 8.0),
+                egui::vec2(w, h),
             );
             painter.rect_filled(rect, CornerRadius::same(6), p.card_bg);
             painter.rect_stroke(
@@ -2522,7 +3344,14 @@ impl MusicListApp {
                 Stroke::new(1.0_f32, p.accent),
                 StrokeKind::Inside,
             );
-            painter.galley(rect.min + egui::vec2(8.0, 4.0), g, p.text);
+            painter.galley(rect.min + egui::vec2(9.0, 5.0), g, p.text);
+            if let Some(hg) = hg {
+                painter.galley(
+                    rect.min + egui::vec2(9.0, 5.0 + g_size.y + 4.0),
+                    hg,
+                    p.accent,
+                );
+            }
         }
         if released {
             if let Some(t) = self.drag_hover.clone() {
@@ -2626,9 +3455,16 @@ fn device_row(
     resp.clicked()
 }
 
-fn mode_card(ui: &mut Ui, p: &Palette, title: &str, desc: &str, selected: bool) -> bool {
-    let w = ((ui.available_width() - 8.0) / 2.0).max(120.0);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 64.0), Sense::click());
+fn mode_card(
+    ui: &mut Ui,
+    p: &Palette,
+    w: f32,
+    height: f32,
+    title: &str,
+    desc: &str,
+    selected: bool,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, height), Sense::click());
     let painter = ui.painter();
     let bg = if selected {
         p.selection
@@ -2647,7 +3483,7 @@ fn mode_card(ui: &mut Ui, p: &Palette, title: &str, desc: &str, selected: bool) 
         ),
         StrokeKind::Inside,
     );
-    let cy = rect.top() + 16.0;
+    let cy = rect.top() + 17.0;
     painter.circle_stroke(
         egui::pos2(rect.left() + 14.0, cy),
         6.0,
@@ -2659,25 +3495,32 @@ fn mode_card(ui: &mut Ui, p: &Palette, title: &str, desc: &str, selected: bool) 
     if selected {
         painter.circle_filled(egui::pos2(rect.left() + 14.0, cy), 3.0, p.accent);
     }
-    painter.text(
-        egui::pos2(rect.left() + 28.0, cy),
-        Align2::LEFT_CENTER,
-        title,
-        FontId::proportional(12.5),
-        if selected { p.text } else { p.text_secondary },
+    // 标题按可用宽度裁剪，避免超出卡片
+    let title_color = if selected { p.text } else { p.text_secondary };
+    let title_clip = Rect::from_min_max(
+        pos2(rect.left() + 28.0, rect.top() + 4.0),
+        pos2(rect.right() - 6.0, rect.top() + 30.0),
+    );
+    let title_painter = painter.with_clip_rect(title_clip);
+    let tg = title_painter.layout_no_wrap(title.to_string(), FontId::proportional(12.5), title_color);
+    title_painter.galley(
+        pos2(rect.left() + 28.0, cy - tg.size().y / 2.0),
+        tg,
+        title_color,
     );
     let desc_rect = Rect::from_min_max(
-        egui::pos2(rect.left() + 10.0, rect.top() + 29.0),
-        egui::pos2(rect.right() - 8.0, rect.bottom() - 3.0),
+        pos2(rect.left() + 10.0, rect.top() + 32.0),
+        pos2(rect.right() - 8.0, rect.bottom() - 4.0),
     );
+    let desc_color = if selected { p.text_secondary } else { p.text_tertiary };
     let clipped = painter.with_clip_rect(desc_rect);
     let g = clipped.layout(
         desc.to_string(),
         FontId::proportional(11.0),
-        p.text_tertiary,
+        desc_color,
         w - 18.0,
     );
-    clipped.galley(desc_rect.left_top(), g, p.text_tertiary);
+    clipped.galley(desc_rect.left_top(), g, desc_color);
     resp.clicked()
 }
 
@@ -2727,39 +3570,43 @@ impl App for MusicListApp {
                 self.ui_bottombar(ui);
             });
 
-        egui::SidePanel::left("sidebar")
-            .exact_width(244.0)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(Frame::new().fill(p.sidebar_bg))
-            .show(ctx, |ui| {
-                self.ui_sidebar(ui);
-                let r = ui.max_rect();
-                ui.painter()
-                    .line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0_f32, p.divider));
-            });
+        if self.mode != AppMode::Home {
+            egui::SidePanel::left("sidebar")
+                .exact_width(244.0)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::new().fill(p.sidebar_bg))
+                .show(ctx, |ui| {
+                    self.ui_sidebar(ui);
+                    let r = ui.max_rect();
+                    ui.painter()
+                        .line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0_f32, p.divider));
+                });
 
-        // 右侧面板：项目模式 = 音效板，播放器模式 = 属性
-        egui::SidePanel::right("right_panel")
-            .exact_width(324.0)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(Frame::new().fill(p.content_bg))
-            .show(ctx, |ui| {
-                match self.mode {
-                    AppMode::Project => self.ui_soundboard_panel(ui),
-                    AppMode::Player => self.ui_props_panel(ui),
-                }
-                let r = ui.max_rect();
-                ui.painter()
-                    .line_segment([r.left_top(), r.left_bottom()], Stroke::new(1.0_f32, p.divider));
-            });
+            // 右侧面板：项目模式 = 音效板，播放器模式 = 属性
+            egui::SidePanel::right("right_panel")
+                .exact_width(324.0)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::new().fill(p.content_bg))
+                .show(ctx, |ui| {
+                    match self.mode {
+                        AppMode::Project => self.ui_soundboard_panel(ui),
+                        AppMode::Player => self.ui_props_panel(ui),
+                        AppMode::Home => {}
+                    }
+                    let r = ui.max_rect();
+                    ui.painter()
+                        .line_segment([r.left_top(), r.left_bottom()], Stroke::new(1.0_f32, p.divider));
+                });
+        }
 
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.content_bg))
             .show(ctx, |ui| match self.mode {
                 AppMode::Project => self.ui_project_mode(ui),
                 AppMode::Player => self.ui_player_mode(ui),
+                AppMode::Home => self.ui_home_mode(ui),
             });
 
         // 内部拖拽排序 / 跨列表移动
@@ -2773,16 +3620,23 @@ impl App for MusicListApp {
         }
         self.ui_dialogs(ctx);
         self.ui_new_project_dialog(ctx);
+        self.ui_open_project_dialog(ctx);
         if self.wave_editor.is_some() {
             self.ui_wave_editor(ctx);
         }
         if self.recording.is_some() {
             self.ui_recording_overlay(ctx);
         }
+        if !self.data.settings.onboarded {
+            self.ui_onboarding(ctx);
+        }
         self.ui_toast(ctx);
 
-        // 自动保存
-        if self.dirty && self.last_dirty.elapsed() > Duration::from_millis(1200) {
+        // 自动保存（可在设置中关闭）
+        if self.data.settings.auto_save
+            && self.dirty
+            && self.last_dirty.elapsed() > Duration::from_millis(1200)
+        {
             self.save_now();
         }
 

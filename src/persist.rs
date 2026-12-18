@@ -1,12 +1,49 @@
 use crate::model::{AppData, Project, ProjectStorage};
 use std::path::{Path, PathBuf};
 
-/// 数据目录：优先使用环境变量 MUSICLIST_DATA_DIR，Windows 默认为 %APPDATA%\MusicList，
-/// 其他平台为 ~/.config/musiclist
+/// 便携模式标记文件位置：可执行文件同目录下的 portable.txt
+pub fn portable_marker_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    Some(dir.join("portable.txt"))
+}
+
+/// 是否启用便携模式（exe 同目录存在 portable.txt）
+pub fn is_portable_enabled() -> bool {
+    portable_marker_path().map(|p| p.is_file()).unwrap_or(false)
+}
+
+/// 开启 / 关闭便携模式（仅写入或删除标记文件，重启后生效）
+pub fn set_portable_enabled(enabled: bool) -> Result<(), String> {
+    let Some(marker) = portable_marker_path() else {
+        return Err("无法确定程序所在目录".into());
+    };
+    if enabled {
+        std::fs::write(&marker, b"portable").map_err(|e| format!("无法创建 portable.txt：{e}"))
+    } else if marker.exists() {
+        std::fs::remove_file(&marker).map_err(|e| format!("无法删除 portable.txt：{e}"))
+    } else {
+        Ok(())
+    }
+}
+
+/// 便携模式数据目录：exe 同目录下 data 文件夹
+pub fn portable_data_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.join("data"))
+}
+
+/// 数据目录：优先使用环境变量 MUSICLIST_DATA_DIR；便携模式使用 exe 同目录 data；
+/// Windows 默认为 %APPDATA%\MusicList，其他平台为 ~/.config/musiclist
 pub fn data_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("MUSICLIST_DATA_DIR") {
         if !dir.is_empty() {
             return PathBuf::from(dir);
+        }
+    }
+    if is_portable_enabled() {
+        if let Some(dir) = portable_data_dir() {
+            return dir;
         }
     }
     if let Ok(appdata) = std::env::var("APPDATA") {
@@ -36,7 +73,19 @@ pub fn load() -> AppData {
     // 容忍 UTF-8 BOM（例如用记事本编辑过配置）
     let text = text.trim_start_matches('\u{feff}').to_string();
     match serde_json::from_str::<AppData>(&text) {
-        Ok(data) => data,
+        Ok(mut data) => {
+            // 旧版本数据没有 onboarded 字段：已有使用痕迹时视为已完成引导
+            let has_onboarded_field = text.contains("\"onboarded\"");
+            let has_history = !data.projects.is_empty()
+                || !data.player.folders.is_empty()
+                || !data.player.library.is_empty()
+                || !data.player.queue.is_empty()
+                || data.settings.last_project_id.is_some();
+            if !has_onboarded_field && has_history {
+                data.settings.onboarded = true;
+            }
+            data
+        }
         Err(e) => {
             eprintln!("[MusicList] 配置文件解析失败：{e}，已备份为 data.json.bak");
             let backup = data_dir().join("data.json.bak");

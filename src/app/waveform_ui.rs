@@ -92,7 +92,7 @@ impl MusicListApp {
         if !playing_this {
             self.play_track_by_id(item_id);
         }
-        self.selected_item = Some(item_id);
+        self.select_single(item_id);
     }
 
     /// 波形窗口快捷键：空格播放/暂停、[ 起点到播放头、] 终点到播放头、Enter 应用、Esc 取消
@@ -103,8 +103,10 @@ impl MusicListApp {
         if self.dialog.is_some()
             || self.confirm.is_some()
             || self.new_project.is_some()
+            || self.open_project.is_some()
             || self.recording.is_some()
             || self.show_settings
+            || !self.data.settings.onboarded
         {
             return;
         }
@@ -216,11 +218,17 @@ impl MusicListApp {
 
         egui::Window::new("精确区段选取器")
             .collapsible(false)
-            .resizable(false)
-            .default_width(920.0)
+            .resizable(true)
+            .default_size([940.0, 420.0])
+            .min_width(560.0)
+            .min_height(320.0)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.set_width(900.0);
+                let avail = ui.available_size();
+                let canvas_w = if avail.x > 100.0 { avail.x } else { 900.0 };
+                // 预留标题行、按钮行与提示文字的高度，避免内容把窗口不断撑大
+                let canvas_h = (avail.y - 130.0).clamp(180.0, 1600.0);
+                ui.set_min_width(canvas_w.min(520.0));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&ed.title).size(14.0).strong().color(p.text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -239,8 +247,9 @@ impl MusicListApp {
                 });
                 ui.add_space(6.0);
 
-                // 波形画布
-                let (rect, resp) = ui.allocate_exact_size(vec2(900.0, 210.0), Sense::click_and_drag());
+                // 波形画布（随窗口尺寸自适应）
+                let (rect, resp) =
+                    ui.allocate_exact_size(vec2(canvas_w, canvas_h), Sense::click_and_drag());
                 let painter = ui.painter();
                 painter.rect_filled(rect, CornerRadius::same(8), p.input_bg);
                 painter.rect_stroke(

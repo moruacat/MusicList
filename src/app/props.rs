@@ -32,7 +32,7 @@ impl MusicListApp {
                 ui.add_space(10.0);
                 if self.selected_item.is_some() || self.library_selected.is_some() {
                     if icon_button(ui, Icon::Close, 24.0, &p, false, "取消选择").clicked() {
-                        self.selected_item = None;
+                        self.clear_selection();
                         self.library_selected = None;
                     }
                 }
@@ -60,7 +60,7 @@ impl MusicListApp {
         let p = self.p;
         if let Some(id) = self.selected_item {
             let Some(mut item) = self.data.find_track(id).cloned() else {
-                self.selected_item = None;
+                self.clear_selection();
                 return;
             };
             let is_sfx = self.data.is_sfx(id);
@@ -190,13 +190,7 @@ impl MusicListApp {
             });
             ui.add_space(4.0);
             let mut has_end = item.end_time.is_some();
-            if ui
-                .checkbox(
-                    &mut has_end,
-                    RichText::new("在指定时间结束").size(12.5).color(p.text),
-                )
-                .changed()
-            {
+            if toggle(ui, &mut has_end, "在指定时间结束", &p).changed() {
                 item.end_time = if has_end {
                     let d = if dur > 0.0 { dur } else { item.start_time + 60.0 };
                     Some(d.max(item.start_time + 0.1))
@@ -315,10 +309,7 @@ impl MusicListApp {
             // ---------- 均衡器 ----------
             section_title(ui, &p, "均衡器（10 段）");
             ui.horizontal(|ui| {
-                if ui
-                    .checkbox(&mut item.eq.enabled, RichText::new("启用").size(12.5).color(p.text))
-                    .changed()
-                {
+                if toggle(ui, &mut item.eq.enabled, "启用", &p).changed() {
                     dirty = true;
                 }
                 egui::ComboBox::from_id_salt("eq_preset")
@@ -409,13 +400,7 @@ impl MusicListApp {
             } else {
                 "单曲循环"
             };
-            if ui
-                .checkbox(
-                    &mut item.loop_track,
-                    RichText::new(loop_text).size(12.5).color(p.text),
-                )
-                .changed()
-            {
+            if toggle(ui, &mut item.loop_track, loop_text, &p).changed() {
                 dirty = true;
             }
             ui.add_space(6.0);
@@ -445,43 +430,31 @@ impl MusicListApp {
             hline(ui, &p);
             ui.add_space(10.0);
             section_title(ui, &p, "自动下一首");
-            if ui
-                .checkbox(
-                    &mut item.auto_next,
-                    RichText::new("本曲结束后自动下一首").size(12.5).color(p.text),
-                )
-                .changed()
-            {
-                dirty = true;
-            }
             let mut ov = item.auto_next_override.is_some();
-            if ui
-                .checkbox(
-                    &mut ov,
-                    RichText::new("覆盖上一级设置（音乐组 / 列表）")
-                        .size(12.5)
-                        .color(p.text),
-                )
+            if toggle(ui, &mut ov, "覆盖上级", &p)
+                .on_hover_text("开启后可单独设置本曲是否自动下一首；关闭时跟随音乐组 / 音乐列表的上级开关")
                 .changed()
             {
-                item.auto_next_override = if ov { Some(true) } else { None };
+                item.auto_next_override = if ov { Some(item.auto_next) } else { None };
                 dirty = true;
             }
-            if let Some(val) = &mut item.auto_next_override {
-                let mut v = *val;
-                if ui
-                    .checkbox(
-                        &mut v,
-                        RichText::new("覆盖为：自动下一首（不勾选 = 强制停止）")
-                            .size(12.0)
-                            .color(p.text_secondary),
-                    )
-                    .changed()
-                {
-                    *val = v;
-                    dirty = true;
-                }
-            }
+            ui.horizontal(|ui| {
+                ui.add_space(16.0);
+                ui.add_enabled_ui(ov, |ui| {
+                    if toggle(ui, &mut item.auto_next, "自动下一首", &p)
+                        .on_hover_text("仅在上方「覆盖上级」开启时可设置；关闭时本曲跟随上级设置")
+                        .changed()
+                    {
+                        item.auto_next_override = Some(item.auto_next);
+                        dirty = true;
+                    }
+                });
+            });
+            ui.label(
+                RichText::new("未开启「覆盖上级」时，本曲自动下一首跟随音乐组 / 音乐列表的开关。")
+                    .size(11.0)
+                    .color(p.text_tertiary),
+            );
             ui.add_space(14.0);
 
             // 操作按钮
@@ -621,6 +594,11 @@ impl MusicListApp {
                     ],
                 )
             }
+            AppMode::Home => (
+                Icon::Music,
+                "首页",
+                vec!["选择项目模式或播放器模式开始使用".to_string()],
+            ),
         };
         let (rect, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
         ui.painter().circle_filled(rect.center(), 22.0, p.hover);
@@ -679,7 +657,7 @@ impl MusicListApp {
                 if self.selected_item.is_some()
                     && icon_button(ui, Icon::Close, 22.0, &p, false, "取消选择").clicked()
                 {
-                    self.selected_item = None;
+                    self.clear_selection();
                 }
             });
         });
@@ -701,7 +679,7 @@ impl MusicListApp {
             return;
         };
         let Some(mut item) = self.data.find_track(id).cloned() else {
-            self.selected_item = None;
+            self.clear_selection();
             return;
         };
         let is_sfx = self.data.is_sfx(id);
@@ -769,43 +747,26 @@ impl MusicListApp {
                                 .strong()
                                 .color(p.text_secondary),
                         );
-                        if ui
-                            .checkbox(
-                                &mut item.auto_next,
-                                RichText::new("自动下一首").size(12.0).color(p.text),
-                            )
-                            .changed()
-                        {
-                            dirty = true;
-                        }
                         let mut ov = item.auto_next_override.is_some();
-                        if ui
-                            .checkbox(
-                                &mut ov,
-                                RichText::new("覆盖上级").size(12.0).color(p.text),
-                            )
-                            .on_hover_text("覆盖音乐组 / 音乐列表的自动下一首设置")
+                        if toggle(ui, &mut ov, "覆盖上级", &p)
+                            .on_hover_text("开启后可单独设置本曲是否自动下一首；关闭时跟随上级")
                             .changed()
                         {
-                            item.auto_next_override = if ov { Some(true) } else { None };
+                            item.auto_next_override = if ov { Some(item.auto_next) } else { None };
                             dirty = true;
                         }
-                        if let Some(val) = &mut item.auto_next_override {
-                            let mut v = *val;
-                            if ui
-                                .checkbox(
-                                    &mut v,
-                                    RichText::new("强制自动下一首")
-                                        .size(11.5)
-                                        .color(p.text_secondary),
-                                )
-                                .on_hover_text("不勾选 = 强制停止，即使上级开关开启也不自动下一首")
-                                .changed()
-                            {
-                                *val = v;
-                                dirty = true;
-                            }
-                        }
+                        ui.horizontal(|ui| {
+                            ui.add_space(10.0);
+                            ui.add_enabled_ui(ov, |ui| {
+                                if toggle(ui, &mut item.auto_next, "自动下一首", &p)
+                                    .on_hover_text("仅在上方「覆盖上级」开启时可设置")
+                                    .changed()
+                                {
+                                    item.auto_next_override = Some(item.auto_next);
+                                    dirty = true;
+                                }
+                            });
+                        });
                     });
                     vline_bottom(ui, &p, scroll_h - 6.0);
                     // 列2：音量 / 淡入淡出 / 重复 / 循环
@@ -883,13 +844,7 @@ impl MusicListApp {
                                 item.repeat_count = rep.clamp(1, 99) as u32;
                                 dirty = true;
                             }
-                            if ui
-                                .checkbox(
-                                    &mut item.loop_track,
-                                    RichText::new("循环").size(12.0).color(p.text),
-                                )
-                                .changed()
-                            {
+                            if toggle(ui, &mut item.loop_track, "循环", &p).changed() {
                                 dirty = true;
                             }
                         });
@@ -934,13 +889,7 @@ impl MusicListApp {
                             }
                         });
                         let mut has_end = item.end_time.is_some();
-                        if ui
-                            .checkbox(
-                                &mut has_end,
-                                RichText::new("指定结束点").size(12.0).color(p.text),
-                            )
-                            .changed()
-                        {
+                        if toggle(ui, &mut has_end, "指定结束点", &p).changed() {
                             item.end_time = if has_end {
                                 let d = if dur > 0.0 { dur } else { item.start_time + 60.0 };
                                 Some(d.max(item.start_time + 0.1))
@@ -1020,13 +969,7 @@ impl MusicListApp {
                                     .strong()
                                     .color(p.text_secondary),
                             );
-                            if ui
-                                .checkbox(
-                                    &mut item.eq.enabled,
-                                    RichText::new("启用").size(12.0).color(p.text),
-                                )
-                                .changed()
-                            {
+                            if toggle(ui, &mut item.eq.enabled, "启用", &p).changed() {
                                 dirty = true;
                             }
                             egui::ComboBox::from_id_salt("eq_preset_bottom")

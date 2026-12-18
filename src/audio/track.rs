@@ -396,6 +396,10 @@ pub fn render_track(rt: &TrackRuntime, frames: usize, rate: f32, out_l: &mut [f3
 
     let paused = rt.paused.load(Ordering::Relaxed);
     let stop_fade = rt.stop_fade.load(Ordering::Relaxed);
+    // 解码线程始终以 rt.start_sec 为基准（io.pos 从该点开始计数）；
+    // 实时修改起始段后，用 params.start_sec 计算淡入起点，结束点仍按绝对时间换算。
+    let base_start = rt.start_sec;
+    let fade_in_start_rel = ((params.start_sec - base_start).max(0.0) * rate as f64) as u64;
     let fade_in_frames = (params.fade_in_sec.max(0.0) as f64 * rate as f64) as u64;
     let end_rel_frames: Option<u64> = params
         .end_sec
@@ -404,7 +408,7 @@ pub fn render_track(rt: &TrackRuntime, frames: usize, rate: f32, out_l: &mut [f3
         } else {
             None
         })
-        .map(|e| (((e - params.start_sec).max(0.0)) * rate as f64) as u64);
+        .map(|e| (((e - base_start).max(0.0)) * rate as f64) as u64);
     let fade_out_frames = (params.fade_out_sec.max(0.0) as f64 * rate as f64) as u64;
     let gain_target = if stop_fade { 0.0 } else { params.gain };
     let mut finished = false;
@@ -435,8 +439,11 @@ pub fn render_track(rt: &TrackRuntime, frames: usize, rate: f32, out_l: &mut [f3
 
         // 淡入淡出包络
         let mut env = 1.0f32;
-        if fade_in_frames > 0 && io.pos < fade_in_frames {
-            env *= io.pos as f32 / fade_in_frames as f32;
+        if fade_in_frames > 0
+            && io.pos >= fade_in_start_rel
+            && io.pos < fade_in_start_rel + fade_in_frames
+        {
+            env *= (io.pos - fade_in_start_rel) as f32 / fade_in_frames as f32;
         }
         if fade_out_frames > 0 {
             if let Some(end_f) = end_rel_frames {
@@ -460,7 +467,7 @@ pub fn render_track(rt: &TrackRuntime, frames: usize, rate: f32, out_l: &mut [f3
         }
     }
 
-    let abs_frames = (params.start_sec * rate as f64) as u64 + io.pos;
+    let abs_frames = (base_start * rate as f64) as u64 + io.pos;
     rt.pos_frames.store(abs_frames, Ordering::Relaxed);
     if finished {
         rt.finished.store(true, Ordering::Relaxed);

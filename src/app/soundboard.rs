@@ -34,15 +34,16 @@ fn soundboard_button(
     selected: bool,
     actions: &mut Vec<SbPanelAction>,
 ) -> (Response, Rect) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(94.0, 60.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(94.0, 60.0), Sense::click_and_drag());
     let playing = progress.is_some();
     let hovered = resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
+    let dragging = resp.dragged();
     let painter = ui.painter();
     let radius = CornerRadius::same(8);
     let bg = if playing {
         p.selection
-    } else if pressed {
+    } else if pressed || dragging {
         p.pressed
     } else if hovered {
         p.tile_hover
@@ -50,7 +51,7 @@ fn soundboard_button(
         p.tile_bg
     };
     painter.rect_filled(rect, radius, bg);
-    let border = if playing || selected {
+    let border = if playing || selected || dragging {
         p.accent
     } else {
         p.border
@@ -58,15 +59,12 @@ fn soundboard_button(
     painter.rect_stroke(
         rect,
         radius,
-        Stroke::new(if playing || selected { 1.5_f32 } else { 1.0_f32 }, border),
+        Stroke::new(if playing || selected || dragging { 1.5_f32 } else { 1.0_f32 }, border),
         StrokeKind::Inside,
     );
 
-    // 左侧拖动手柄（2×3 圆点）
-    let handle_rect = Rect::from_min_max(rect.min, pos2(rect.left() + 12.0, rect.bottom()));
-    let handle_id = ui.id().with(("sb_handle", item.id));
-    let handle = ui.interact(handle_rect, handle_id, Sense::drag());
-    let handle_color = if handle.hovered() || handle.dragged() {
+    // 左侧拖动手柄（2×3 圆点，整个按钮均可拖动）
+    let handle_color = if hovered || dragging {
         p.accent
     } else {
         p.text_tertiary
@@ -83,7 +81,7 @@ fn soundboard_button(
             );
         }
     }
-    if handle.drag_started() {
+    if resp.drag_started() {
         actions.push(SbPanelAction::DragStart(item.id));
     }
 
@@ -324,6 +322,15 @@ impl MusicListApp {
                 });
             });
         }
+        self.soundboard_grid_rect = if let Some((_, first)) = btns.first() {
+            let mut r = *first;
+            for (_, br) in &btns {
+                r = r.union(*br);
+            }
+            r
+        } else {
+            Rect::NOTHING
+        };
         self.soundboard_btns = btns;
         ui.add_space(12.0);
         ui.horizontal(|ui| {
@@ -348,7 +355,7 @@ impl MusicListApp {
                 SbPanelAction::PrevPage => self.sfx_page(-1),
                 SbPanelAction::NextPage => self.sfx_page(1),
                 SbPanelAction::Toggle(id) => self.toggle_sfx_item(id),
-                SbPanelAction::Select(id) => self.selected_item = Some(id),
+                SbPanelAction::Select(id) => self.select_single(id),
                 SbPanelAction::Rename(id) => {
                     let name = self
                         .data
@@ -367,9 +374,7 @@ impl MusicListApp {
                         e.stop_sfx(id);
                     }
                     if self.remove_track_by_id(id) {
-                        if self.selected_item == Some(id) {
-                            self.selected_item = None;
-                        }
+                        self.remove_from_selection(id);
                         self.mark_dirty();
                     }
                 }

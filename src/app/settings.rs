@@ -1,6 +1,7 @@
 //! 设置窗口：外观、音频输出、音量、数据与快捷键
 
 use crate::app::hotkeys;
+use crate::app::integration;
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::{HotkeyTarget, MusicListApp, ToastKind};
@@ -68,12 +69,19 @@ impl MusicListApp {
         let mut volume_changed = false;
         let mut open_dir = false;
         let mut save_clicked = false;
+        let mut toggle_portable = false;
+        let mut register_assoc = false;
+        let mut unregister_assoc = false;
         let mut pick_device: Option<Option<String>> = None;
         let mut new_recording: Option<HotkeyTarget> = None;
         let recording = self.recording.clone();
         let devices = self.audio_devices.clone();
         let cur_device = self.data.settings.audio_device.clone();
 
+        let debug_scroll: f32 = std::env::var("MUSICLIST_SETTINGS_SCROLL")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0.0);
         egui::Window::new("设置")
             .open(&mut open)
             .collapsible(false)
@@ -85,6 +93,7 @@ impl MusicListApp {
                 egui::ScrollArea::vertical()
                     .id_salt("settings_scroll")
                     .max_height(600.0)
+                    .vertical_scroll_offset(debug_scroll)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                 ui.set_width(460.0);
@@ -240,10 +249,13 @@ impl MusicListApp {
                 ui.add_space(6.0);
                 setting_row(ui, &p, "配置文件", |ui| {
                     let path = persist::data_file();
-                    ui.label(
-                        RichText::new(path.to_string_lossy().to_string())
-                            .size(12.0)
-                            .color(p.text_secondary),
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(path.to_string_lossy().to_string())
+                                .size(12.0)
+                                .color(p.text_secondary),
+                        )
+                        .truncate(),
                     );
                 });
                 ui.add_space(4.0);
@@ -256,12 +268,74 @@ impl MusicListApp {
                         open_dir = true;
                     }
                 });
-                ui.add_space(4.0);
+                ui.add_space(6.0);
+                setting_row(ui, &p, "自动保存", |ui| {
+                    if toggle(ui, &mut self.data.settings.auto_save, "修改后自动保存", &p).changed() {
+                        self.mark_dirty();
+                    }
+                });
                 ui.label(
-                    RichText::new("所有项目、节目、播放列表与音效板属性都会自动保存到该 JSON 文件。")
+                    RichText::new("关闭后修改不会自动写入，需要按 Ctrl+S 或点击底栏「未保存」手动保存。")
                         .size(11.5)
                         .color(p.text_tertiary),
                 );
+                ui.add_space(6.0);
+                {
+                    let portable = persist::is_portable_enabled();
+                    setting_row(ui, &p, "便携模式", |ui| {
+                        let status = if portable {
+                            "已开启（数据保存在程序目录的 data 文件夹）"
+                        } else {
+                            "未开启（数据保存在用户配置目录）"
+                        };
+                        ui.label(
+                            RichText::new(status)
+                                .size(12.0)
+                                .color(if portable { p.accent } else { p.text_secondary }),
+                        );
+                        if btn_small(
+                            ui,
+                            if portable { "关闭便携模式" } else { "开启便携模式" },
+                            &p,
+                        )
+                        .clicked()
+                        {
+                            toggle_portable = true;
+                        }
+                    });
+                    ui.label(
+                        RichText::new("程序所在目录存在 portable.txt 时启用便携模式，数据保存在 exe 同目录的 data 文件夹；切换后需重启软件生效。")
+                            .size(11.5)
+                            .color(p.text_tertiary),
+                    );
+                }
+                ui.add_space(6.0);
+                {
+                    let assoc = self.assoc_status;
+                    setting_row(ui, &p, "文件关联", |ui| {
+                        let status = if assoc.linked > 0 {
+                            format!("已关联 {}/{} 种音频格式", assoc.linked, assoc.total)
+                        } else {
+                            "未关联".to_string()
+                        };
+                        ui.label(
+                            RichText::new(status)
+                                .size(12.0)
+                                .color(if assoc.linked > 0 { p.accent } else { p.text_secondary }),
+                        );
+                        if btn_small(ui, "关联音频格式", &p).clicked() {
+                            register_assoc = true;
+                        }
+                        if assoc.linked > 0 && btn_small(ui, "取消关联", &p).clicked() {
+                            unregister_assoc = true;
+                        }
+                    });
+                    ui.label(
+                        RichText::new("关联后双击音频文件会用 MusicList 打开；不会覆盖你已有的其他默认关联。")
+                            .size(11.5)
+                            .color(p.text_tertiary),
+                    );
+                }
                 ui.add_space(12.0);
                 hline(ui, &p);
                 ui.add_space(10.0);
@@ -308,14 +382,13 @@ impl MusicListApp {
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         name_label(ui, &p, "数字键 1-9 触发音效");
-                        if ui
-                            .checkbox(
-                                &mut self.data.settings.sfx_keys_enabled,
-                                RichText::new("启用（小键盘或主键盘数字键）")
-                                    .size(12.0)
-                                    .color(p.text),
-                            )
-                            .changed()
+                        if toggle(
+                            ui,
+                            &mut self.data.settings.sfx_keys_enabled,
+                            "启用（小键盘或主键盘数字键）",
+                            &p,
+                        )
+                        .changed()
                         {
                             self.mark_dirty();
                         }
@@ -360,7 +433,7 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("MusicList v0.1.0 · 音乐节目排歌软件 · Rust + egui")
+                    RichText::new("MusicList v0.3.0 · 音乐节目排歌软件 · Rust + egui")
                         .size(11.5)
                         .color(p.text_tertiary),
                 );
@@ -385,6 +458,52 @@ impl MusicListApp {
         if save_clicked {
             self.save_now();
             self.show_toast(ToastKind::Success, "已保存配置");
+        }
+        if toggle_portable {
+            let enable = !persist::is_portable_enabled();
+            match persist::set_portable_enabled(enable) {
+                Ok(()) => {
+                    self.mark_dirty();
+                    self.show_toast(
+                        ToastKind::Success,
+                        if enable {
+                            "已开启便携模式，重启软件后生效（数据目录：程序目录\\data）"
+                        } else {
+                            "已关闭便携模式，重启软件后生效"
+                        },
+                    );
+                }
+                Err(e) => self.show_toast(ToastKind::Error, e),
+            }
+        }
+        if register_assoc {
+            match integration::register_audio_associations() {
+                Ok(res) => {
+                    self.assoc_status = integration::association_status();
+                    self.show_toast(
+                        ToastKind::Success,
+                        format!(
+                            "已关联 {} 种音频格式{}",
+                            res.linked,
+                            if res.skipped > 0 {
+                                format!("（跳过 {} 种已有默认关联的格式）", res.skipped)
+                            } else {
+                                String::new()
+                            }
+                        ),
+                    );
+                }
+                Err(e) => self.show_toast(ToastKind::Error, format!("关联音频格式失败：{e}")),
+            }
+        }
+        if unregister_assoc {
+            match integration::unregister_audio_associations() {
+                Ok(n) => {
+                    self.assoc_status = integration::association_status();
+                    self.show_toast(ToastKind::Success, format!("已取消关联 {n} 种音频格式"));
+                }
+                Err(e) => self.show_toast(ToastKind::Error, format!("取消关联失败：{e}")),
+            }
         }
         if open_dir {
             let dir = persist::data_dir();

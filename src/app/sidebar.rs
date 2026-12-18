@@ -17,10 +17,64 @@ enum SideAction {
     RenameProgram(u64, u64),
     DeleteProgram(u64, u64),
     NewProject,
+    OpenProject,
     SelectFolder(Option<String>),
     AddFolder,
     Rescan,
     RemoveFolder(String),
+}
+
+fn side_wide_button(
+    ui: &mut Ui,
+    p: &Palette,
+    size: egui::Vec2,
+    icon: Icon,
+    label: &str,
+    primary: bool,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let painter = ui.painter();
+    let (bg, border, fg) = if primary {
+        let bg = if pressed || hovered {
+            p.accent_hover
+        } else {
+            p.accent
+        };
+        (bg, Stroke::NONE, p.accent_text)
+    } else {
+        let bg = if pressed {
+            p.pressed
+        } else if hovered {
+            p.tile_hover
+        } else {
+            p.tile_bg
+        };
+        (bg, Stroke::new(1.0_f32, p.border), p.text)
+    };
+    painter.rect_filled(rect, CornerRadius::same(6), bg);
+    if border != Stroke::NONE {
+        painter.rect_stroke(rect, CornerRadius::same(6), border, egui::StrokeKind::Inside);
+    }
+    let icon_color = if primary { fg } else { p.accent };
+    paint_icon(
+        painter,
+        egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 16.0, rect.center().y),
+            egui::vec2(13.0, 13.0),
+        ),
+        icon,
+        icon_color,
+    );
+    painter.text(
+        egui::pos2(rect.left() + 27.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(12.0),
+        fg,
+    );
+    resp.clicked()
 }
 
 pub fn folder_display_name(path: &str) -> String {
@@ -103,6 +157,7 @@ impl MusicListApp {
         match self.mode {
             AppMode::Project => self.sidebar_projects(ui),
             AppMode::Player => self.sidebar_player(ui),
+            AppMode::Home => {}
         }
     }
 
@@ -184,6 +239,9 @@ impl MusicListApp {
                     error: None,
                 });
             }
+            SideAction::OpenProject => {
+                self.open_project = Some(crate::app::OpenProjectDialog { error: None });
+            }
             SideAction::SelectFolder(f) => {
                 self.selected_folder = f;
                 self.library_selected = None;
@@ -208,7 +266,7 @@ impl MusicListApp {
         let p = self.p;
         let mut actions: Vec<SideAction> = Vec::new();
 
-        // 底部新建按钮
+        // 底部新建 / 打开按钮
         egui::TopBottomPanel::bottom("sidebar_projects_bottom")
             .exact_height(50.0)
             .frame(Frame::new().fill(p.sidebar_bg))
@@ -217,42 +275,15 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.add_space(10.0);
-                    let w = ui.available_width() - 10.0;
-                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 28.0), Sense::click());
-                    let bg = if resp.is_pointer_button_down_on() {
-                        p.pressed
-                    } else if resp.hovered() {
-                        p.hover
-                    } else {
-                        p.tile_bg
-                    };
-                    let painter = ui.painter();
-                    painter.rect_filled(rect, CornerRadius::same(6), bg);
-                    painter.rect_stroke(
-                        rect,
-                        CornerRadius::same(6),
-                        Stroke::new(1.0_f32, p.border),
-                        egui::StrokeKind::Inside,
-                    );
-                    paint_icon(
-                        painter,
-                        egui::Rect::from_center_size(
-                            egui::pos2(rect.left() + 20.0, rect.center().y),
-                            egui::vec2(15.0, 15.0),
-                        ),
-                        Icon::Plus,
-                        p.accent,
-                    );
-                    painter.text(
-                        egui::pos2(rect.left() + 34.0, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        "新建项目",
-                        egui::FontId::proportional(13.0),
-                        p.text,
-                    );
-                    if resp.clicked() {
+                    ui.add_space(8.0);
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let w = ui.available_width() - 8.0;
+                    let bw = ((w - 6.0) / 2.0).max(60.0);
+                    if side_wide_button(ui, &p, egui::vec2(bw, 28.0), Icon::Plus, "新建项目", true) {
                         actions.push(SideAction::NewProject);
+                    }
+                    if side_wide_button(ui, &p, egui::vec2(bw, 28.0), Icon::Folder, "打开项目", false) {
+                        actions.push(SideAction::OpenProject);
                     }
                 });
             });

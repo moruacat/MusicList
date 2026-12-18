@@ -223,7 +223,7 @@ impl MusicListApp {
 
         let mut row_actions: Vec<RowAction> = Vec::new();
         let mut head_actions: Vec<QueueHeadAction> = Vec::new();
-        let mut select_after_click: Option<u64> = None;
+        let mut click_events: Vec<(u64, egui::Modifiers)> = Vec::new();
         let mut drag_start: Option<u64> = None;
         let mut queue_area = Rect::NOTHING;
         let mut queue_row_rects: Vec<(u64, Rect)> = Vec::new();
@@ -242,6 +242,7 @@ impl MusicListApp {
                     ui.set_width(avail_w);
                     let queue = &self.data.player.queue;
                     let total_dur: f64 = queue.iter().filter_map(|t| t.clip_len()).sum();
+                    let sel_count = queue.iter().filter(|t| self.is_selected(t.id)).count();
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         ui.add_space(14.0);
@@ -251,12 +252,24 @@ impl MusicListApp {
                                 .size(11.5)
                                 .color(p.text_tertiary),
                         );
+                        if sel_count > 1 {
+                            ui.label(
+                                RichText::new(format!("· 已选 {sel_count} 首"))
+                                    .size(11.5)
+                                    .color(p.accent),
+                            );
+                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(12.0);
                             if btn_small(ui, "清空队列", &p).clicked() {
                                 head_actions.push(QueueHeadAction::Clear);
                             }
-                            if btn_small(ui, "移除选中", &p).clicked() {
+                            let remove_label = if sel_count > 1 {
+                                format!("移除选中 ({sel_count})")
+                            } else {
+                                "移除选中".to_string()
+                            };
+                            if btn_small(ui, &remove_label, &p).clicked() {
                                 head_actions.push(QueueHeadAction::RemoveSelected);
                             }
                             if btn_small(ui, "＋ 添加文件夹", &p).clicked() {
@@ -293,7 +306,7 @@ impl MusicListApp {
                             } else {
                                 for (i, item) in queue.iter().enumerate() {
                                     let is_playing = playing_item == Some(item.id);
-                                    let selected = self.selected_item == Some(item.id);
+                                    let selected = self.is_selected(item.id);
                                     ui.horizontal(|ui| {
                                         ui.add_space(10.0);
                                         let hit = track_row(
@@ -310,7 +323,7 @@ impl MusicListApp {
                                         );
                                         queue_row_rects.push((item.id, hit.rect));
                                         if hit.clicked {
-                                            select_after_click = Some(item.id);
+                                            click_events.push((item.id, hit.modifiers));
                                         }
                                         if hit.double_clicked {
                                             row_actions.push(RowAction::Play(i));
@@ -516,8 +529,9 @@ impl MusicListApp {
         if let Some(id) = drag_start {
             self.start_drag_track(DragSource::Queue, id);
         }
-        if let Some(id) = select_after_click {
-            self.selected_item = Some(id);
+        let order: Vec<u64> = self.data.player.queue.iter().map(|t| t.id).collect();
+        for (id, modifiers) in click_events {
+            self.handle_row_select(id, modifiers, &order);
         }
         for a in head_actions {
             self.apply_queue_head_action(a);
@@ -540,14 +554,28 @@ impl MusicListApp {
                 );
             }
             QueueHeadAction::RemoveSelected => {
-                let Some(sel) = self.selected_item else {
-                    self.show_toast(ToastKind::Info, "请先在队列中选择一首曲目");
+                let ids: Vec<u64> = self
+                    .data
+                    .player
+                    .queue
+                    .iter()
+                    .filter(|t| self.is_selected(t.id))
+                    .map(|t| t.id)
+                    .collect();
+                if ids.is_empty() {
+                    self.show_toast(ToastKind::Info, "请先在队列中选择要移除的曲目");
                     return;
-                };
-                let Some(idx) = self.data.player.queue.iter().position(|t| t.id == sel) else {
-                    return;
-                };
-                self.delete_queue_item(idx);
+                }
+                for id in ids {
+                    if let Some(pos) = self.data.player.queue.iter().position(|t| t.id == id) {
+                        let removed = self.data.player.queue.remove(pos);
+                        self.controller
+                            .on_item_removed(self.engine.as_ref(), removed.id);
+                        self.remove_from_selection(removed.id);
+                    }
+                }
+                self.mark_dirty();
+                self.sync_playback_index();
             }
             QueueHeadAction::AddFiles => self.pick_files(AddTarget::Queue),
             QueueHeadAction::AddFolder => self.pick_folder(AddTarget::Queue),
@@ -559,7 +587,7 @@ impl MusicListApp {
             match action {
                 RowAction::Play(i) => {
                     if let Some(id) = self.data.player.queue.get(i).map(|t| t.id) {
-                        self.selected_item = Some(id);
+                        self.select_single(id);
                     }
                     self.controller
                         .play_player(self.engine.as_ref(), &self.data, i);
@@ -604,9 +632,7 @@ impl MusicListApp {
         let removed = self.data.player.queue.remove(index);
         self.controller
             .on_item_removed(self.engine.as_ref(), removed.id);
-        if self.selected_item == Some(removed.id) {
-            self.selected_item = None;
-        }
+        self.remove_from_selection(removed.id);
         self.mark_dirty();
         self.sync_playback_index();
     }
@@ -616,7 +642,7 @@ impl MusicListApp {
             match a {
                 LibAction::Select(path) => {
                     self.library_selected = Some(path);
-                    self.selected_item = None;
+                    self.clear_selection();
                 }
                 LibAction::Play(path) => self.play_library_path(&path),
                 LibAction::AddToQueue(path) => {
@@ -682,7 +708,7 @@ impl MusicListApp {
             .position(|t| t.path.to_string_lossy() == path)
         {
             if let Some(id) = self.data.player.queue.get(idx).map(|t| t.id) {
-                self.selected_item = Some(id);
+                self.select_single(id);
             }
             self.controller
                 .play_player(self.engine.as_ref(), &self.data, idx);

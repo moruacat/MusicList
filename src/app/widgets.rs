@@ -536,6 +536,74 @@ pub fn hline(ui: &mut Ui, p: &Palette) {
     ui.painter().rect_filled(rect, 0, p.divider);
 }
 
+/// Win11 风格开关钮（自绘，替代复选框）。返回 Response，切换时 changed() 为 true。
+/// 在 `add_enabled_ui(false, ..)` 中会显示为灰色且不可点击。
+pub fn toggle(ui: &mut Ui, value: &mut bool, label: &str, p: &Palette) -> Response {
+    let enabled = ui.is_enabled();
+    let font = FontId::proportional(12.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font, p.text_secondary);
+    let switch_w = 34.0;
+    let switch_h = 18.0;
+    let gap = if label.is_empty() { 0.0 } else { 7.0 };
+    let w = switch_w + gap + galley.size().x;
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(w, 20.0), Sense::click());
+    if enabled && resp.clicked() {
+        *value = !*value;
+        resp.mark_changed();
+    }
+    let hovered = enabled && resp.hovered();
+    let painter = ui.painter();
+    let track = Rect::from_min_size(
+        pos2(rect.left(), rect.center().y - switch_h / 2.0),
+        vec2(switch_w, switch_h),
+    );
+    let radius = CornerRadius::same((switch_h / 2.0) as u8);
+    let (track_bg, track_border, knob_color) = if !enabled {
+        (
+            p.pressed.gamma_multiply(0.5),
+            p.border.gamma_multiply(0.5),
+            p.text_tertiary.gamma_multiply(0.7),
+        )
+    } else if *value {
+        let bg = if hovered { p.accent_hover } else { p.accent };
+        (bg, bg, p.accent_text)
+    } else {
+        let bg = if hovered { p.tile_hover } else { p.pressed };
+        (bg, p.border, p.text_secondary)
+    };
+    painter.rect_filled(track, radius, track_bg);
+    if !(*value && enabled) {
+        painter.rect_stroke(
+            track,
+            radius,
+            Stroke::new(1.0_f32, track_border),
+            StrokeKind::Inside,
+        );
+    }
+    let knob_r = switch_h / 2.0 - 3.0;
+    let knob_x = if *value {
+        track.right() - switch_h / 2.0
+    } else {
+        track.left() + switch_h / 2.0
+    };
+    painter.circle_filled(pos2(knob_x, track.center().y), knob_r, knob_color);
+    if !label.is_empty() {
+        let color = if enabled { p.text } else { p.text_tertiary };
+        let clipped = painter.with_clip_rect(rect);
+        clipped.galley(
+            pos2(
+                rect.left() + switch_w + gap,
+                rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            color,
+        );
+    }
+    resp
+}
+
 /// 格式化时间 mm:ss 或 h:mm:ss
 pub fn fmt_time(secs: f64) -> String {
     if !secs.is_finite() || secs < 0.0 {
