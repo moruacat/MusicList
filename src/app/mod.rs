@@ -26,7 +26,7 @@ use egui::{
     RichText, Sense, Stroke, StrokeKind, Ui,
 };
 use scan::{ProbeMsg, ScanMsg, ScanState};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -196,6 +196,26 @@ pub struct RecoveryDialog {
     pub error: Option<String>,
 }
 
+/// 缺失文件条目（路径不存在的曲目）
+#[derive(Clone, Debug)]
+pub struct MissingEntry {
+    pub item_id: u64,
+    pub title: String,
+    pub path: PathBuf,
+    /// 所属位置描述，如「项目 / 节目 / 播放列表」
+    pub location: String,
+}
+
+/// 缺失文件重链弹窗状态
+pub struct MissingDialog {
+    /// 自动查找结果：曲目 id -> 找到的同名文件路径
+    pub found: HashMap<u64, PathBuf>,
+    /// 自动查找进行中
+    pub searching: bool,
+    pub search_rx: Option<Receiver<Vec<(u64, PathBuf)>>>,
+    pub error: Option<String>,
+}
+
 /// 自动化截图（由环境变量 MUSICLIST_SCREENSHOT 等触发，普通使用不会启用）
 struct DebugShot {
     output: Option<PathBuf>,
@@ -327,6 +347,12 @@ pub struct MusicListApp {
     pub group_props: Option<GroupProps>,
     /// 崩溃恢复对话框（上次未正常退出）
     pub recovery: Option<RecoveryDialog>,
+    /// 缺失文件检测结果缓存（路径不存在的曲目）
+    pub missing_cache: Vec<MissingEntry>,
+    /// 缺失文件重链弹窗
+    pub missing_dialog: Option<MissingDialog>,
+    /// 上次缺失文件检查时间（节流）
+    missing_checked: Instant,
     /// 内嵌波形图缓存（标记与选区选项卡右侧）
     pub inline_wave: Option<props::InlineWave>,
     /// 播放器表格视图排序：列索引 + 是否升序（不修改数据）
@@ -497,6 +523,9 @@ impl MusicListApp {
             marker_popup: None,
             group_props: None,
             recovery: None,
+            missing_cache: Vec::new(),
+            missing_dialog: None,
+            missing_checked: Instant::now(),
             inline_wave: None,
             queue_sort: None,
             library_sort: None,
@@ -715,6 +744,21 @@ impl MusicListApp {
                 backups,
                 error: None,
             });
+        }
+        // 调试：MUSICLIST_RELINK="id=路径;id=路径" 启动时直接重链指定曲目
+        if let Ok(v) = std::env::var("MUSICLIST_RELINK") {
+            for pair in v.split(';') {
+                if let Some((id, path)) = pair.split_once('=') {
+                    if let Ok(id) = id.trim().parse::<u64>() {
+                        self.relink_track(id, PathBuf::from(path.trim()));
+                    }
+                }
+            }
+        }
+        // 启动时检测缺失文件；MUSICLIST_SHOW_MISSING 直接打开重链弹窗（调试/截图）
+        self.refresh_missing();
+        if std::env::var("MUSICLIST_SHOW_MISSING").is_ok() {
+            self.open_missing_dialog();
         }
         persist::write_session_lock();
     }
@@ -2591,6 +2635,36 @@ impl MusicListApp {
             }
             self.mark_dirty();
         }
+        // 缺失文件自动查找结果
+        let mut search_done: Option<Vec<(u64, PathBuf)>> = None;
+        let mut search_failed = false;
+        if let Some(dlg) = &mut self.missing_dialog {
+            if let Some(rx) = &dlg.search_rx {
+                match rx.try_recv() {
+                    Ok(list) => {
+                        dlg.searching = false;
+                        dlg.search_rx = None;
+                        search_done = Some(list);
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        dlg.searching = false;
+                        dlg.search_rx = None;
+                        search_failed = true;
+                    }
+                }
+            }
+        }
+        if let Some(list) = search_done {
+            if let Some(dlg) = &mut self.missing_dialog {
+                dlg.found = list.into_iter().collect();
+            }
+        }
+        if search_failed {
+            if let Some(dlg) = &mut self.missing_dialog {
+                dlg.error = Some("自动查找意外中断，请重试".to_string());
+            }
+        }
     }
 
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
@@ -3049,7 +3123,8 @@ impl MusicListApp {
             }
             // 中央：命令面板直接入口（Ctrl+K）
             let win_w = ui.ctx().screen_rect().width();
-            let right_reserved = 286.0;
+            let missing_n = self.missing_cache.len();
+            let right_reserved = if missing_n > 0 { 452.0 } else { 286.0 };
             let mid_left = ui.cursor().min.x;
             let mid_w = (ui.available_width() - right_reserved).max(0.0);
             let cmd_w = 240.0f32;
@@ -3127,6 +3202,14 @@ impl MusicListApp {
                             "演出锁已开启：编辑已禁用，播放与音效不受影响",
                         );
                     }
+                }
+                // 缺失文件：有曲目路径不存在时提示，点击打开重链弹窗
+                if missing_n > 0
+                    && btn_small(ui, &format!("缺失 {missing_n} 个文件"), &p)
+                        .on_hover_text("有曲目文件路径不存在，点击打开缺失文件重链")
+                        .clicked()
+                {
+                    self.open_missing_dialog();
                 }
             });
         });
@@ -3851,6 +3934,7 @@ impl MusicListApp {
         self.group_props = None;
         self.sync_volumes();
         self.mark_dirty();
+        self.refresh_missing();
     }
 
     /// 崩溃恢复提示：上次未正常退出时列出可恢复的备份
@@ -3938,6 +4022,392 @@ impl MusicListApp {
         }
         if !open || close {
             self.recovery = None;
+        }
+    }
+
+    // ---------- 缺失文件重链 ----------
+
+    /// 扫描项目播放列表、音效板与播放队列，收集路径不存在的曲目
+    pub fn refresh_missing(&mut self) {
+        let mut out = Vec::new();
+        for project in &self.data.projects {
+            for program in &project.programs {
+                for item in &program.playlist {
+                    if !item.path.is_file() {
+                        out.push(MissingEntry {
+                            item_id: item.id,
+                            title: item.title.clone(),
+                            path: item.path.clone(),
+                            location: format!("{} / {} / 播放列表", project.name, program.name),
+                        });
+                    }
+                }
+                for item in &program.soundboard {
+                    if !item.path.is_file() {
+                        out.push(MissingEntry {
+                            item_id: item.id,
+                            title: item.title.clone(),
+                            path: item.path.clone(),
+                            location: format!("{} / {} / 音效板", project.name, program.name),
+                        });
+                    }
+                }
+            }
+        }
+        for item in &self.data.player.queue {
+            if !item.path.is_file() {
+                out.push(MissingEntry {
+                    item_id: item.id,
+                    title: item.title.clone(),
+                    path: item.path.clone(),
+                    location: "播放器 / 播放队列".to_string(),
+                });
+            }
+        }
+        self.missing_cache = out;
+        self.missing_checked = Instant::now();
+        // 已重链或不再缺失的条目，从自动查找结果中移除
+        let cache = &self.missing_cache;
+        if let Some(dlg) = &mut self.missing_dialog {
+            dlg.found.retain(|id, _| cache.iter().any(|e| e.item_id == *id));
+        }
+    }
+
+    /// 打开缺失文件重链弹窗，并自动开始查找同名文件
+    fn open_missing_dialog(&mut self) {
+        self.refresh_missing();
+        self.missing_dialog = Some(MissingDialog {
+            found: HashMap::new(),
+            searching: false,
+            search_rx: None,
+            error: None,
+        });
+        self.start_missing_search();
+    }
+
+    /// 候选搜索根目录：去重、限制数量，并跳过已包含在其他根目录内的子目录
+    fn add_search_root(roots: &mut Vec<PathBuf>, p: &Path) {
+        if roots.len() >= 24 || !p.is_dir() {
+            return;
+        }
+        let p = p.to_path_buf();
+        if roots.iter().any(|r| p.starts_with(r)) {
+            return;
+        }
+        roots.retain(|r| !r.starts_with(&p));
+        roots.push(p);
+    }
+
+    /// 后台自动查找：在缺失项原目录、音乐库文件夹与其他现有曲目目录中按文件名（不区分大小写）匹配
+    fn start_missing_search(&mut self) {
+        if self.missing_cache.is_empty() {
+            return;
+        }
+        let Some(dlg) = &mut self.missing_dialog else {
+            return;
+        };
+        if dlg.searching {
+            return;
+        }
+        let mut roots: Vec<PathBuf> = Vec::new();
+        for e in &self.missing_cache {
+            if let Some(parent) = e.path.parent() {
+                Self::add_search_root(&mut roots, parent);
+            }
+        }
+        for folder in &self.data.player.folders {
+            Self::add_search_root(&mut roots, Path::new(folder));
+        }
+        for project in &self.data.projects {
+            for program in &project.programs {
+                for item in program.playlist.iter().chain(program.soundboard.iter()) {
+                    if let Some(parent) = item.path.parent() {
+                        Self::add_search_root(&mut roots, parent);
+                    }
+                }
+            }
+        }
+        for item in &self.data.player.queue {
+            if let Some(parent) = item.path.parent() {
+                Self::add_search_root(&mut roots, parent);
+            }
+        }
+        let targets: Vec<(u64, String)> = self
+            .missing_cache
+            .iter()
+            .map(|e| {
+                let name = e
+                    .path
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_lowercase())
+                    .unwrap_or_default();
+                (e.item_id, name)
+            })
+            .collect();
+        let (tx, rx) = channel::<Vec<(u64, PathBuf)>>();
+        std::thread::spawn(move || {
+            let result = find_missing_candidates(&roots, &targets);
+            let _ = tx.send(result);
+        });
+        dlg.searching = true;
+        dlg.found.clear();
+        dlg.error = None;
+        dlg.search_rx = Some(rx);
+    }
+
+    /// 重链实现：更新路径、重新探测时长、停止正在播放的该项并清理波形缓存；不刷新缺失列表
+    fn relink_track_impl(&mut self, id: u64, new_path: PathBuf) -> Result<String, String> {
+        if !new_path.is_file() {
+            return Err(format!("文件不存在：{}", new_path.display()));
+        }
+        let probe_tx = self.probe_tx.clone();
+        let title = {
+            let Some(item) = self.data.find_track_mut(id) else {
+                return Err("曲目已不存在".to_string());
+            };
+            item.path = new_path.clone();
+            item.duration = None;
+            let title = item.title.clone();
+            scan::spawn_probe(id, new_path, probe_tx);
+            title
+        };
+        self.mark_dirty();
+        // 正在播放该曲目：停止播放，避免继续读取旧路径
+        if self.controller.now.as_ref().map(|n| n.item_id) == Some(id) {
+            self.controller.stop(self.engine.as_ref());
+        }
+        // 内嵌波形缓存对应此曲目时清除，下次重新计算
+        if self.inline_wave.as_ref().map(|w| w.item_id) == Some(id) {
+            self.inline_wave = None;
+        }
+        Ok(title)
+    }
+
+    /// 重链指定曲目到新文件路径并提示结果
+    pub fn relink_track(&mut self, id: u64, new_path: PathBuf) -> bool {
+        match self.relink_track_impl(id, new_path) {
+            Ok(title) => {
+                self.refresh_missing();
+                self.show_toast(ToastKind::Success, format!("已重新链接「{title}」"));
+                true
+            }
+            Err(e) => {
+                self.show_toast(ToastKind::Error, e);
+                false
+            }
+        }
+    }
+
+    /// 缺失文件重链弹窗：列出缺失项，支持自动查找、重新定位与重新检查
+    fn ui_missing_dialog(&mut self, ctx: &egui::Context) {
+        if self.missing_dialog.is_none() {
+            return;
+        }
+        let p = self.p;
+        let mut open = true;
+        let mut close_clicked = false;
+        let mut recheck = false;
+        let mut auto_search = false;
+        let mut apply_all = false;
+        let mut apply_one: Option<(u64, PathBuf)> = None;
+        let mut pick_one: Option<u64> = None;
+        let entries = self.missing_cache.clone();
+        let (found, searching, error) = match &self.missing_dialog {
+            Some(d) => (d.found.clone(), d.searching, d.error.clone()),
+            None => return,
+        };
+        let found_count = entries.iter().filter(|e| found.contains_key(&e.item_id)).count();
+        egui::Window::new("缺失文件重链")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(660.0)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(640.0);
+                if entries.is_empty() {
+                    ui.label(
+                        RichText::new("所有曲目文件均已找到，没有缺失文件。")
+                            .size(12.5)
+                            .color(p.text_secondary),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(format!(
+                            "检测到 {} 个曲目文件路径不存在，可能已被移动、重命名或所在磁盘未连接。",
+                            entries.len()
+                        ))
+                        .size(12.0)
+                        .color(p.text_secondary),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if searching {
+                            ui.label(
+                                RichText::new("正在自动查找同名文件…")
+                                    .size(11.5)
+                                    .color(p.text_tertiary),
+                            );
+                        } else if btn_small(ui, "自动查找", &p).clicked() {
+                            auto_search = true;
+                        }
+                        if found_count > 0
+                            && btn_small(ui, &format!("应用全部找到项（{found_count}）"), &p).clicked()
+                        {
+                            apply_all = true;
+                        }
+                        if btn_small(ui, "重新检查", &p).clicked() {
+                            recheck = true;
+                        }
+                    });
+                    ui.add_space(6.0);
+                    hline(ui, &p);
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("missing_scroll")
+                        .max_height(360.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for e in &entries {
+                                let alt = found.get(&e.item_id);
+                                Frame::new()
+                                    .fill(p.tile_bg)
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::same(10))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.set_width(430.0);
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&e.title)
+                                                            .size(13.0)
+                                                            .strong()
+                                                            .color(p.text),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(&e.location)
+                                                            .size(11.0)
+                                                            .color(p.text_secondary),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(e.path.display().to_string())
+                                                            .size(11.0)
+                                                            .color(p.text_tertiary),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            });
+                                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                if btn_small(ui, "重新定位…", &p).clicked() {
+                                                    pick_one = Some(e.item_id);
+                                                }
+                                                if let Some(path) = alt {
+                                                    if btn_small(ui, "应用", &p).clicked() {
+                                                        apply_one = Some((e.item_id, path.clone()));
+                                                    }
+                                                }
+                                            });
+                                        });
+                                        if let Some(path) = alt {
+                                            ui.add_space(2.0);
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!(
+                                                        "自动找到：{}",
+                                                        path.display()
+                                                    ))
+                                                    .size(11.0)
+                                                    .color(p.accent),
+                                                )
+                                                .truncate(),
+                                            );
+                                        }
+                                    });
+                                ui.add_space(6.0);
+                            }
+                        });
+                }
+                if let Some(err) = &error {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(err).size(11.5).color(p.danger));
+                }
+                ui.add_space(8.0);
+                hline(ui, &p);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if btn_primary(ui, "关闭", &p).clicked() {
+                        close_clicked = true;
+                    }
+                    if searching {
+                        ui.label(RichText::new("查找中…").size(11.0).color(p.text_tertiary));
+                    }
+                });
+            });
+        if auto_search {
+            self.start_missing_search();
+        }
+        if recheck {
+            self.refresh_missing();
+            if !self.missing_cache.is_empty() {
+                self.start_missing_search();
+            }
+        }
+        if let Some(id) = pick_one {
+            if !self.block_edit("重链文件") {
+                let start_dir = self
+                    .data
+                    .find_track(id)
+                    .and_then(|t| t.path.parent().map(|d| d.to_path_buf()))
+                    .filter(|d| d.is_dir());
+                let mut fd = rfd::FileDialog::new()
+                    .add_filter(
+                        "音频文件",
+                        &[
+                            "mp3", "flac", "wav", "ogg", "oga", "m4a", "mp4", "aac", "aiff", "aif",
+                            "caf", "mka", "mkv",
+                        ],
+                    )
+                    .add_filter("所有文件", &["*"]);
+                if let Some(dir) = start_dir {
+                    fd = fd.set_directory(dir);
+                }
+                if let Some(path) = fd.pick_file() {
+                    self.relink_track(id, path);
+                }
+            }
+        }
+        if let Some((id, path)) = apply_one {
+            if !self.block_edit("重链文件") {
+                self.relink_track(id, path);
+            }
+        }
+        if apply_all && !self.block_edit("重链文件") {
+            let list: Vec<(u64, PathBuf)> = entries
+                .iter()
+                .filter_map(|e| found.get(&e.item_id).map(|p| (e.item_id, p.clone())))
+                .collect();
+            let mut n = 0;
+            for (id, path) in list {
+                if self.relink_track_impl(id, path).is_ok() {
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                self.refresh_missing();
+                self.show_toast(ToastKind::Success, format!("已重新链接 {n} 个文件"));
+            }
+        }
+        if !open || close_clicked {
+            self.missing_dialog = None;
         }
     }
 
@@ -5551,6 +6021,10 @@ impl App for MusicListApp {
         }
         self.poll_engine();
         self.poll_background();
+        // 缺失文件检测：每 5 秒节流刷新（文件可能被移动或磁盘重新连接）
+        if self.missing_checked.elapsed() > Duration::from_secs(5) {
+            self.refresh_missing();
+        }
         self.refresh_sysinfo();
         self.handle_dropped_files(ctx);
         self.handle_wave_editor_keys(ctx);
@@ -5632,6 +6106,7 @@ impl App for MusicListApp {
         self.ui_marker_popup(ctx);
         self.ui_group_props(ctx);
         self.ui_recovery(ctx);
+        self.ui_missing_dialog(ctx);
         if self.show_palette {
             self.ui_command_palette(ctx);
         }
@@ -5669,6 +6144,11 @@ impl App for MusicListApp {
             || !self.sfx_playing.is_empty()
             || self.controller.now.is_some()
             || self.wave_editor.is_some()
+            || self
+                .missing_dialog
+                .as_ref()
+                .map(|d| d.searching)
+                .unwrap_or(false)
         {
             ctx.request_repaint_after(Duration::from_millis(40));
         }
@@ -5680,5 +6160,61 @@ impl App for MusicListApp {
         self.save_now();
         // 正常退出：清理会话锁（残留锁表示异常退出，下次启动提示恢复）
         persist::clear_session_lock();
+    }
+}
+
+/// 在给定根目录中按文件名（不区分大小写）为缺失项查找同名音频文件
+fn find_missing_candidates(roots: &[PathBuf], targets: &[(u64, String)]) -> Vec<(u64, PathBuf)> {
+    let mut candidates: Vec<(String, PathBuf)> = Vec::new();
+    for root in roots {
+        let mut files = Vec::new();
+        scan::collect_audio_files(root, &mut files);
+        for f in files {
+            if let Some(name) = f.file_name() {
+                let lower = name.to_string_lossy().to_lowercase();
+                if targets.iter().any(|(_, t)| *t == lower) {
+                    candidates.push((lower, f));
+                }
+            }
+        }
+    }
+    let mut result = Vec::new();
+    for (id, target) in targets {
+        if target.is_empty() {
+            continue;
+        }
+        if let Some((_, path)) = candidates.iter().find(|(n, _)| n == target) {
+            result.push((*id, path.clone()));
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_candidates_match_case_insensitive() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("musiclist-missing-{stamp}"));
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let hit = sub.join("Song.WAV");
+        std::fs::write(&hit, b"x").unwrap();
+        std::fs::write(sub.join("other.mp3"), b"x").unwrap();
+        let roots = vec![dir.clone()];
+        let targets = vec![
+            (7u64, "song.wav".to_string()),
+            (8u64, "nope.mp3".to_string()),
+        ];
+        let res = find_missing_candidates(&roots, &targets);
+        assert_eq!(res.len(), 1);
+        assert_eq!(res[0].0, 7);
+        assert_eq!(res[0].1, hit);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
