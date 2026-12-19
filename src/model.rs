@@ -1092,6 +1092,9 @@ pub struct AppSettings {
     /// 播放器随机播放
     #[serde(default)]
     pub player_shuffle: bool,
+    /// 播放器交叉淡化时长（秒；0 = 无缝 gapless，>0 = 淡入淡出重叠）
+    #[serde(default)]
+    pub player_crossfade_sec: f32,
     /// 播放器重复模式
     #[serde(default)]
     pub player_repeat: RepeatMode,
@@ -1279,6 +1282,7 @@ impl Default for AppSettings {
             midi_enabled: false,
             midi_device: String::new(),
             player_shuffle: false,
+            player_crossfade_sec: 0.0,
             player_repeat: RepeatMode::Off,
             hotkeys: HotkeyConfig::default(),
             onboarded: false,

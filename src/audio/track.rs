@@ -86,6 +86,9 @@ pub struct TrackIo {
     pub cur_gain: f32,
     /// 暂停平滑包络
     pub pause_env: f32,
+    /// 停止淡出进度（帧）与总帧数；>0 时用线性包络而非快速指数平滑
+    pub fadeout_pos: u64,
+    pub fadeout_total: u64,
 }
 
 pub struct TrackRuntime {
@@ -98,6 +101,8 @@ pub struct TrackRuntime {
     pub route: AtomicU8,
     pub paused: Arc<AtomicBool>,
     pub stop_fade: Arc<AtomicBool>,
+    /// 停止淡出时长（秒，f32 bits）；0 表示使用快速指数淡出
+    pub fadeout_sec: Arc<AtomicU32>,
     pub io: Arc<Mutex<TrackIo>>,
     pub finished: Arc<AtomicBool>,
     /// 绝对曲目帧位置（输出采样率），用于进度显示
@@ -146,6 +151,8 @@ impl TrackRuntime {
             master_gain_cur: 1.0,
             cur_gain: 0.0,
             pause_env: 1.0,
+            fadeout_pos: 0,
+            fadeout_total: 0,
         }));
         let loop_track = Arc::new(AtomicBool::new(item.loop_track));
         let repeat_count = Arc::new(AtomicU32::new(item.repeat_count.max(1)));
@@ -173,6 +180,7 @@ impl TrackRuntime {
             route: AtomicU8::new(item.sfx_route.as_u8()),
             paused: Arc::new(AtomicBool::new(false)),
             stop_fade: Arc::new(AtomicBool::new(false)),
+            fadeout_sec: Arc::new(AtomicU32::new(0u32)),
             io,
             finished: Arc::new(AtomicBool::new(false)),
             pos_frames: Arc::new(AtomicU64::new((start_sec * out_rate as f64) as u64)),
@@ -452,11 +460,21 @@ pub fn render_track(
         io.master_gain_cur = 1.0;
         io.cur_gain = 0.0;
         io.pause_env = if rt.paused.load(Ordering::Relaxed) { 0.0 } else { 1.0 };
+        io.fadeout_pos = 0;
+        io.fadeout_total = ((rt.fadeout_sec.load(Ordering::Relaxed) as f32) * rate as f32) as u64;
         io.reset_dsp = false;
     }
 
     let paused = rt.paused.load(Ordering::Relaxed);
     let stop_fade = rt.stop_fade.load(Ordering::Relaxed);
+    // 交叉淡化：stop_fade 置位时（可能发生在 reset_dsp 之后）初始化线性淡出帧数
+    if stop_fade && io.fadeout_total == 0 {
+        let sec = f32::from_bits(rt.fadeout_sec.load(Ordering::Relaxed)).max(0.0);
+        if sec > 0.0 {
+            io.fadeout_total = (sec as f64 * rate as f64) as u64;
+            io.fadeout_pos = 0;
+        }
+    }
     // 解码线程始终以 rt.start_sec 为基准（io.pos 从该点开始计数）；
     // 实时修改起始段后，用 params.start_sec 计算淡入起点，结束点仍按绝对时间换算。
     let base_start = rt.start_sec;
@@ -525,12 +543,20 @@ pub fn render_track(
         }
 
         // 增益平滑，避免参数突变产生爆音
-        io.cur_gain += (gain_target - io.cur_gain) * 0.01;
-        let g = io.cur_gain * env * io.pause_env;
+        let mut fade_mult = 1.0f32;
+        if stop_fade && io.fadeout_total > 0 {
+            // 交叉淡化：按设定时长线性淡出（每帧独立计算，不依赖 cur_gain 收敛）
+            fade_mult = (1.0 - io.fadeout_pos as f32 / io.fadeout_total as f32).clamp(0.0, 1.0);
+            io.fadeout_pos += 1;
+        } else {
+            io.cur_gain += (gain_target - io.cur_gain) * 0.01;
+        }
+        let g = io.cur_gain * env * io.pause_env * fade_mult;
         out_l[i] += l * g;
         out_r[i] += r * g;
 
-        if stop_fade && io.cur_gain.abs() < 0.0008 {
+        let fade_done = io.fadeout_total > 0 && io.fadeout_pos >= io.fadeout_total;
+        if stop_fade && (fade_done || (io.fadeout_total == 0 && io.cur_gain.abs() < 0.0008)) {
             io.finished = true;
             finished = true;
             break;

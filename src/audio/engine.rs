@@ -631,9 +631,22 @@ impl AudioEngine {
 
     /// 开始播放音乐（替换当前音乐通道，旧曲目短暂淡出）
     pub fn play_music(&self, item: &TrackItem) -> Result<(), String> {
-        let rt = TrackRuntime::start(item, self.sample_rate)?;
+        self.play_music_fade(item, None)
+    }
+
+    /// 开始播放音乐并覆盖淡入时长（交叉淡化用；None 表示用曲目自身设置）
+    pub fn play_music_fade(&self, item: &TrackItem, fade_in_sec: Option<f32>) -> Result<(), String> {
+        let mut item = item.clone();
+        if let Some(f) = fade_in_sec {
+            item.fade_in = f.max(0.0) as f64;
+        }
+        let rt = TrackRuntime::start(&item, self.sample_rate)?;
         let mut mixer = self.inner.mixer.lock().unwrap();
         if let Some(old) = mixer.music.take() {
+            if let Some(f) = fade_in_sec {
+                // 交叉淡化：旧轨按同样时长线性淡出
+                old.fadeout_sec.store(f.max(0.0).to_bits(), Ordering::Relaxed);
+            }
             old.stop_fade.store(true, Ordering::Relaxed);
             mixer.dying.push(old);
         }

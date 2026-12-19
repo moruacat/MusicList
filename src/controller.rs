@@ -95,6 +95,8 @@ pub struct PlaybackController {
     stop_after_current: bool,
     /// 播放器播放历史（曲目 id，最近在后；会话级，不持久化）
     play_history: Vec<u64>,
+    /// 已提前触发切歌（gapless/crossfade 窗口内），避免同一曲目重复切
+    pre_advanced: bool,
 }
 
 impl PlaybackController {
@@ -107,6 +109,7 @@ impl PlaybackController {
             group_loops: std::collections::HashMap::new(),
             stop_after_current: false,
             play_history: Vec::new(),
+            pre_advanced: false,
         }
     }
 
@@ -147,6 +150,7 @@ impl PlaybackController {
                     title: item.title.clone(),
                 });
                 self.paused = false;
+                self.pre_advanced = false;
                 true
             }
             Err(e) => {
@@ -180,6 +184,7 @@ impl PlaybackController {
                     title: item.title.clone(),
                 });
                 self.paused = false;
+                self.pre_advanced = false;
                 // 播放历史：记录曲目 id（最近在后，上限 200）
                 if self.play_history.last().copied() != Some(item.id) {
                     self.play_history.push(item.id);
@@ -319,10 +324,79 @@ impl PlaybackController {
         }
     }
 
+    /// 提前切歌条件（纯函数，便于测试）
+    pub fn should_pre_advance(
+        pos: f64,
+        end: f64,
+        cross_sec: f32,
+        paused: bool,
+        stop_after: bool,
+        pre_advanced: bool,
+        repeat_one: bool,
+        has_next: bool,
+        repeat_all: bool,
+    ) -> bool {
+        if paused || pre_advanced || stop_after { return false; }
+        let cross = cross_sec.max(0.0) as f64;
+        let window = if cross > 0.0 { cross } else { 0.03 };
+        if pos < end - window || pos > end + 0.5 { return false; }
+        if !repeat_one && !has_next && !repeat_all { return false; }
+        true
+    }
+
+    /// 播放器 gapless / 交叉淡化：在曲目结束前 crossfade 秒提前切到下一首。
+    /// 仅播放器模式、非暂停、非「播完即停」时生效；由 pre_advanced 防止同曲重复切。
+    fn poll_crossfade(&mut self, engine: &AudioEngine, data: &AppData) {
+        let Some(now) = self.now.clone() else { return };
+        let crate::controller::PlaySource::Player { index } = now.source else { return };
+        let cross = data.settings.player_crossfade_sec;
+        let Some(item) = data.player.queue.get(index) else { return };
+        let Some(end) = item.effective_end() else { return };
+        let status = engine.music_status();
+        let Some(st) = status else { return };
+        let repeat_one = data.settings.player_repeat == crate::model::RepeatMode::One;
+        if !Self::should_pre_advance(
+            st.pos_sec, end, cross, self.paused, self.stop_after_current,
+            self.pre_advanced, repeat_one,
+            index + 1 < data.player.queue.len(),
+            data.settings.player_repeat == crate::model::RepeatMode::All,
+        ) {
+            return;
+        }
+        self.pre_advanced = true;
+        let next_idx = if repeat_one {
+            index
+        } else if index + 1 < data.player.queue.len() {
+            index + 1
+        } else {
+            0
+        };
+        // 交叉淡化：给新轨设置淡入；gapless 时 0 秒淡入（无缝）
+        let fade = if cross > 0.0 { Some(cross as f32) } else { Some(0.0) };
+        let Some(next) = data.player.queue.get(next_idx) else { return };
+        let eff = apply_replay_gain(data, next);
+        if let Ok(()) = engine.play_music_fade(&eff, fade) {
+            self.now = Some(NowPlaying {
+                source: crate::controller::PlaySource::Player { index: next_idx },
+                item_id: next.id,
+                title: next.title.clone(),
+            });
+            self.paused = false;
+            // 新曲从开头播放，下一帧不会再满足提前切歌条件，故立即复位
+            self.pre_advanced = false;
+            // 记录历史（play_player 不会调用，这里补上）
+            if self.play_history.last().copied() != Some(next.id) {
+                self.play_history.push(next.id);
+                if self.play_history.len() > 200 { self.play_history.remove(0); }
+            }
+        }
+    }
+
     /// 每帧轮询：处理自然播完自动切歌、清理失效状态
     pub fn poll(&mut self, engine: Option<&AudioEngine>, data: &AppData) {
         let Some(engine) = engine else { return };
         self.poll_group_delay(engine, data);
+        self.poll_crossfade(engine, data);
         if let Some(finished_id) = engine.take_finished_event() {
             let is_current = self
                 .now
@@ -613,6 +687,22 @@ mod tests {
     use super::*;
     use crate::model::{AppData, TrackItem};
     use std::path::PathBuf;
+
+    #[test]
+    fn gapless_pre_advance_window() {
+        use crate::controller::PlaybackController as C;
+        assert!(!C::should_pre_advance(11.9, 12.0, 0.0, false, false, false, false, true, false));
+        assert!(C::should_pre_advance(11.98, 12.0, 0.0, false, false, false, false, true, false));
+        assert!(!C::should_pre_advance(9.9, 12.0, 2.0, false, false, false, false, true, false));
+        assert!(C::should_pre_advance(10.1, 12.0, 2.0, false, false, false, false, true, false));
+        assert!(!C::should_pre_advance(11.0, 12.0, 2.0, true, false, false, false, true, false));
+        assert!(!C::should_pre_advance(11.0, 12.0, 2.0, false, true, false, false, true, false));
+        assert!(!C::should_pre_advance(11.0, 12.0, 2.0, false, false, true, false, true, false));
+        assert!(!C::should_pre_advance(11.0, 12.0, 2.0, false, false, false, false, false, false));
+        assert!(C::should_pre_advance(11.0, 12.0, 2.0, false, false, false, true, false, false));
+        assert!(C::should_pre_advance(11.0, 12.0, 2.0, false, false, false, false, false, true));
+        assert!(!C::should_pre_advance(13.0, 12.0, 2.0, false, false, false, false, true, false));
+    }
 
     #[test]
     fn replay_gain_applied_only_in_player_and_peak_protected() {

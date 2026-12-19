@@ -261,6 +261,31 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(10.0);
 
+                // 播放器过渡（gapless / 交叉淡化）
+                ui.label(RichText::new("播放器过渡").size(13.0).strong().color(p.text));
+                ui.add_space(6.0);
+                setting_row(ui, &p, "曲目过渡", |ui| {
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut self.data.settings.player_crossfade_sec)
+                                .range(0.0..=10.0)
+                                .speed(0.1)
+                                .suffix(" 秒"),
+                        )
+                        .changed()
+                    {
+                        self.mark_dirty();
+                    }
+                });
+                ui.label(
+                    RichText::new("0 秒 = 无缝切换（gapless）；大于 0 = 相邻曲目淡入淡出重叠时长。仅播放器模式自动切歌时生效，项目模式不受影响。")
+                        .size(11.0)
+                        .color(p.text_tertiary),
+                );
+                ui.add_space(12.0);
+                hline(ui, &p);
+                ui.add_space(10.0);
+
                 // 手动闪避（Alt 功能）
                 ui.label(RichText::new("手动闪避").size(13.0).strong().color(p.text));
                 ui.add_space(6.0);
