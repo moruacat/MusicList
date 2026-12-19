@@ -3,7 +3,7 @@
 use crate::app::hotkeys;
 use crate::app::widgets::*;
 use crate::app::{MusicListApp, ToastKind};
-use crate::audio::waveform::{compute_waveform, BUCKETS_PER_SEC};
+use crate::audio::waveform::{cached_waveform, waveform_or_compute, Waveform, BUCKETS_PER_SEC};
 use crate::model::TrackMarker;
 use egui::{
     pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense,
@@ -11,6 +11,7 @@ use egui::{
 };
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WaveDrag {
@@ -25,8 +26,8 @@ pub struct WaveEditor {
     pub duration: f64,
     pub start: f64,
     pub end: f64,
-    pub waveform: Option<Vec<(f32, f32)>>,
-    pub rx: Option<Receiver<Result<Vec<(f32, f32)>, String>>>,
+    pub waveform: Option<Arc<Waveform>>,
+    pub rx: Option<Receiver<Result<Arc<Waveform>, String>>>,
     pub error: Option<String>,
     pub dragging: Option<WaveDrag>,
     pub markers: Vec<TrackMarker>,
@@ -75,20 +76,28 @@ impl MusicListApp {
         }
         let end = item.end_time.unwrap_or(duration).min(duration);
         let start = item.start_time.max(0.0).min((end - 0.05).max(0.0));
-        let (tx, rx) = channel();
+        // 命中缓存（含刚在内嵌面板算好的同一曲目）时立即显示，无需再等解码
         let path: PathBuf = item.path.clone();
-        std::thread::spawn(move || {
-            let res = compute_waveform(&path, BUCKETS_PER_SEC);
-            let _ = tx.send(res);
-        });
+        let (waveform, rx) = match cached_waveform(&path, BUCKETS_PER_SEC) {
+            Some(w) => (Some(w), None),
+            None => {
+                let (tx, rx) = channel();
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    let res = waveform_or_compute(&path, BUCKETS_PER_SEC);
+                    let _ = tx.send(res);
+                });
+                (None, Some(rx))
+            }
+        };
         self.wave_editor = Some(WaveEditor {
             item_id,
             title: item.title.clone(),
             duration,
             start,
             end,
-            waveform: None,
-            rx: Some(rx),
+            waveform,
+            rx,
             error: None,
             dragging: None,
             markers: item.markers.clone(),

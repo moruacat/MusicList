@@ -16,6 +16,45 @@ arc-swap = "1"
 png = "0.17"
 sysinfo = "0.30"
 
+# 开发构建轻度优化自身代码；并只对 symphonia 解码器依赖开启优化。
+# 纯 Rust 音频解码在 opt-level=0 下慢 50~70 倍（实测 4 分钟 MP3：39s → 0.6s），
+# 只优化解码器而非全部依赖，避免首次编译时间成倍增加。
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package.symphonia]
+opt-level = 3
+[profile.dev.package.symphonia-core]
+opt-level = 3
+[profile.dev.package.symphonia-bundle-flac]
+opt-level = 3
+[profile.dev.package.symphonia-bundle-mp3]
+opt-level = 3
+[profile.dev.package.symphonia-codec-aac]
+opt-level = 3
+[profile.dev.package.symphonia-codec-adpcm]
+opt-level = 3
+[profile.dev.package.symphonia-codec-alac]
+opt-level = 3
+[profile.dev.package.symphonia-codec-pcm]
+opt-level = 3
+[profile.dev.package.symphonia-codec-vorbis]
+opt-level = 3
+[profile.dev.package.symphonia-format-caf]
+opt-level = 3
+[profile.dev.package.symphonia-format-isomp4]
+opt-level = 3
+[profile.dev.package.symphonia-format-mkv]
+opt-level = 3
+[profile.dev.package.symphonia-format-ogg]
+opt-level = 3
+[profile.dev.package.symphonia-format-riff]
+opt-level = 3
+[profile.dev.package.symphonia-metadata]
+opt-level = 3
+[profile.dev.package.symphonia-utils-xiph]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"

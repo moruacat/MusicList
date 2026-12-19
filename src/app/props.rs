@@ -3,20 +3,21 @@
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::MusicListApp;
-use crate::audio::waveform::{compute_waveform, BUCKETS_PER_SEC};
+use crate::audio::waveform::{waveform_or_compute, Waveform, BUCKETS_PER_SEC};
 use crate::model::*;
 use egui::{
     pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense,
     Stroke, StrokeKind, Ui,
 };
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// 内嵌波形图缓存（标记与选区选项卡右侧）
 pub struct InlineWave {
     pub item_id: u64,
-    pub waveform: Option<Vec<(f32, f32)>>,
-    pub rx: Option<Receiver<Result<Vec<(f32, f32)>, String>>>,
+    pub waveform: Option<Arc<Waveform>>,
+    pub rx: Option<Receiver<Result<Arc<Waveform>, String>>>,
     pub error: Option<String>,
 }
 
@@ -86,7 +87,7 @@ impl MusicListApp {
             let (tx, rx) = channel();
             let path = path.to_path_buf();
             std::thread::spawn(move || {
-                let res = compute_waveform(&path, BUCKETS_PER_SEC);
+                let res = waveform_or_compute(&path, BUCKETS_PER_SEC);
                 let _ = tx.send(res);
             });
             self.inline_wave = Some(InlineWave {
