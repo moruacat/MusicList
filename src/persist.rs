@@ -84,6 +84,12 @@ pub fn load() -> AppData {
             if !has_onboarded_field && has_history {
                 data.settings.onboarded = true;
             }
+            // 兼容旧数据：为音效板条目分配槽位（保留已有槽位与空位）
+            for project in &mut data.projects {
+                for program in &mut project.programs {
+                    program.normalize_soundboard_slots();
+                }
+            }
             data
         }
         Err(e) => {

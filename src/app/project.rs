@@ -671,6 +671,16 @@ impl MusicListApp {
                 RowAction::MoveToGroup { index, group_id } => {
                     self.move_playlist_item_to_group(pid, gid, index, group_id)
                 }
+                RowAction::JumpMarker { index, time } => {
+                    if let Some(id) = self
+                        .data
+                        .program(pid, gid)
+                        .and_then(|g| g.playlist.get(index))
+                        .map(|t| t.id)
+                    {
+                        self.jump_to_marker(id, time);
+                    }
+                }
             }
         }
     }

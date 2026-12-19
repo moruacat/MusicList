@@ -71,6 +71,7 @@ pub enum ConfirmAction {
     ClearPlaylist { project_id: u64, program_id: u64 },
     ClearQueue,
     RemoveFolder(String),
+    ExitApp,
 }
 
 pub struct ConfirmDialog {
@@ -147,7 +148,11 @@ pub enum DropTarget {
         index: usize,
         group_hint: Option<GroupDropHint>,
     },
-    Soundboard { project_id: u64, program_id: u64, index: usize },
+    Soundboard {
+        project_id: u64,
+        program_id: u64,
+        slot: usize,
+    },
     Queue { index: usize },
 }
 
@@ -228,7 +233,8 @@ pub struct MusicListApp {
     pub playlist_group_rects: Vec<(u64, Rect)>,
     pub soundboard_rect: Rect,
     pub soundboard_grid_rect: Rect,
-    pub soundboard_btns: Vec<(u64, Rect)>,
+    /// 当前页 9 个音效格子的绝对槽位与矩形（包含空格子）
+    pub soundboard_slot_rects: Vec<(usize, Rect)>,
     sb_drag_flip_last: Instant,
     pub queue_rect: Rect,
     pub queue_rows: Vec<(u64, Rect)>,
@@ -238,6 +244,12 @@ pub struct MusicListApp {
     sys_last: Instant,
     pub cpu_usage: f32,
     pub mem_bytes: u64,
+    /// 退出确认状态
+    pub allow_close: bool,
+    pub request_close: bool,
+    /// 上次捕获的窗口位置与大小（用于记忆）
+    pub window_pos: Option<[f32; 2]>,
+    pub window_size: Option<[f32; 2]>,
     debug_shot: DebugShot,
 }
 
@@ -265,6 +277,8 @@ impl MusicListApp {
             e.set_master_volume(data.settings.master_volume);
             e.set_music_volume(data.settings.music_volume);
             e.set_sfx_volume(data.settings.sfx_volume);
+            e.set_master_eq(&data.settings.master_eq);
+            e.set_auto_duck(data.settings.auto_duck, data.settings.duck_amount);
         }
         let selected_project = data
             .settings
@@ -341,7 +355,7 @@ impl MusicListApp {
             playlist_group_rects: Vec::new(),
             soundboard_rect: Rect::NOTHING,
             soundboard_grid_rect: Rect::NOTHING,
-            soundboard_btns: Vec::new(),
+            soundboard_slot_rects: Vec::new(),
             sb_drag_flip_last: Instant::now() - Duration::from_secs(2),
             queue_rect: Rect::NOTHING,
             queue_rows: Vec::new(),
@@ -350,6 +364,10 @@ impl MusicListApp {
             sys_last: Instant::now(),
             cpu_usage: 0.0,
             mem_bytes,
+            allow_close: false,
+            request_close: false,
+            window_pos: None,
+            window_size: None,
             debug_shot: DebugShot {
                 output: std::env::var("MUSICLIST_SCREENSHOT").ok().filter(|s| !s.is_empty()).map(PathBuf::from),
                 delay: Duration::from_millis(
@@ -507,6 +525,7 @@ impl MusicListApp {
                 Err(e) => eprintln!("[MusicList] 创建截图文件失败：{e}"),
             }
             self.debug_shot.done = true;
+            self.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -535,6 +554,12 @@ impl MusicListApp {
         self.data.settings.last_mode = self.mode;
         self.data.settings.last_project_id = self.selected_project;
         self.data.settings.last_program_id = self.selected_program;
+        if let Some(pos) = self.window_pos {
+            self.data.settings.window_pos = Some(pos);
+        }
+        if let Some(size) = self.window_size {
+            self.data.settings.window_size = Some(size);
+        }
         if let Err(e) = persist::save(&self.data) {
             self.show_toast(ToastKind::Error, format!("保存失败：{e}"));
             false
@@ -666,6 +691,18 @@ impl MusicListApp {
             e.set_master_volume(self.data.settings.master_volume);
             e.set_music_volume(self.data.settings.music_volume);
             e.set_sfx_volume(self.data.settings.sfx_volume);
+        }
+    }
+
+    pub fn sync_master_eq(&self) {
+        if let Some(e) = &self.engine {
+            e.set_master_eq(&self.data.settings.master_eq);
+        }
+    }
+
+    pub fn sync_duck(&self) {
+        if let Some(e) = &self.engine {
+            e.set_auto_duck(self.data.settings.auto_duck, self.data.settings.duck_amount);
         }
     }
 
@@ -917,6 +954,9 @@ impl MusicListApp {
         if project.name.trim().is_empty() {
             project.name = "未命名项目".into();
         }
+        for g in &mut project.programs {
+            g.normalize_soundboard_slots();
+        }
         // 收集现有 id，判断是否需要重映射
         let mut existing: HashSet<u64> = HashSet::new();
         for p in &self.data.projects {
@@ -1092,8 +1132,10 @@ impl MusicListApp {
             return 0;
         }
         if let Some(prog) = self.data.program_mut(pid, gid) {
-            for (item, path) in new_items {
+            for (mut item, path) in new_items {
                 scan::spawn_probe(item.id, path, self.probe_tx.clone());
+                let slot = prog.next_free_soundboard_slot();
+                item.soundboard_slot = Some(slot);
                 prog.soundboard.push(item);
             }
         }
@@ -1132,6 +1174,8 @@ impl MusicListApp {
             if !e.title.is_empty() {
                 item.title = e.title.clone();
             }
+            item.artist = e.artist.clone();
+            item.album = e.album.clone();
             item.duration = e.duration;
             self.data.player.queue.push(item);
             if first_index.is_none() {
@@ -1341,6 +1385,66 @@ impl MusicListApp {
         }
     }
 
+    // ---------- 标记跳转 ----------
+
+    /// 在当前播放位置添加标记（未播放该曲目时添加到起始点）
+    pub fn add_marker_at_playhead(&mut self, item_id: u64) {
+        let Some(item) = self.data.find_track(item_id).cloned() else {
+            return;
+        };
+        let playing_this = self.controller.now.as_ref().map(|n| n.item_id) == Some(item_id)
+            && self.music_status.is_some();
+        let time = if playing_this {
+            self.music_status
+                .as_ref()
+                .map(|s| s.pos_sec)
+                .unwrap_or(item.start_time)
+        } else {
+            item.start_time
+        };
+        let time = (time.max(0.0) * 1000.0).round() / 1000.0;
+        if let Some(t) = self.data.find_track_mut(item_id) {
+            if t.markers.iter().any(|m| (m.time - time).abs() < 0.02) {
+                self.show_toast(ToastKind::Info, "该位置已有标记");
+                return;
+            }
+            let n = t.markers.len() + 1;
+            t.markers.push(TrackMarker {
+                time,
+                name: format!("标记 {n}"),
+            });
+            t.markers.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+        }
+        self.mark_dirty();
+        self.show_toast(ToastKind::Success, format!("已在 {} 添加标记", fmt_time(time)));
+    }
+
+    pub fn remove_marker(&mut self, item_id: u64, index: usize) {
+        if let Some(t) = self.data.find_track_mut(item_id) {
+            if index < t.markers.len() {
+                t.markers.remove(index);
+                self.mark_dirty();
+            }
+        }
+    }
+
+    /// 快速跳转到标记：正在播放该曲目则直接跳转，否则开始播放并跳转
+    pub fn jump_to_marker(&mut self, item_id: u64, time: f64) {
+        let Some(item) = self.data.find_track(item_id).cloned() else {
+            return;
+        };
+        if self.data.is_sfx(item_id) {
+            return;
+        }
+        let is_current = self.controller.now.as_ref().map(|n| n.item_id) == Some(item_id)
+            && self.music_status.is_some();
+        if !is_current {
+            self.play_track_by_id(item_id);
+        }
+        let target = time.clamp(0.0, item.duration.unwrap_or(time).max(0.0));
+        self.controller.seek(self.engine.as_ref(), target);
+    }
+
     /// 列表重排后，让当前播放索引跟随正在播放的曲目 id
     pub fn sync_playback_index(&mut self) {
         let Some(now) = self.controller.now.clone() else {
@@ -1519,6 +1623,11 @@ impl MusicListApp {
                 }
                 self.mark_dirty();
             }
+            ConfirmAction::ExitApp => {
+                self.allow_close = true;
+                self.save_now();
+                self.request_close = true;
+            }
         }
     }
 
@@ -1584,6 +1693,16 @@ impl MusicListApp {
                             .unwrap_or_default();
                         if t.title == stem {
                             t.title = title;
+                        }
+                    }
+                    if t.artist.is_empty() {
+                        if let Some(artist) = msg.artist {
+                            t.artist = artist;
+                        }
+                    }
+                    if t.album.is_empty() {
+                        if let Some(album) = msg.album {
+                            t.album = album;
                         }
                     }
                 }
@@ -1792,9 +1911,8 @@ impl MusicListApp {
         let Some(program) = self.current_program() else {
             return;
         };
-        let pages = ((program.soundboard.len() + soundboard::SB_PER_PAGE - 1)
-            / soundboard::SB_PER_PAGE)
-            .max(1);
+        // 始终保留一个尾部空白页，便于把音效拖到新的一页
+        let pages = program.soundboard_slot_count() / soundboard::SB_PER_PAGE + 1;
         let cur = self.sb_page as i32;
         let next = (cur + delta).clamp(0, pages as i32 - 1);
         self.sb_page = next as usize;
@@ -1806,14 +1924,10 @@ impl MusicListApp {
             return;
         };
         let start = self.sb_page * soundboard::SB_PER_PAGE;
-        let ids: Vec<u64> = program
-            .soundboard
-            .iter()
-            .skip(start)
-            .take(soundboard::SB_PER_PAGE)
-            .map(|t| t.id)
+        let ids: Vec<Option<u64>> = (0..soundboard::SB_PER_PAGE)
+            .map(|k| program.sfx_at_slot(start + k).map(|t| t.id))
             .collect();
-        if ids.is_empty() {
+        if ids.iter().all(|x| x.is_none()) {
             return;
         }
         let keys = [
@@ -1834,7 +1948,8 @@ impl MusicListApp {
             keys.iter().position(|k| i.key_pressed(*k))
         });
         if let Some(slot) = pressed {
-            if let Some(&id) = ids.get(slot) {
+            if let Some(Some(id)) = ids.get(slot) {
+                let id = *id;
                 self.select_single(id);
                 self.toggle_sfx_item(id);
             }
@@ -2054,12 +2169,12 @@ impl MusicListApp {
                 egui::vec2(38.0, 18.0),
                 egui::Label::new(RichText::new(label).size(11.5).color(p.text_secondary)),
             );
-            if h_slider(ui, value, 0.0, 1.0, 88.0, p, p.accent).changed() {
+            if h_slider(ui, value, 0.0, 1.0, 84.0, p, p.accent).changed() {
                 changed = true;
             }
             let mut pct = (value.clamp(0.0, 1.0) * 100.0).round() as i32;
             let resp = ui.add_sized(
-                egui::vec2(46.0, 18.0),
+                egui::vec2(52.0, 18.0),
                 egui::DragValue::new(&mut pct)
                     .range(0..=100)
                     .speed(1.0)
@@ -2080,14 +2195,17 @@ impl MusicListApp {
             .line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, p.divider));
         ui.add_space(6.0);
         let avail_w = ui.available_width();
-        let vol_w = 232.0;
+        let right_w = 236.0;
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(10.0);
+            let left_w = (avail_w - 10.0 - 12.0 - right_w - 8.0).max(320.0);
             // 左侧：播放控制行 + 状态行
             ui.allocate_ui_with_layout(
-                egui::vec2((avail_w - vol_w - 26.0).max(320.0), 70.0),
+                egui::vec2(left_w, 70.0),
                 Layout::top_down(Align::LEFT),
                 |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     ui.horizontal(|ui| {
                         let has_track =
                             self.controller.now.is_some() && self.music_status.is_some();
@@ -2112,12 +2230,19 @@ impl MusicListApp {
                             self.controller.next(self.engine.as_ref(), &self.data);
                         }
                         ui.add_space(8.0);
-                        let title = self
-                            .controller
-                            .now
-                            .as_ref()
-                            .map(|n| n.title.clone())
-                            .unwrap_or_else(|| "未在播放".to_string());
+                        let title = if let Some(now) = &self.controller.now {
+                            let mut t = now.title.clone();
+                            if matches!(now.source, crate::controller::PlaySource::Player { .. }) {
+                                if let Some(item) = self.data.find_track(now.item_id) {
+                                    if !item.artist.is_empty() {
+                                        t = format!("{} · {}", t, item.artist);
+                                    }
+                                }
+                            }
+                            t
+                        } else {
+                            "未在播放".to_string()
+                        };
                         let title_color = if self.controller.now.is_some() {
                             p.text
                         } else {
@@ -2142,7 +2267,8 @@ impl MusicListApp {
                             None => (0.0, 0.0),
                         };
                         let time_w = 102.0;
-                        let slider_w = (ui.available_width() - time_w - 10.0).max(80.0);
+                        let jump_w = 96.0;
+                        let slider_w = (ui.available_width() - time_w - jump_w - 10.0).max(80.0);
                         let mut new_pos = pos;
                         let seekable = dur > 0.0 && has_track;
                         let resp = ui
@@ -2174,6 +2300,28 @@ impl MusicListApp {
                                 .color(p.text_secondary)
                                 .monospace(),
                         );
+                        ui.add_space(4.0);
+                        ui.add_enabled_ui(seekable, |ui| {
+                            ui.label(
+                                RichText::new("跳至")
+                                    .size(11.5)
+                                    .color(p.text_tertiary),
+                            );
+                            let mut jump = pos.clamp(0.0, dur.max(1.0));
+                            let resp = ui
+                                .add_sized(
+                                    egui::vec2(58.0, 18.0),
+                                    egui::DragValue::new(&mut jump)
+                                        .range(0.0..=dur.max(1.0))
+                                        .speed(1.0)
+                                        .fixed_decimals(0)
+                                        .suffix(" s"),
+                                )
+                                .on_hover_text("输入秒数（精确到秒）并回车，或拖动跳转");
+                            if resp.changed() {
+                                self.controller.seek(self.engine.as_ref(), jump);
+                            }
+                        });
                     });
                     ui.add_space(2.0);
                     ui.horizontal(|ui| {
@@ -2235,9 +2383,10 @@ impl MusicListApp {
                     });
                 },
             );
+            ui.add_space(12.0);
             // 右侧：三组音量竖向排列（固定宽度区域，避免输入框超出窗口）
             ui.allocate_ui_with_layout(
-                egui::vec2(vol_w - 8.0, 70.0),
+                egui::vec2(right_w, 70.0),
                 Layout::top_down(Align::LEFT),
                 |ui| {
                     ui.spacing_mut().item_spacing.y = 5.0;
@@ -2261,6 +2410,7 @@ impl MusicListApp {
                     }
                 },
             );
+            ui.add_space(8.0);
         });
     }
 
@@ -2392,6 +2542,8 @@ impl MusicListApp {
                 engine.set_master_volume(self.data.settings.master_volume);
                 engine.set_music_volume(self.data.settings.music_volume);
                 engine.set_sfx_volume(self.data.settings.sfx_volume);
+                engine.set_master_eq(&self.data.settings.master_eq);
+                engine.set_auto_duck(self.data.settings.auto_duck, self.data.settings.duck_amount);
                 let name = engine.device_name.clone();
                 self.engine = Some(engine);
                 self.engine_error = None;
@@ -2877,17 +3029,11 @@ impl MusicListApp {
                 return None;
             };
             if self.soundboard_rect.contains(pos) {
-                let local = grid_insert_index(&self.soundboard_btns, pos);
-                let total = self
-                    .data
-                    .program(pid, gid)
-                    .map(|g| g.soundboard.len())
-                    .unwrap_or(0);
-                let index = (self.sb_page * soundboard::SB_PER_PAGE + local).min(total);
+                let slot = grid_slot_at(&self.soundboard_slot_rects, pos);
                 return Some(DropTarget::Soundboard {
                     project_id: pid,
                     program_id: gid,
-                    index,
+                    slot,
                 });
             }
             if self.playlist_rect.contains(pos) {
@@ -3028,40 +3174,45 @@ impl MusicListApp {
             DropTarget::Soundboard {
                 project_id,
                 program_id,
-                index,
+                slot,
             } => {
                 let same = matches!(
                     &drag.source,
                     DragSource::Soundboard { project_id: p, program_id: g }
                         if *p == project_id && *g == program_id
                 );
-                let old_idx = if same {
-                    let Some(prog) = self.data.program_mut(project_id, program_id) else {
-                        return;
-                    };
-                    let Some(pos) = prog.soundboard.iter().position(|t| t.id == id) else {
-                        return;
-                    };
-                    prog.soundboard.remove(pos);
-                    Some(pos)
+                if same {
+                    self.move_soundboard_item_to_slot(project_id, program_id, id, slot);
                 } else {
                     self.remove_track_by_id(id);
                     self.stop_if_moved_playing(id);
-                    None
-                };
-                let Some(prog) = self.data.program_mut(project_id, program_id) else {
-                    return;
-                };
-                let mut idx = index;
-                if let Some(old) = old_idx {
-                    if old < idx {
-                        idx -= 1;
+                    let Some(prog) = self.data.program_mut(project_id, program_id) else {
+                        return;
+                    };
+                    // 目标格已有音效时，把原有音效移到最小空闲格，避免丢失
+                    if let Some(occupied) = prog
+                        .soundboard
+                        .iter()
+                        .position(|t| t.soundboard_slot == Some(slot))
+                    {
+                        let used: HashSet<usize> = prog
+                            .soundboard
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| *i != occupied)
+                            .filter_map(|(_, t)| t.soundboard_slot)
+                            .collect();
+                        let mut free = 0usize;
+                        while used.contains(&free) {
+                            free += 1;
+                        }
+                        prog.soundboard[occupied].soundboard_slot = Some(free);
                     }
+                    item.soundboard_slot = Some(slot);
+                    prog.soundboard.push(item);
+                    self.mark_dirty();
                 }
-                let idx = idx.min(prog.soundboard.len());
-                prog.soundboard.insert(idx, item);
                 self.select_single(id);
-                self.mark_dirty();
             }
             DropTarget::Queue { index } => {
                 let same = matches!(drag.source, DragSource::Queue);
@@ -3127,31 +3278,18 @@ impl MusicListApp {
                 );
                 painter.circle_filled(egui::pos2(l, y), 3.5, p.accent);
             }
-            DropTarget::Soundboard { index, .. } => {
-                let rows = &self.soundboard_btns;
-                if rows.is_empty() {
-                    return;
-                }
-                let local = index.saturating_sub(self.sb_page * soundboard::SB_PER_PAGE);
-                if local < rows.len() {
-                    let r = rows[local].1;
-                    painter.rect_filled(
-                        Rect::from_min_max(
-                            egui::pos2(r.left() - 3.0, r.top()),
-                            egui::pos2(r.left() - 1.0, r.bottom()),
-                        ),
-                        CornerRadius::same(1),
-                        p.accent,
-                    );
-                } else {
-                    let r = rows.last().unwrap().1;
-                    painter.rect_filled(
-                        Rect::from_min_max(
-                            egui::pos2(r.right() + 1.0, r.top()),
-                            egui::pos2(r.right() + 3.0, r.bottom()),
-                        ),
-                        CornerRadius::same(1),
-                        p.accent,
+            DropTarget::Soundboard { slot, .. } => {
+                if let Some((_, r)) = self
+                    .soundboard_slot_rects
+                    .iter()
+                    .find(|(s, _)| s == slot)
+                {
+                    painter.rect_filled(*r, CornerRadius::same(8), p.selection);
+                    painter.rect_stroke(
+                        *r,
+                        CornerRadius::same(8),
+                        Stroke::new(1.5_f32, p.accent),
+                        StrokeKind::Inside,
                     );
                 }
             }
@@ -3213,32 +3351,44 @@ impl MusicListApp {
                 }
                 None => Some("松手后移到此处".to_string()),
             },
-            DropTarget::Soundboard { .. } => Some("松手后移到音效板".to_string()),
+            DropTarget::Soundboard { slot, .. } => {
+                Some(format!("松手后移到音效板第 {} 格", slot + 1))
+            }
             DropTarget::Queue { .. } => Some("松手后移到播放队列".to_string()),
         }
     }
 
-    /// 音效板内拖动时实时重排（鼠标移到哪就移动到哪）
-    fn live_reorder_soundboard(&mut self, pid: u64, gid: u64, item_id: u64, index: usize) {
+    /// 音效板内拖动时实时移动槽位（鼠标到哪一格就放到哪一格；目标格有音效则交换）
+    fn move_soundboard_item_to_slot(
+        &mut self,
+        pid: u64,
+        gid: u64,
+        item_id: u64,
+        target_slot: usize,
+    ) {
         let Some(prog) = self.data.program_mut(pid, gid) else {
             return;
         };
-        let Some(cur) = prog.soundboard.iter().position(|t| t.id == item_id) else {
+        let Some(cur_idx) = prog.soundboard.iter().position(|t| t.id == item_id) else {
             return;
         };
-        let mut idx = index;
-        if cur < idx {
-            idx -= 1;
-        }
-        let new_len = prog.soundboard.len().saturating_sub(1);
-        let idx = idx.min(new_len);
-        if idx == cur {
+        let cur_slot = prog.soundboard[cur_idx].soundboard_slot.unwrap_or(0);
+        if cur_slot == target_slot {
             return;
         }
-        let item = prog.soundboard.remove(cur);
-        let insert_at = idx.min(prog.soundboard.len());
-        prog.soundboard.insert(insert_at, item);
+        if let Some(other_idx) = prog
+            .soundboard
+            .iter()
+            .position(|t| t.id != item_id && t.soundboard_slot == Some(target_slot))
+        {
+            prog.soundboard[other_idx].soundboard_slot = Some(cur_slot);
+        }
+        prog.soundboard[cur_idx].soundboard_slot = Some(target_slot);
         self.mark_dirty();
+    }
+
+    fn live_reorder_soundboard(&mut self, pid: u64, gid: u64, item_id: u64, slot: usize) {
+        self.move_soundboard_item_to_slot(pid, gid, item_id, slot);
     }
 
     fn handle_drag_drop(&mut self, ctx: &egui::Context) {
@@ -3287,11 +3437,11 @@ impl MusicListApp {
         } else if let Some(pos) = pointer {
             self.drag_hover = self.resolve_drop_target(pos);
         }
-        // 音效板内拖动：实时跟随鼠标重排
+        // 音效板内拖动：实时跟随鼠标移动到目标格
         if let Some(DropTarget::Soundboard {
             project_id,
             program_id,
-            index,
+            slot,
         }) = self.drag_hover.clone()
         {
             if let DragSource::Soundboard {
@@ -3300,7 +3450,7 @@ impl MusicListApp {
             } = &drag.source
             {
                 if *sp == project_id && *sg == program_id {
-                    self.live_reorder_soundboard(*sp, *sg, drag.item_id, index);
+                    self.live_reorder_soundboard(*sp, *sg, drag.item_id, slot);
                 }
             }
         }
@@ -3376,30 +3526,22 @@ fn list_insert_index(rows: &[(u64, Rect)], pos: egui::Pos2) -> usize {
     rows.len()
 }
 
-fn grid_insert_index(btns: &[(u64, Rect)], pos: egui::Pos2) -> usize {
-    if btns.is_empty() {
+/// 根据指针位置返回音效板目标槽位（命中格子直接返回，否则取最近格子）
+fn grid_slot_at(slots: &[(usize, Rect)], pos: egui::Pos2) -> usize {
+    if slots.is_empty() {
         return 0;
     }
+    if let Some((slot, _)) = slots.iter().find(|(_, r)| r.contains(pos)) {
+        return *slot;
+    }
     let mut best: Option<(usize, f32)> = None;
-    for (i, (_id, rect)) in btns.iter().enumerate() {
-        let cy_dist = (pos.y - rect.center().y).abs();
-        let x_edge = if pos.x < rect.center().x {
-            rect.left()
-        } else {
-            rect.right()
-        };
-        let dist = cy_dist + (pos.x - x_edge).abs() * 0.2;
-        if best.map(|(_, d)| dist < d).unwrap_or(true) {
-            best = Some((i, dist));
+    for (slot, rect) in slots {
+        let d = (pos - rect.center()).length();
+        if best.map(|(_, bd)| d < bd).unwrap_or(true) {
+            best = Some((*slot, d));
         }
     }
-    let (i, _) = best.unwrap();
-    let rect = btns[i].1;
-    if pos.x > rect.center().x || pos.y > rect.center().y {
-        (i + 1).min(btns.len())
-    } else {
-        i
-    }
+    best.map(|(s, _)| s).unwrap_or(0)
 }
 
 fn device_row(
@@ -3534,6 +3676,38 @@ fn fmt_mem(bytes: u64) -> String {
 
 impl App for MusicListApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 记录窗口位置与大小（退出时写入配置，用于下次启动恢复）
+        let (minimized, inner_rect, outer_rect) = ctx.input(|i| {
+            let vp = i.viewport();
+            (vp.minimized, vp.inner_rect, vp.outer_rect)
+        });
+        if !minimized.unwrap_or(false) {
+            if let Some(inner) = inner_rect {
+                if inner.width() >= 400.0 && inner.height() >= 300.0 {
+                    let outer = outer_rect.unwrap_or(inner);
+                    self.window_pos = Some([outer.min.x, outer.min.y]);
+                    self.window_size = Some([inner.width(), inner.height()]);
+                }
+            }
+        }
+
+        // 项目模式下关闭窗口时给出退出确认
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            if self.mode == AppMode::Project {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if self.confirm.is_none() {
+                    self.open_confirm(
+                        "退出确认",
+                        "当前处于项目模式，确定要退出 MusicList 吗？正在播放的音乐与音效将停止。",
+                        "退出",
+                        ConfirmAction::ExitApp,
+                    );
+                }
+            } else {
+                self.allow_close = true;
+            }
+        }
+
         // 主题变化
         if self.applied_theme != self.data.settings.theme {
             self.p = theme::apply(ctx, self.data.settings.theme);
@@ -3619,6 +3793,10 @@ impl App for MusicListApp {
             self.ui_device_popup(ctx);
         }
         self.ui_dialogs(ctx);
+        if self.request_close {
+            self.request_close = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.ui_new_project_dialog(ctx);
         self.ui_open_project_dialog(ctx);
         if self.wave_editor.is_some() {

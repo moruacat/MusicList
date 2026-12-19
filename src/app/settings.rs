@@ -5,7 +5,7 @@ use crate::app::integration;
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::{HotkeyTarget, MusicListApp, ToastKind};
-use crate::model::ThemeMode;
+use crate::model::{ThemeMode, EQ_LABELS, EQ_PRESETS};
 use crate::persist;
 use egui::{vec2, Align2, CornerRadius, RichText, Sense, Stroke, StrokeKind, Ui};
 
@@ -72,29 +72,34 @@ impl MusicListApp {
         let mut toggle_portable = false;
         let mut register_assoc = false;
         let mut unregister_assoc = false;
+        let mut master_eq_changed = false;
+        let mut duck_changed = false;
         let mut pick_device: Option<Option<String>> = None;
         let mut new_recording: Option<HotkeyTarget> = None;
         let recording = self.recording.clone();
         let devices = self.audio_devices.clone();
         let cur_device = self.data.settings.audio_device.clone();
 
-        let debug_scroll: f32 = std::env::var("MUSICLIST_SETTINGS_SCROLL")
-            .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0.0);
         egui::Window::new("设置")
             .open(&mut open)
             .collapsible(false)
-            .resizable(false)
-            .default_width(470.0)
+            .resizable(true)
+            .default_size([470.0, 660.0])
+            .min_size([430.0, 360.0])
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.set_width(460.0);
-                egui::ScrollArea::vertical()
+                let mut scroll = egui::ScrollArea::vertical()
                     .id_salt("settings_scroll")
                     .max_height(600.0)
-                    .vertical_scroll_offset(debug_scroll)
-                    .auto_shrink([false, true])
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
+                if let Ok(v) = std::env::var("MUSICLIST_SETTINGS_SCROLL") {
+                    if let Ok(offset) = v.parse::<f32>() {
+                        scroll = scroll.vertical_scroll_offset(offset);
+                    }
+                }
+                scroll
                     .show(ui, |ui| {
                 ui.set_width(460.0);
 
@@ -187,52 +192,58 @@ impl MusicListApp {
                 ui.label(RichText::new("音量").size(13.0).strong().color(p.text));
                 ui.add_space(6.0);
                 setting_row(ui, &p, "总音量", |ui| {
-                    if h_slider(ui, &mut self.data.settings.master_volume, 0.0, 1.0, 220.0, &p, p.accent)
+                    if h_slider(ui, &mut self.data.settings.master_volume, 0.0, 1.0, 180.0, &p, p.accent)
                         .changed()
                     {
                         volume_changed = true;
                     }
-                    ui.label(
-                        RichText::new(format!(
-                            "{:>3.0}%",
-                            self.data.settings.master_volume * 100.0
-                        ))
-                        .size(12.5)
-                        .color(p.text)
-                        .monospace(),
-                    );
+                    let mut pct = (self.data.settings.master_volume * 100.0).round() as i32;
+                    if ui
+                        .add_sized(
+                            vec2(54.0, 18.0),
+                            egui::DragValue::new(&mut pct).range(0..=100).speed(1.0).suffix("%"),
+                        )
+                        .changed()
+                    {
+                        self.data.settings.master_volume = pct.clamp(0, 100) as f32 / 100.0;
+                        volume_changed = true;
+                    }
                 });
                 setting_row(ui, &p, "音乐音量", |ui| {
-                    if h_slider(ui, &mut self.data.settings.music_volume, 0.0, 1.0, 220.0, &p, p.accent)
+                    if h_slider(ui, &mut self.data.settings.music_volume, 0.0, 1.0, 180.0, &p, p.accent)
                         .changed()
                     {
                         volume_changed = true;
                     }
-                    ui.label(
-                        RichText::new(format!(
-                            "{:>3.0}%",
-                            self.data.settings.music_volume * 100.0
-                        ))
-                        .size(12.5)
-                        .color(p.text)
-                        .monospace(),
-                    );
+                    let mut pct = (self.data.settings.music_volume * 100.0).round() as i32;
+                    if ui
+                        .add_sized(
+                            vec2(54.0, 18.0),
+                            egui::DragValue::new(&mut pct).range(0..=100).speed(1.0).suffix("%"),
+                        )
+                        .changed()
+                    {
+                        self.data.settings.music_volume = pct.clamp(0, 100) as f32 / 100.0;
+                        volume_changed = true;
+                    }
                 });
                 setting_row(ui, &p, "音效音量", |ui| {
-                    if h_slider(ui, &mut self.data.settings.sfx_volume, 0.0, 1.0, 220.0, &p, p.accent)
+                    if h_slider(ui, &mut self.data.settings.sfx_volume, 0.0, 1.0, 180.0, &p, p.accent)
                         .changed()
                     {
                         volume_changed = true;
                     }
-                    ui.label(
-                        RichText::new(format!(
-                            "{:>3.0}%",
-                            self.data.settings.sfx_volume * 100.0
-                        ))
-                        .size(12.5)
-                        .color(p.text)
-                        .monospace(),
-                    );
+                    let mut pct = (self.data.settings.sfx_volume * 100.0).round() as i32;
+                    if ui
+                        .add_sized(
+                            vec2(54.0, 18.0),
+                            egui::DragValue::new(&mut pct).range(0..=100).speed(1.0).suffix("%"),
+                        )
+                        .changed()
+                    {
+                        self.data.settings.sfx_volume = pct.clamp(0, 100) as f32 / 100.0;
+                        volume_changed = true;
+                    }
                 });
                 ui.add_space(4.0);
                 ui.label(
@@ -240,6 +251,133 @@ impl MusicListApp {
                         .size(11.5)
                         .color(p.text_tertiary),
                 );
+                ui.add_space(8.0);
+                setting_row(ui, &p, "自动压制", |ui| {
+                    if toggle(
+                        ui,
+                        &mut self.data.settings.auto_duck,
+                        "音效播放时自动压低音乐",
+                        &p,
+                    )
+                    .changed()
+                    {
+                        duck_changed = true;
+                    }
+                });
+                if self.data.settings.auto_duck {
+                    setting_row(ui, &p, "压制幅度", |ui| {
+                        if h_slider(
+                            ui,
+                            &mut self.data.settings.duck_amount,
+                            0.0,
+                            1.0,
+                            180.0,
+                            &p,
+                            p.accent,
+                        )
+                        .changed()
+                        {
+                            duck_changed = true;
+                        }
+                        let mut pct = (self.data.settings.duck_amount * 100.0).round() as i32;
+                        if ui
+                            .add_sized(
+                                vec2(54.0, 18.0),
+                                egui::DragValue::new(&mut pct)
+                                    .range(0..=100)
+                                    .speed(1.0)
+                                    .suffix("%"),
+                            )
+                            .changed()
+                        {
+                            self.data.settings.duck_amount = pct.clamp(0, 100) as f32 / 100.0;
+                            duck_changed = true;
+                        }
+                    });
+                }
+                ui.label(
+                    RichText::new("自动压制：音效响起时音乐通道自动降低指定比例，音效结束后平滑恢复。")
+                        .size(11.5)
+                        .color(p.text_tertiary),
+                );
+                ui.add_space(12.0);
+                hline(ui, &p);
+                ui.add_space(10.0);
+
+                // 总均衡器
+                ui.label(RichText::new("总均衡器").size(13.0).strong().color(p.text));
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("作用于最终混音输出（音乐 + 音效），每个频段均可直接输入数值。")
+                        .size(11.0)
+                        .color(p.text_tertiary),
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if toggle(ui, &mut self.data.settings.master_eq.enabled, "启用", &p).changed() {
+                        master_eq_changed = true;
+                    }
+                    egui::ComboBox::from_id_salt("master_eq_preset")
+                        .selected_text(RichText::new("预设").size(12.0))
+                        .width(110.0)
+                        .show_ui(ui, |ui| {
+                            for preset in EQ_PRESETS {
+                                if ui.selectable_label(false, preset.name).clicked() {
+                                    self.data.settings.master_eq.set_preset(preset);
+                                    self.data.settings.master_eq.enabled = true;
+                                    master_eq_changed = true;
+                                }
+                            }
+                        });
+                    if btn_small(ui, "重置", &p).clicked() {
+                        self.data.settings.master_eq.reset();
+                        master_eq_changed = true;
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("前级").size(12.0).color(p.text_secondary));
+                    let mut pre = self.data.settings.master_eq.preamp_db;
+                    if h_slider(ui, &mut pre, -12.0, 12.0, 160.0, &p, p.accent).changed() {
+                        self.data.settings.master_eq.preamp_db = (pre * 2.0).round() / 2.0;
+                        master_eq_changed = true;
+                    }
+                    let mut pre_in = self.data.settings.master_eq.preamp_db;
+                    if drag_f32(ui, &mut pre_in, -12.0..=12.0, 0.5, " dB", 1, 68.0).changed() {
+                        self.data.settings.master_eq.preamp_db = (pre_in * 2.0).round() / 2.0;
+                        master_eq_changed = true;
+                    }
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for i in 0..10 {
+                        ui.allocate_ui_with_layout(
+                            vec2(34.0, 112.0),
+                            egui::Layout::top_down(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.set_width(34.0);
+                                let mut v = self.data.settings.master_eq.bands_db[i];
+                                let dresp = band_drag(ui, &mut v, 32.0);
+                                let fresp = eq_fader(ui, &mut v, &p, 80.0);
+                                if dresp.changed() || fresp.changed() {
+                                    self.data.settings.master_eq.bands_db[i] = v;
+                                    if !self.data.settings.master_eq.enabled {
+                                        self.data.settings.master_eq.enabled = true;
+                                    }
+                                    master_eq_changed = true;
+                                }
+                                ui.label(
+                                    RichText::new(EQ_LABELS[i])
+                                        .size(9.5)
+                                        .color(p.text_tertiary),
+                                );
+                            },
+                        );
+                    }
+                });
                 ui.add_space(12.0);
                 hline(ui, &p);
                 ui.add_space(10.0);
@@ -433,7 +571,7 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("MusicList v0.3.0 · 音乐节目排歌软件 · Rust + egui")
+                    RichText::new("MusicList v0.4.0 · 音乐节目排歌软件 · Rust + egui")
                         .size(11.5)
                         .color(p.text_tertiary),
                 );
@@ -453,6 +591,14 @@ impl MusicListApp {
         }
         if volume_changed {
             self.sync_volumes();
+            self.mark_dirty();
+        }
+        if master_eq_changed {
+            self.sync_master_eq();
+            self.mark_dirty();
+        }
+        if duck_changed {
+            self.sync_duck();
             self.mark_dirty();
         }
         if save_clicked {

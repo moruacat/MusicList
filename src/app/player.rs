@@ -1,6 +1,8 @@
 //! 播放器模式主区域：播放队列 + 音乐库
 
-use crate::app::table::{inline_empty, track_row, track_table_header, RowAction};
+use crate::app::table::{
+    inline_empty, track_row_player, track_table_header_player, RowAction,
+};
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::{AddTarget, ConfirmAction, DragSource, MusicListApp, ToastKind};
@@ -285,7 +287,7 @@ impl MusicListApp {
                     let inner_w = (avail_w - 20.0).max(300.0);
                     ui.horizontal(|ui| {
                         ui.add_space(10.0);
-                        track_table_header(ui, &p, inner_w);
+                        track_table_header_player(ui, &p, inner_w);
                     });
                     hline(ui, &p);
                     let scroll_h = (ui.available_height() - 32.0).max(50.0);
@@ -309,7 +311,7 @@ impl MusicListApp {
                                     let selected = self.is_selected(item.id);
                                     ui.horizontal(|ui| {
                                         ui.add_space(10.0);
-                                        let hit = track_row(
+                                        let hit = track_row_player(
                                             ui,
                                             &p,
                                             inner_w,
@@ -318,7 +320,6 @@ impl MusicListApp {
                                             is_playing,
                                             paused,
                                             selected,
-                                            &[],
                                             &mut row_actions,
                                         );
                                         queue_row_rects.push((item.id, hit.rect));
@@ -597,6 +598,11 @@ impl MusicListApp {
                 RowAction::Duplicate(i) => self.duplicate_queue_item(i),
                 RowAction::Delete(i) => self.delete_queue_item(i),
                 RowAction::MoveToGroup { .. } => {}
+                RowAction::JumpMarker { index, time } => {
+                    if let Some(id) = self.data.player.queue.get(index).map(|t| t.id) {
+                        self.jump_to_marker(id, time);
+                    }
+                }
             }
         }
     }

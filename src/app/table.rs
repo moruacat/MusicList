@@ -13,6 +13,7 @@ pub enum RowAction {
     Duplicate(usize),
     Delete(usize),
     MoveToGroup { index: usize, group_id: Option<u64> },
+    JumpMarker { index: usize, time: f64 },
 }
 
 pub struct TrackCols {
@@ -292,6 +293,287 @@ pub fn track_row(
                         actions.push(RowAction::MoveToGroup {
                             index,
                             group_id: None,
+                        });
+                        ui.close_menu();
+                    }
+                }
+            });
+        }
+        if !item.markers.is_empty() {
+            ui.separator();
+            ui.menu_button("跳转到标记", |ui| {
+                for m in &item.markers {
+                    if ui
+                        .button(format!("{}  {}", fmt_time(m.time), m.name))
+                        .clicked()
+                    {
+                        actions.push(RowAction::JumpMarker {
+                            index,
+                            time: m.time,
+                        });
+                        ui.close_menu();
+                    }
+                }
+            });
+        }
+        ui.separator();
+        if ui.button("删除").clicked() {
+            actions.push(RowAction::Delete(index));
+            ui.close_menu();
+        }
+    });
+
+    RowHit {
+        clicked,
+        double_clicked: double,
+        drag_started,
+        modifiers,
+        rect,
+    }
+}
+
+/// 播放器队列列宽（日常播放器布局：标题 / 艺术家 / 专辑 / 时长 / 音量 / 循环）
+pub struct PlayerCols {
+    pub idx: f32,
+    pub title: f32,
+    pub artist: f32,
+    pub album: f32,
+    pub dur: f32,
+    pub vol: f32,
+    pub lp: f32,
+}
+
+pub fn player_cols(width: f32) -> PlayerCols {
+    let idx = 38.0;
+    let artist = 112.0;
+    let album = 110.0;
+    let dur = 56.0;
+    let vol = 58.0;
+    let lp = 42.0;
+    let title = (width - 16.0 - idx - artist - album - dur - vol - lp - 6.0).max(100.0);
+    PlayerCols {
+        idx,
+        title,
+        artist,
+        album,
+        dur,
+        vol,
+        lp,
+    }
+}
+
+pub fn track_table_header_player(ui: &mut Ui, p: &Palette, width: f32) {
+    let cols = player_cols(width);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
+    let painter = ui.painter();
+    let font = FontId::proportional(11.5);
+    let color = p.text_tertiary;
+    let items: [(&str, f32, bool); 7] = [
+        ("#", cols.idx, false),
+        ("标题", cols.title, true),
+        ("艺术家", cols.artist, true),
+        ("专辑", cols.album, true),
+        ("时长", cols.dur, false),
+        ("音量", cols.vol, false),
+        ("循环", cols.lp, false),
+    ];
+    let mut x = rect.left() + 4.0 + 16.0;
+    for (text, w, left) in items {
+        let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
+        if left {
+            painter.text(
+                pos2(r.left() + 6.0, r.center().y),
+                Align2::LEFT_CENTER,
+                text,
+                font.clone(),
+                color,
+            );
+        } else {
+            painter.text(r.center(), Align2::CENTER_CENTER, text, font.clone(), color);
+        }
+        x += w;
+    }
+}
+
+/// 播放器队列行：使用标题 / 艺术家 / 专辑等元数据展示，更偏向日常听歌
+pub fn track_row_player(
+    ui: &mut Ui,
+    p: &Palette,
+    width: f32,
+    item: &TrackItem,
+    index: usize,
+    is_playing: bool,
+    is_paused: bool,
+    selected: bool,
+    actions: &mut Vec<RowAction>,
+) -> RowHit {
+    let cols = player_cols(width);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+    let clicked = resp.clicked();
+    let double = resp.double_clicked();
+    let modifiers = ui.input(|i| i.modifiers);
+    let hovered = resp.hovered();
+    let painter = ui.painter();
+    let radius = CornerRadius::same(6);
+    if selected {
+        painter.rect_filled(rect, radius, p.selection);
+    } else if hovered {
+        painter.rect_filled(rect, radius, p.hover);
+    }
+    if is_playing {
+        let bar = Rect::from_min_size(
+            pos2(rect.left() + 1.0, rect.top() + 6.0),
+            vec2(3.0, rect.height() - 12.0),
+        );
+        painter.rect_filled(bar, CornerRadius::same(2), p.accent);
+    }
+    // 拖动手柄
+    let handle_rect = Rect::from_min_max(
+        pos2(rect.left() + 3.0, rect.top()),
+        pos2(rect.left() + 19.0, rect.bottom()),
+    );
+    let handle = ui.interact(handle_rect, ui.id().with(("grip_p", item.id)), Sense::drag());
+    let grip_color = if handle.hovered() || handle.dragged() {
+        p.accent
+    } else if hovered {
+        p.text_secondary
+    } else {
+        p.text_tertiary
+    };
+    paint_icon(
+        painter,
+        Rect::from_center_size(handle_rect.center(), vec2(12.0, 14.0)),
+        Icon::Grip,
+        grip_color,
+    );
+    let drag_started = handle.drag_started();
+
+    let mut x = rect.left() + 4.0 + 16.0;
+    let idx_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.idx, rect.height()));
+    if is_playing {
+        paint_icon(
+            painter,
+            Rect::from_center_size(idx_rect.center(), vec2(11.0, 11.0)),
+            if is_paused { Icon::Pause } else { Icon::Play },
+            p.accent,
+        );
+    } else {
+        painter.text(
+            idx_rect.center(),
+            Align2::CENTER_CENTER,
+            format!("{}", index + 1),
+            FontId::proportional(12.0),
+            p.text_tertiary,
+        );
+    }
+    x += cols.idx;
+
+    // 标题（元数据标题，单行截断）
+    let title_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.title, rect.height()));
+    let title_color = if is_playing { p.accent } else { p.text };
+    let clipped = painter.with_clip_rect(title_rect.shrink2(vec2(0.0, 2.0)));
+    let g = clipped.layout_no_wrap(item.title.clone(), FontId::proportional(13.0), title_color);
+    clipped.galley(
+        pos2(title_rect.left() + 6.0, title_rect.center().y - g.size().y / 2.0),
+        g,
+        title_color,
+    );
+    x += cols.title;
+
+    // 艺术家
+    let artist = if item.artist.is_empty() { "—" } else { item.artist.as_str() };
+    let artist_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.artist, rect.height()));
+    let ac = painter.with_clip_rect(artist_rect.shrink2(vec2(0.0, 2.0)));
+    let ag = ac.layout_no_wrap(
+        artist.to_string(),
+        FontId::proportional(12.0),
+        if item.artist.is_empty() { p.text_tertiary } else { p.text_secondary },
+    );
+    ac.galley(
+        pos2(artist_rect.left() + 6.0, artist_rect.center().y - ag.size().y / 2.0),
+        ag,
+        if item.artist.is_empty() { p.text_tertiary } else { p.text_secondary },
+    );
+    x += cols.artist;
+
+    // 专辑
+    let album = if item.album.is_empty() { "—" } else { item.album.as_str() };
+    let album_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.album, rect.height()));
+    let alc = painter.with_clip_rect(album_rect.shrink2(vec2(0.0, 2.0)));
+    let alg = alc.layout_no_wrap(
+        album.to_string(),
+        FontId::proportional(12.0),
+        if item.album.is_empty() { p.text_tertiary } else { p.text_secondary },
+    );
+    alc.galley(
+        pos2(album_rect.left() + 6.0, album_rect.center().y - alg.size().y / 2.0),
+        alg,
+        if item.album.is_empty() { p.text_tertiary } else { p.text_secondary },
+    );
+    x += cols.album;
+
+    let font = FontId::proportional(12.0);
+    let dur = item
+        .duration
+        .map(fmt_time)
+        .unwrap_or_else(|| "—".to_string());
+    cell_text(painter, rect, x, cols.dur, &dur, font.clone(), p.text_secondary);
+    x += cols.dur;
+
+    let vol = fmt_db(item.gain_db);
+    cell_text(
+        painter,
+        rect,
+        x,
+        cols.vol,
+        &vol,
+        font.clone(),
+        if item.gain_db.abs() > 0.05 {
+            p.text
+        } else {
+            p.text_tertiary
+        },
+    );
+    x += cols.vol;
+
+    let (lp, lp_color) = if item.loop_track {
+        ("循环".to_string(), p.accent)
+    } else if item.repeat_count > 1 {
+        (format!("×{}", item.repeat_count), p.text_secondary)
+    } else {
+        ("—".to_string(), p.text_tertiary)
+    };
+    cell_text(painter, rect, x, cols.lp, &lp, font, lp_color);
+
+    resp.context_menu(|ui| {
+        if ui.button("播放").clicked() {
+            actions.push(RowAction::Play(index));
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("上移").clicked() {
+            actions.push(RowAction::MoveUp(index));
+            ui.close_menu();
+        }
+        if ui.button("下移").clicked() {
+            actions.push(RowAction::MoveDown(index));
+            ui.close_menu();
+        }
+        if ui.button("复制一份").clicked() {
+            actions.push(RowAction::Duplicate(index));
+            ui.close_menu();
+        }
+        if !item.markers.is_empty() {
+            ui.separator();
+            ui.menu_button("跳转到标记", |ui| {
+                for m in &item.markers {
+                    if ui
+                        .button(format!("{}  {}", fmt_time(m.time), m.name))
+                        .clicked()
+                    {
+                        actions.push(RowAction::JumpMarker {
+                            index,
+                            time: m.time,
                         });
                         ui.close_menu();
                     }

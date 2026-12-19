@@ -91,6 +91,8 @@ pub struct ProbeMsg {
     pub id: u64,
     pub duration: Option<f64>,
     pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
 }
 
 pub fn spawn_probe(id: u64, path: PathBuf, tx: Sender<ProbeMsg>) {
@@ -100,6 +102,8 @@ pub fn spawn_probe(id: u64, path: PathBuf, tx: Sender<ProbeMsg>) {
                 id,
                 duration: meta.duration,
                 title: meta.title,
+                artist: meta.artist.filter(|s| !s.trim().is_empty()),
+                album: meta.album.filter(|s| !s.trim().is_empty()),
             });
         }
     });

@@ -370,7 +370,7 @@ impl MusicListApp {
                                 if selected { p.accent } else { p.text_secondary },
                             );
                             ui.add_space(1.0);
-                            let name_w = (ui.available_width() - 34.0).max(30.0);
+                            let name_w = (ui.available_width() - 30.0).max(30.0);
                             ui.allocate_ui_with_layout(
                                 egui::vec2(name_w, 24.0),
                                 Layout::left_to_right(Align::Center),
@@ -386,16 +386,19 @@ impl MusicListApp {
                                     );
                                 },
                             );
-                            more_menu(ui, &p, |ui| {
-                                if ui.button("重命名项目").clicked() {
-                                    actions.push(SideAction::RenameProject(*pid));
-                                    ui.close_menu();
-                                }
-                                ui.separator();
-                                if ui.button("删除项目").clicked() {
-                                    actions.push(SideAction::DeleteProject(*pid));
-                                    ui.close_menu();
-                                }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add_space(4.0);
+                                more_menu(ui, &p, |ui| {
+                                    if ui.button("重命名项目").clicked() {
+                                        actions.push(SideAction::RenameProject(*pid));
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if ui.button("删除项目").clicked() {
+                                        actions.push(SideAction::DeleteProject(*pid));
+                                        ui.close_menu();
+                                    }
+                                });
                             });
                         },
                     );
@@ -435,7 +438,8 @@ impl MusicListApp {
                                         .as_ref()
                                         .map(|h| h.chars().count() as f32 * 6.5 + 16.0)
                                         .unwrap_or(0.0);
-                                    let name_w = (ui.available_width() - 34.0 - hk_w).max(30.0);
+                                    let name_w =
+                                        (ui.available_width() - 30.0 - hk_w - 6.0).max(30.0);
                                     ui.allocate_ui_with_layout(
                                         egui::vec2(name_w, 22.0),
                                         Layout::left_to_right(Align::Center),
@@ -455,37 +459,40 @@ impl MusicListApp {
                                             );
                                         },
                                     );
-                                    if let Some(hk) = hotkey {
-                                        let galley = ui.painter().layout_no_wrap(
-                                            hk.clone(),
-                                            egui::FontId::proportional(10.5),
-                                            p.text_secondary,
-                                        );
-                                        let (r, _) = ui.allocate_exact_size(
-                                            egui::vec2(galley.size().x + 10.0, 16.0),
-                                            Sense::hover(),
-                                        );
-                                        ui.painter().rect_filled(
-                                            r,
-                                            egui::CornerRadius::same(3),
-                                            p.pressed,
-                                        );
-                                        ui.painter().text(
-                                            r.center(),
-                                            egui::Align2::CENTER_CENTER,
-                                            hk,
-                                            egui::FontId::proportional(10.5),
-                                            p.text_secondary,
-                                        );
-                                    }
-                                    more_menu(ui, &p, |ui| {
-                                        if ui.button("重命名节目").clicked() {
-                                            actions.push(SideAction::RenameProgram(*pid, *gid));
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("删除节目").clicked() {
-                                            actions.push(SideAction::DeleteProgram(*pid, *gid));
-                                            ui.close_menu();
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.add_space(4.0);
+                                        more_menu(ui, &p, |ui| {
+                                            if ui.button("重命名节目").clicked() {
+                                                actions.push(SideAction::RenameProgram(*pid, *gid));
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("删除节目").clicked() {
+                                                actions.push(SideAction::DeleteProgram(*pid, *gid));
+                                                ui.close_menu();
+                                            }
+                                        });
+                                        if let Some(hk) = hotkey {
+                                            let galley = ui.painter().layout_no_wrap(
+                                                hk.clone(),
+                                                egui::FontId::proportional(10.5),
+                                                p.text_secondary,
+                                            );
+                                            let (r, _) = ui.allocate_exact_size(
+                                                egui::vec2(galley.size().x + 10.0, 16.0),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter().rect_filled(
+                                                r,
+                                                egui::CornerRadius::same(3),
+                                                p.pressed,
+                                            );
+                                            ui.painter().text(
+                                                r.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                hk,
+                                                egui::FontId::proportional(10.5),
+                                                p.text_secondary,
+                                            );
                                         }
                                     });
                                 },

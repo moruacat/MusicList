@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 /// 10 段均衡器的中心频率（Hz）
@@ -108,12 +109,29 @@ pub const EQ_PRESETS: &[EqPreset] = &[
     },
 ];
 
+/// 音乐标记（可快速跳转到指定时间点）
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrackMarker {
+    /// 标记时间（秒，绝对曲目位置）
+    #[serde(default)]
+    pub time: f64,
+    /// 标记名称
+    #[serde(default)]
+    pub name: String,
+}
+
 /// 一个可播放条目（音乐或音效），带独立属性
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrackItem {
     pub id: u64,
     pub title: String,
     pub path: PathBuf,
+    /// 元数据：艺术家（播放器模式展示）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub artist: String,
+    /// 元数据：专辑（播放器模式展示）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub album: String,
     /// 音频总时长（秒），添加时探测并缓存
     #[serde(default)]
     pub duration: Option<f64>,
@@ -149,6 +167,12 @@ pub struct TrackItem {
     /// 所属音乐组 id（None 表示不属于任何组）
     #[serde(default)]
     pub group_id: Option<u64>,
+    /// 音乐标记（用于快速跳转）
+    #[serde(default)]
+    pub markers: Vec<TrackMarker>,
+    /// 音效板槽位（0 起的格子序号；None 表示尚未分配，加载时会自动规范化）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soundboard_slot: Option<usize>,
 }
 
 impl TrackItem {
@@ -161,6 +185,8 @@ impl TrackItem {
             id,
             title,
             path,
+            artist: String::new(),
+            album: String::new(),
             duration: None,
             gain_db: 0.0,
             start_time: 0.0,
@@ -173,6 +199,8 @@ impl TrackItem {
             auto_next: true,
             auto_next_override: None,
             group_id: None,
+            markers: Vec::new(),
+            soundboard_slot: None,
         }
     }
 
@@ -236,6 +264,59 @@ impl Program {
             groups: Vec::new(),
             auto_next_group: true,
         }
+    }
+
+    /// 规范化音效板槽位：保留已有且不冲突的槽位，为缺失/重复的条目分配最小空闲槽位
+    pub fn normalize_soundboard_slots(&mut self) {
+        let mut used: HashSet<usize> = HashSet::new();
+        let mut need_assign: Vec<usize> = Vec::new();
+        for (i, item) in self.soundboard.iter_mut().enumerate() {
+            match item.soundboard_slot {
+                Some(s) if !used.contains(&s) => {
+                    used.insert(s);
+                }
+                _ => need_assign.push(i),
+            }
+        }
+        let mut next = 0usize;
+        for i in need_assign {
+            while used.contains(&next) {
+                next += 1;
+            }
+            self.soundboard[i].soundboard_slot = Some(next);
+            used.insert(next);
+        }
+    }
+
+    /// 查找指定槽位上的音效
+    pub fn sfx_at_slot(&self, slot: usize) -> Option<&TrackItem> {
+        self.soundboard
+            .iter()
+            .find(|t| t.soundboard_slot == Some(slot))
+    }
+
+    /// 当前最小的空闲音效槽位
+    pub fn next_free_soundboard_slot(&self) -> usize {
+        let used: HashSet<usize> = self
+            .soundboard
+            .iter()
+            .filter_map(|t| t.soundboard_slot)
+            .collect();
+        let mut slot = 0usize;
+        while used.contains(&slot) {
+            slot += 1;
+        }
+        slot
+    }
+
+    /// 音效板总槽位数（至少 1 格）
+    pub fn soundboard_slot_count(&self) -> usize {
+        self.soundboard
+            .iter()
+            .filter_map(|t| t.soundboard_slot)
+            .max()
+            .map(|m| m + 1)
+            .unwrap_or(0)
     }
 
     /// 第 index 首播放结束后是否自动播放下一首
@@ -435,6 +516,25 @@ pub struct AppSettings {
     /// 修改后自动保存
     #[serde(default = "default_true")]
     pub auto_save: bool,
+    /// 总均衡器（作用于最终混音输出）
+    #[serde(default)]
+    pub master_eq: EqSettings,
+    /// 音效播放时自动压低音乐音量
+    #[serde(default = "default_true")]
+    pub auto_duck: bool,
+    /// 自动压制幅度（0..1，表示音乐音量被降低的比例）
+    #[serde(default = "default_duck_amount")]
+    pub duck_amount: f32,
+    /// 上次关闭时的窗口位置（外框左上角，逻辑点）
+    #[serde(default)]
+    pub window_pos: Option<[f32; 2]>,
+    /// 上次关闭时的窗口大小（内容区宽高，逻辑点）
+    #[serde(default)]
+    pub window_size: Option<[f32; 2]>,
+}
+
+fn default_duck_amount() -> f32 {
+    0.6
 }
 
 fn default_volume() -> f32 {
@@ -469,6 +569,11 @@ impl Default for AppSettings {
             onboarded: false,
             recent_projects: Vec::new(),
             auto_save: true,
+            master_eq: EqSettings::default(),
+            auto_duck: true,
+            duck_amount: default_duck_amount(),
+            window_pos: None,
+            window_size: None,
         }
     }
 }
@@ -649,6 +754,30 @@ mod tests {
         assert_eq!(data.settings.hotkeys.next_track, "ArrowRight");
         assert!(data.settings.auto_save);
         assert!(!data.settings.onboarded);
+        assert!(data.settings.auto_duck);
+        assert!((data.settings.duck_amount - 0.6).abs() < 1e-6);
+        assert!(!data.settings.master_eq.enabled);
+    }
+
+    #[test]
+    fn soundboard_slots_normalize() {
+        let mut prog = Program::new(1, "P".into());
+        let mut a = TrackItem::new(10, PathBuf::from("a.wav"));
+        a.soundboard_slot = Some(4);
+        let mut b = TrackItem::new(11, PathBuf::from("b.wav"));
+        b.soundboard_slot = Some(4); // 冲突
+        let c = TrackItem::new(12, PathBuf::from("c.wav")); // 缺失
+        prog.soundboard.push(a);
+        prog.soundboard.push(b);
+        prog.soundboard.push(c);
+        prog.normalize_soundboard_slots();
+        assert_eq!(prog.soundboard[0].soundboard_slot, Some(4));
+        assert_eq!(prog.soundboard[1].soundboard_slot, Some(0));
+        assert_eq!(prog.soundboard[2].soundboard_slot, Some(1));
+        assert_eq!(prog.next_free_soundboard_slot(), 2);
+        assert_eq!(prog.soundboard_slot_count(), 5);
+        assert_eq!(prog.sfx_at_slot(4).map(|t| t.id), Some(10));
+        assert!(prog.sfx_at_slot(2).is_none());
     }
 
     #[test]

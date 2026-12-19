@@ -1,10 +1,12 @@
 //! 音频引擎：cpal 输出流 + 混音器（音乐通道 + 多音效通道 + 三组音量）
 
-use crate::audio::track::{render_track, TrackRuntime};
-use crate::model::TrackItem;
+use crate::audio::eq::{EqCoeffs, EqState};
+use crate::audio::track::{db_to_lin, render_track, TrackRuntime};
+use crate::model::{EqSettings, TrackItem};
+use arc_swap::ArcSwap;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 fn store_f32(a: &AtomicU32, v: f32) {
@@ -32,6 +34,9 @@ struct Mixer {
     music_cur: f32,
     sfx_cur: f32,
     master_cur: f32,
+    /// 总均衡器滤波状态与平滑前级增益
+    eq_state: EqState,
+    eq_gain_cur: f32,
 }
 
 impl Mixer {
@@ -43,6 +48,8 @@ impl Mixer {
             music_cur: 0.0,
             sfx_cur: 0.0,
             master_cur: 0.0,
+            eq_state: EqState::default(),
+            eq_gain_cur: 1.0,
         }
     }
 }
@@ -54,6 +61,13 @@ struct EngineInner {
     sfx_vol: AtomicU32,
     /// 音乐自然播放结束事件（存曲目 id，0 表示无）
     finished_event: AtomicU64,
+    /// 总均衡器（10 段）
+    master_eq_coeffs: ArcSwap<EqCoeffs>,
+    master_eq_active: AtomicBool,
+    master_eq_gain: AtomicU32,
+    /// 音效播放时自动压低音乐音量
+    auto_duck: AtomicBool,
+    duck_gain: AtomicU32,
     sample_rate: u32,
 }
 
@@ -96,16 +110,22 @@ impl CallbackCtx {
         }
     }
 
-    /// 渲染一块到临时缓冲，返回平滑后的三组音量
-    fn render(&mut self, frames: usize) -> (f32, f32, f32) {
+    /// 渲染一块到临时缓冲，返回平滑后的总音量
+    fn render(&mut self, frames: usize) -> f32 {
         self.tmp.prepare(frames);
         let inner = &self.inner;
         let mut mixer = inner.mixer.lock().unwrap();
         let master_target = load_f32(&inner.master_vol);
-        let music_target = load_f32(&inner.music_vol);
+        let mut music_target = load_f32(&inner.music_vol);
         let sfx_target = load_f32(&inner.sfx_vol);
         let rate = inner.sample_rate as f32;
         let t = &mut self.tmp;
+
+        // 音效播放时自动压低音乐音量（ducking）
+        let sfx_active = mixer.sfx.iter().any(|t| !t.is_finished());
+        if inner.auto_duck.load(Ordering::Relaxed) && sfx_active {
+            music_target *= load_f32(&inner.duck_gain);
+        }
 
         // 音乐通道
         if let Some(track) = &mixer.music {
@@ -120,6 +140,28 @@ impl CallbackCtx {
         mixer.sfx_cur += (sfx_target - mixer.sfx_cur) * 0.25;
         mixer.master_cur += (master_target - mixer.master_cur) * 0.25;
 
+        // 合并音乐与音效，再经过总均衡器与前级增益
+        let eq_active = inner.master_eq_active.load(Ordering::Relaxed);
+        let eq_coeffs = inner.master_eq_coeffs.load_full();
+        let eq_target = if eq_active {
+            load_f32(&inner.master_eq_gain)
+        } else {
+            1.0
+        };
+        for i in 0..frames {
+            let l = t.mus_l[i] * mixer.music_cur + t.sfx_l[i] * mixer.sfx_cur;
+            let r = t.mus_r[i] * mixer.music_cur + t.sfx_r[i] * mixer.sfx_cur;
+            mixer.eq_gain_cur += (eq_target - mixer.eq_gain_cur) * 0.05;
+            let (l, r) = if eq_active {
+                let (l, r) = mixer.eq_state.process_stereo(&eq_coeffs, l, r);
+                (l * mixer.eq_gain_cur, r * mixer.eq_gain_cur)
+            } else {
+                (l, r)
+            };
+            t.mus_l[i] = l;
+            t.mus_r[i] = r;
+        }
+
         // 清理已结束的音乐轨道并发出事件
         if let Some(track) = &mixer.music {
             if track.is_finished() {
@@ -132,7 +174,7 @@ impl CallbackCtx {
         mixer.sfx.retain(|t| !t.is_finished());
         mixer.dying.retain(|t| !t.is_finished());
 
-        (mixer.music_cur, mixer.sfx_cur, mixer.master_cur)
+        mixer.master_cur
     }
 
     /// 混音并写入输出设备格式
@@ -141,11 +183,11 @@ impl CallbackCtx {
         if frames == 0 {
             return;
         }
-        let (music_cur, sfx_cur, master_cur) = self.render(frames);
+        let master_cur = self.render(frames);
         let tmp = &self.tmp;
         for i in 0..frames {
-            let l = ((tmp.mus_l[i] * music_cur + tmp.sfx_l[i] * sfx_cur) * master_cur).clamp(-1.0, 1.0);
-            let r = ((tmp.mus_r[i] * music_cur + tmp.sfx_r[i] * sfx_cur) * master_cur).clamp(-1.0, 1.0);
+            let l = (tmp.mus_l[i] * master_cur).clamp(-1.0, 1.0);
+            let r = (tmp.mus_r[i] * master_cur).clamp(-1.0, 1.0);
             let base = i * channels;
             match channels {
                 0 => {}
@@ -246,6 +288,11 @@ impl AudioEngine {
             music_vol: AtomicU32::new(1.0f32.to_bits()),
             sfx_vol: AtomicU32::new(1.0f32.to_bits()),
             finished_event: AtomicU64::new(0),
+            master_eq_coeffs: ArcSwap::from_pointee(EqCoeffs::flat()),
+            master_eq_active: AtomicBool::new(false),
+            master_eq_gain: AtomicU32::new(1.0f32.to_bits()),
+            auto_duck: AtomicBool::new(true),
+            duck_gain: AtomicU32::new(0.4f32.to_bits()),
             sample_rate,
         });
         let stream = match sample_format {
@@ -279,6 +326,33 @@ impl AudioEngine {
 
     pub fn set_sfx_volume(&self, v: f32) {
         store_f32(&self.inner.sfx_vol, v.clamp(0.0, 1.5));
+    }
+
+    /// 更新总均衡器（10 段 + 前级增益），作用于最终混音输出
+    pub fn set_master_eq(&self, eq: &EqSettings) {
+        let active = eq.enabled;
+        let coeffs = if active {
+            EqCoeffs::design(&eq.bands_db, self.sample_rate)
+        } else {
+            EqCoeffs::flat()
+        };
+        self.inner.master_eq_coeffs.store(Arc::new(coeffs));
+        self.inner
+            .master_eq_active
+            .store(active, Ordering::Relaxed);
+        let gain = if active {
+            db_to_lin(eq.preamp_db.clamp(-24.0, 24.0))
+        } else {
+            1.0
+        };
+        store_f32(&self.inner.master_eq_gain, gain);
+    }
+
+    /// 设置音效播放时自动压低音乐音量的开关与幅度（amount 为降低比例 0..1）
+    pub fn set_auto_duck(&self, enabled: bool, amount: f32) {
+        self.inner.auto_duck.store(enabled, Ordering::Relaxed);
+        let gain = (1.0 - amount.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        store_f32(&self.inner.duck_gain, gain);
     }
 
     /// 开始播放音乐（替换当前音乐通道，旧曲目短暂淡出）

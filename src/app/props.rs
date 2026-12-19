@@ -68,6 +68,9 @@ impl MusicListApp {
             let mut restart = false;
             let mut play_clicked = false;
             let mut open_wave = false;
+            let mut add_marker = false;
+            let mut jump_marker: Option<f64> = None;
+            let mut remove_marker_idx: Option<usize> = None;
 
             // 名称
             ui.label(RichText::new("名称").size(11.5).color(p.text_tertiary));
@@ -116,6 +119,20 @@ impl MusicListApp {
                 .size(11.5)
                 .color(p.text_tertiary),
             );
+            if !item.artist.is_empty() {
+                ui.label(
+                    RichText::new(format!("艺术家 {}", item.artist))
+                        .size(11.5)
+                        .color(p.text_tertiary),
+                );
+            }
+            if !item.album.is_empty() {
+                ui.label(
+                    RichText::new(format!("专辑 {}", item.album))
+                        .size(11.5)
+                        .color(p.text_tertiary),
+                );
+            }
             ui.add_space(10.0);
             hline(ui, &p);
             ui.add_space(10.0);
@@ -124,20 +141,18 @@ impl MusicListApp {
             section_title(ui, &p, "音量");
             let mut gain = item.gain_db;
             ui.horizontal(|ui| {
-                if h_slider(ui, &mut gain, -24.0, 12.0, 176.0, &p, p.accent).changed() {
+                if h_slider(ui, &mut gain, -24.0, 12.0, 146.0, &p, p.accent).changed() {
                     item.gain_db = (gain * 10.0).round() / 10.0;
                     dirty = true;
                 }
-                ui.label(
-                    RichText::new(fmt_db(item.gain_db))
-                        .size(12.5)
-                        .color(p.text)
-                        .monospace(),
-                );
+                if drag_f32(ui, &mut item.gain_db, -24.0..=12.0, 0.5, " dB", 1, 72.0).changed() {
+                    item.gain_db = (item.gain_db * 10.0).round() / 10.0;
+                    dirty = true;
+                }
             });
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("范围 -24 ~ +12 dB，步进 0.1 dB")
+                    RichText::new("范围 -24 ~ +12 dB，可直接输入")
                         .size(11.0)
                         .color(p.text_tertiary),
                 );
@@ -266,6 +281,58 @@ impl MusicListApp {
             hline(ui, &p);
             ui.add_space(10.0);
 
+            // ---------- 标记 ----------
+            if !is_sfx {
+                section_title(ui, &p, "标记（快速跳转）");
+                ui.horizontal(|ui| {
+                    if btn_small(ui, "＋ 添加标记", &p)
+                        .on_hover_text("正在播放本曲时添加到当前播放位置，否则添加到起始点")
+                        .clicked()
+                    {
+                        add_marker = true;
+                    }
+                    ui.label(
+                        RichText::new(format!("{} 个", item.markers.len()))
+                            .size(11.0)
+                            .color(p.text_tertiary),
+                    );
+                });
+                if item.markers.is_empty() {
+                    ui.label(
+                        RichText::new("还没有标记；添加后点击左侧时间即可快速跳转")
+                            .size(11.0)
+                            .color(p.text_tertiary),
+                    );
+                } else {
+                    for (mi, m) in item.markers.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            if btn_small(ui, &format!("▶ {}", fmt_time(m.time)), &p)
+                                .on_hover_text("点击跳转到该标记")
+                                .clicked()
+                            {
+                                jump_marker = Some(m.time);
+                            }
+                            if ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut m.name)
+                                        .desired_width((ui.available_width() - 30.0).max(50.0))
+                                        .font(egui::TextStyle::Small),
+                                )
+                                .changed()
+                            {
+                                dirty = true;
+                            }
+                            if icon_button(ui, Icon::Close, 18.0, &p, false, "删除标记").clicked() {
+                                remove_marker_idx = Some(mi);
+                            }
+                        });
+                    }
+                }
+                ui.add_space(10.0);
+                hline(ui, &p);
+                ui.add_space(10.0);
+            }
+
             // ---------- 淡入淡出 ----------
             section_title(ui, &p, "淡入 / 淡出");
             ui.horizontal(|ui| {
@@ -274,16 +341,15 @@ impl MusicListApp {
                     egui::Label::new(RichText::new("淡入").size(12.0).color(p.text_secondary)),
                 );
                 let mut v = item.fade_in as f32;
-                if h_slider(ui, &mut v, 0.0, 15.0, 160.0, &p, p.accent).changed() {
+                if h_slider(ui, &mut v, 0.0, 15.0, 122.0, &p, p.accent).changed() {
                     item.fade_in = ((v as f64) * 10.0).round() / 10.0;
                     dirty = true;
                 }
-                ui.label(
-                    RichText::new(format!("{:.1} s", item.fade_in))
-                        .size(12.0)
-                        .color(p.text_secondary)
-                        .monospace(),
-                );
+                let mut fi = item.fade_in as f32;
+                if drag_f32(ui, &mut fi, 0.0..=15.0, 0.1, " s", 1, 64.0).changed() {
+                    item.fade_in = ((fi as f64) * 10.0).round() / 10.0;
+                    dirty = true;
+                }
             });
             ui.horizontal(|ui| {
                 ui.add_sized(
@@ -291,16 +357,15 @@ impl MusicListApp {
                     egui::Label::new(RichText::new("淡出").size(12.0).color(p.text_secondary)),
                 );
                 let mut v = item.fade_out as f32;
-                if h_slider(ui, &mut v, 0.0, 15.0, 160.0, &p, p.accent).changed() {
+                if h_slider(ui, &mut v, 0.0, 15.0, 122.0, &p, p.accent).changed() {
                     item.fade_out = ((v as f64) * 10.0).round() / 10.0;
                     dirty = true;
                 }
-                ui.label(
-                    RichText::new(format!("{:.1} s", item.fade_out))
-                        .size(12.0)
-                        .color(p.text_secondary)
-                        .monospace(),
-                );
+                let mut fo = item.fade_out as f32;
+                if drag_f32(ui, &mut fo, 0.0..=15.0, 0.1, " s", 1, 64.0).changed() {
+                    item.fade_out = ((fo as f64) * 10.0).round() / 10.0;
+                    dirty = true;
+                }
             });
             ui.add_space(10.0);
             hline(ui, &p);
@@ -338,16 +403,14 @@ impl MusicListApp {
                     egui::Label::new(RichText::new("前级").size(12.0).color(p.text_secondary)),
                 );
                 let mut pre = item.eq.preamp_db;
-                if h_slider(ui, &mut pre, -12.0, 12.0, 160.0, &p, p.accent).changed() {
+                if h_slider(ui, &mut pre, -12.0, 12.0, 118.0, &p, p.accent).changed() {
                     item.eq.preamp_db = (pre * 2.0).round() / 2.0;
                     dirty = true;
                 }
-                ui.label(
-                    RichText::new(fmt_db(item.eq.preamp_db))
-                        .size(12.0)
-                        .color(p.text_secondary)
-                        .monospace(),
-                );
+                if drag_f32(ui, &mut item.eq.preamp_db, -12.0..=12.0, 0.5, " dB", 1, 68.0).changed() {
+                    item.eq.preamp_db = (item.eq.preamp_db * 2.0).round() / 2.0;
+                    dirty = true;
+                }
             });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -359,19 +422,10 @@ impl MusicListApp {
                         |ui| {
                             ui.spacing_mut().item_spacing.y = 3.0;
                             ui.set_width(26.0);
-                            let val = item.eq.bands_db[i];
-                            ui.label(
-                                RichText::new(format!("{:+.0}", val)).size(10.0).color(
-                                    if val.abs() > 0.05 {
-                                        p.accent
-                                    } else {
-                                        p.text_tertiary
-                                    },
-                                ),
-                            );
-                            let mut v = val;
-                            let resp = eq_fader(ui, &mut v, &p, 88.0);
-                            if resp.changed() {
+                            let mut v = item.eq.bands_db[i];
+                            let dresp = band_drag(ui, &mut v, 26.0);
+                            let fresp = eq_fader(ui, &mut v, &p, 88.0);
+                            if dresp.changed() || fresp.changed() {
                                 item.eq.bands_db[i] = v;
                                 if !item.eq.enabled {
                                     item.eq.enabled = true;
@@ -496,6 +550,15 @@ impl MusicListApp {
             }
             if open_wave {
                 self.open_wave_editor(id);
+            }
+            if add_marker {
+                self.add_marker_at_playhead(id);
+            }
+            if let Some(t) = jump_marker {
+                self.jump_to_marker(id, t);
+            }
+            if let Some(mi) = remove_marker_idx {
+                self.remove_marker(id, mi);
             }
             return;
         }
@@ -687,6 +750,9 @@ impl MusicListApp {
         let mut restart = false;
         let mut play_clicked = false;
         let mut open_wave = false;
+        let mut add_marker = false;
+        let mut jump_marker: Option<f64> = None;
+        let mut remove_marker_idx: Option<usize> = None;
 
         let scroll_h = (height - 56.0).max(120.0);
         egui::ScrollArea::both()
@@ -804,29 +870,27 @@ impl MusicListApp {
                         );
                         ui.horizontal(|ui| {
                             let mut v = item.fade_in as f32;
-                            if h_slider(ui, &mut v, 0.0, 15.0, 104.0, &p, p.accent).changed() {
+                            if h_slider(ui, &mut v, 0.0, 15.0, 82.0, &p, p.accent).changed() {
                                 item.fade_in = ((v as f64) * 10.0).round() / 10.0;
                                 dirty = true;
                             }
-                            ui.label(
-                                RichText::new(format!("{:.1}s", item.fade_in))
-                                    .size(11.0)
-                                    .color(p.text_secondary)
-                                    .monospace(),
-                            );
+                            let mut fi = item.fade_in as f32;
+                            if drag_f32(ui, &mut fi, 0.0..=15.0, 0.1, " s", 1, 54.0).changed() {
+                                item.fade_in = ((fi as f64) * 10.0).round() / 10.0;
+                                dirty = true;
+                            }
                         });
                         ui.horizontal(|ui| {
                             let mut v = item.fade_out as f32;
-                            if h_slider(ui, &mut v, 0.0, 15.0, 104.0, &p, p.accent).changed() {
+                            if h_slider(ui, &mut v, 0.0, 15.0, 82.0, &p, p.accent).changed() {
                                 item.fade_out = ((v as f64) * 10.0).round() / 10.0;
                                 dirty = true;
                             }
-                            ui.label(
-                                RichText::new(format!("{:.1}s", item.fade_out))
-                                    .size(11.0)
-                                    .color(p.text_secondary)
-                                    .monospace(),
-                            );
+                            let mut fo = item.fade_out as f32;
+                            if drag_f32(ui, &mut fo, 0.0..=15.0, 0.1, " s", 1, 54.0).changed() {
+                                item.fade_out = ((fo as f64) * 10.0).round() / 10.0;
+                                dirty = true;
+                            }
                         });
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
@@ -957,6 +1021,53 @@ impl MusicListApp {
                                 restart = true;
                             }
                         });
+                        if !is_sfx {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("标记（快速跳转）")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(p.text_secondary),
+                            );
+                            ui.horizontal(|ui| {
+                                if btn_small(ui, "＋ 添加标记", &p)
+                                    .on_hover_text("正在播放本曲时添加到当前播放位置，否则添加到起始点")
+                                    .clicked()
+                                {
+                                    add_marker = true;
+                                }
+                                ui.label(
+                                    RichText::new(format!("{} 个", item.markers.len()))
+                                        .size(11.0)
+                                        .color(p.text_tertiary),
+                                );
+                            });
+                            for (mi, m) in item.markers.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    if btn_small(ui, &format!("▶ {}", fmt_time(m.time)), &p)
+                                        .on_hover_text("点击跳转到该标记")
+                                        .clicked()
+                                    {
+                                        jump_marker = Some(m.time);
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut m.name)
+                                                .desired_width(62.0)
+                                                .font(egui::TextStyle::Small),
+                                        )
+                                        .changed()
+                                    {
+                                        dirty = true;
+                                    }
+                                    if icon_button(ui, Icon::Close, 18.0, &p, false, "删除标记")
+                                        .clicked()
+                                    {
+                                        remove_marker_idx = Some(mi);
+                                    }
+                                });
+                            }
+                        }
                     });
                     vline_bottom(ui, &p, scroll_h - 6.0);
                     // 列4：均衡器
@@ -992,16 +1103,16 @@ impl MusicListApp {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("前级").size(11.5).color(p.text_secondary));
                             let mut pre = item.eq.preamp_db;
-                            if h_slider(ui, &mut pre, -12.0, 12.0, 110.0, &p, p.accent).changed() {
+                            if h_slider(ui, &mut pre, -12.0, 12.0, 82.0, &p, p.accent).changed() {
                                 item.eq.preamp_db = (pre * 2.0).round() / 2.0;
                                 dirty = true;
                             }
-                            ui.label(
-                                RichText::new(fmt_db(item.eq.preamp_db))
-                                    .size(11.0)
-                                    .color(p.text_secondary)
-                                    .monospace(),
-                            );
+                            if drag_f32(ui, &mut item.eq.preamp_db, -12.0..=12.0, 0.5, " dB", 1, 56.0)
+                                .changed()
+                            {
+                                item.eq.preamp_db = (item.eq.preamp_db * 2.0).round() / 2.0;
+                                dirty = true;
+                            }
                         });
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 1.0;
@@ -1012,19 +1123,10 @@ impl MusicListApp {
                                     |ui| {
                                         ui.spacing_mut().item_spacing.y = 2.0;
                                         ui.set_width(25.0);
-                                        let val = item.eq.bands_db[i];
-                                        ui.label(
-                                            RichText::new(format!("{:+.0}", val)).size(9.5).color(
-                                                if val.abs() > 0.05 {
-                                                    p.accent
-                                                } else {
-                                                    p.text_tertiary
-                                                },
-                                            ),
-                                        );
-                                        let mut v = val;
-                                        let resp = eq_fader(ui, &mut v, &p, 68.0);
-                                        if resp.changed() {
+                                        let mut v = item.eq.bands_db[i];
+                                        let dresp = band_drag(ui, &mut v, 23.0);
+                                        let fresp = eq_fader(ui, &mut v, &p, 68.0);
+                                        if dresp.changed() || fresp.changed() {
                                             item.eq.bands_db[i] = v;
                                             if !item.eq.enabled {
                                                 item.eq.enabled = true;
@@ -1057,6 +1159,15 @@ impl MusicListApp {
         }
         if open_wave {
             self.open_wave_editor(id);
+        }
+        if add_marker {
+            self.add_marker_at_playhead(id);
+        }
+        if let Some(t) = jump_marker {
+            self.jump_to_marker(id, t);
+        }
+        if let Some(mi) = remove_marker_idx {
+            self.remove_marker(id, mi);
         }
     }
 }

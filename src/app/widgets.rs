@@ -604,6 +604,63 @@ pub fn toggle(ui: &mut Ui, value: &mut bool, label: &str, p: &Palette) -> Respon
     resp
 }
 
+/// 可精确输入的数值框（f32），点击即可键入数字
+pub fn drag_f32(
+    ui: &mut Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    speed: f32,
+    suffix: &str,
+    decimals: usize,
+    width: f32,
+) -> Response {
+    ui.add_sized(
+        vec2(width, 18.0),
+        egui::DragValue::new(value)
+            .range(range)
+            .speed(speed)
+            .suffix(suffix)
+            .fixed_decimals(decimals),
+    )
+}
+
+/// 可精确输入的数值框（f64），点击即可键入数字
+pub fn drag_f64(
+    ui: &mut Ui,
+    value: &mut f64,
+    range: std::ops::RangeInclusive<f64>,
+    speed: f64,
+    suffix: &str,
+    decimals: usize,
+    width: f32,
+) -> Response {
+    ui.add_sized(
+        vec2(width, 18.0),
+        egui::DragValue::new(value)
+            .range(range)
+            .speed(speed)
+            .suffix(suffix)
+            .fixed_decimals(decimals),
+    )
+}
+
+/// 均衡器频段数值框（小字号，支持精确输入）
+pub fn band_drag(ui: &mut Ui, value: &mut f32, width: f32) -> Response {
+    ui.scope(|ui| {
+        ui.style_mut()
+            .text_styles
+            .insert(egui::TextStyle::Body, FontId::proportional(9.5));
+        ui.add_sized(
+            vec2(width, 16.0),
+            egui::DragValue::new(value)
+                .range(-EQ_MAX_DB..=EQ_MAX_DB)
+                .speed(0.5)
+                .fixed_decimals(1),
+        )
+    })
+    .inner
+}
+
 /// 格式化时间 mm:ss 或 h:mm:ss
 pub fn fmt_time(secs: f64) -> String {
     if !secs.is_finite() || secs < 0.0 {

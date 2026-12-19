@@ -38,21 +38,41 @@ fn setup_fonts(ctx: &egui::Context) {
 }
 
 fn main() -> eframe::Result<()> {
+    let saved = persist::load();
     let mut size = [1360.0f32, 860.0];
+    let mut pos: Option<[f32; 2]> = None;
+    if let Some([w, h]) = saved.settings.window_size {
+        if w.is_finite() && h.is_finite() && w >= 1080.0 && h >= 680.0 && w <= 10000.0 && h <= 10000.0 {
+            size = [w, h];
+        }
+    }
+    if let Some([x, y]) = saved.settings.window_pos {
+        if x.is_finite() && y.is_finite() && x > -10000.0 && y > -10000.0 && x < 20000.0 && y < 20000.0 {
+            pos = Some([x, y]);
+        }
+    }
+    let mut size_from_env = false;
     if let Ok(s) = std::env::var("MUSICLIST_WINDOW_SIZE") {
         let parts: Vec<&str> = s.split('x').collect();
         if parts.len() == 2 {
             if let (Ok(w), Ok(h)) = (parts[0].parse::<f32>(), parts[1].parse::<f32>()) {
                 size = [w, h];
+                size_from_env = true;
             }
         }
     }
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size(size)
+        .with_min_inner_size([1080.0, 680.0])
+        .with_title("MusicList — 音乐节目排歌台")
+        .with_app_id("musiclist");
+    if !size_from_env {
+        if let Some([x, y]) = pos {
+            viewport = viewport.with_position([x, y]);
+        }
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size(size)
-            .with_min_inner_size([1080.0, 680.0])
-            .with_title("MusicList — 音乐节目排歌台")
-            .with_app_id("musiclist"),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

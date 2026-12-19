@@ -161,7 +161,9 @@ impl MusicListApp {
         let pid = self.selected_project.unwrap_or(0);
         let gid = program.id;
         let total = program.soundboard.len();
-        let pages = ((total + SB_PER_PAGE - 1) / SB_PER_PAGE).max(1);
+        let slot_count = program.soundboard_slot_count();
+        // 始终保留一个尾部空白页，便于把音效拖到新的一页
+        let pages = slot_count / SB_PER_PAGE + 1;
         if self.sb_page >= pages {
             self.sb_page = pages - 1;
         }
@@ -233,105 +235,107 @@ impl MusicListApp {
         hline(ui, &p);
         ui.add_space(10.0);
 
-        let mut btns: Vec<(u64, Rect)> = Vec::new();
-        if total == 0 {
-            empty_state(
-                ui,
-                Icon::Sfx,
-                "音效板是空的",
-                "点击「添加音效」或把音频文件拖到此处；每个音效可单独设置音量、起始段与均衡器",
-                &p,
-            );
-        } else {
-            ui.horizontal(|ui| {
-                ui.add_space(12.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    for row in 0..3 {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            for col in 0..3 {
-                                let slot = row * 3 + col;
-                                let idx = start_idx + slot;
-                                if let Some(item) = program.soundboard.get(idx) {
-                                    let progress = self
-                                        .sfx_playing
-                                        .iter()
-                                        .find(|(id, _)| *id == item.id)
-                                        .map(|(_, pr)| *pr);
-                                    let selected = self.selected_item == Some(item.id);
-                                    let (resp, rect) = soundboard_button(
-                                        ui,
-                                        &p,
-                                        item,
-                                        slot + 1,
-                                        progress,
-                                        selected,
-                                        &mut actions,
-                                    );
-                                    btns.push((item.id, rect));
-                                    if resp.clicked() {
-                                        actions.push(SbPanelAction::Select(item.id));
-                                        actions.push(SbPanelAction::Toggle(item.id));
-                                    }
-                                    resp.context_menu(|ui| {
-                                        if ui.button("编辑属性").clicked() {
-                                            actions.push(SbPanelAction::Select(item.id));
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("重命名").clicked() {
-                                            actions.push(SbPanelAction::Rename(item.id));
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("试听 / 停止").clicked() {
-                                            actions.push(SbPanelAction::Toggle(item.id));
-                                            ui.close_menu();
-                                        }
-                                        ui.separator();
-                                        if ui.button("删除").clicked() {
-                                            actions.push(SbPanelAction::Delete(item.id));
-                                            ui.close_menu();
-                                        }
-                                    });
-                                } else {
-                                    let (rect, _) =
-                                        ui.allocate_exact_size(vec2(94.0, 60.0), Sense::hover());
-                                    let painter = ui.painter();
-                                    painter.rect_filled(
-                                        rect,
-                                        CornerRadius::same(8),
-                                        p.tile_bg.gamma_multiply(0.4),
-                                    );
-                                    painter.rect_stroke(
-                                        rect,
-                                        CornerRadius::same(8),
-                                        Stroke::new(1.0_f32, p.divider),
-                                        StrokeKind::Inside,
-                                    );
-                                    painter.text(
-                                        rect.center(),
-                                        Align2::CENTER_CENTER,
-                                        format!("{}", slot + 1),
-                                        FontId::proportional(12.0),
-                                        p.text_tertiary,
-                                    );
+        let mut slot_rects: Vec<(usize, Rect)> = Vec::new();
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                for row in 0..3 {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for col in 0..3 {
+                            let local = row * 3 + col;
+                            let abs_slot = start_idx + local;
+                            if let Some(item) = program.sfx_at_slot(abs_slot) {
+                                let progress = self
+                                    .sfx_playing
+                                    .iter()
+                                    .find(|(id, _)| *id == item.id)
+                                    .map(|(_, pr)| *pr);
+                                let selected = self.selected_item == Some(item.id);
+                                let (resp, rect) = soundboard_button(
+                                    ui,
+                                    &p,
+                                    item,
+                                    local + 1,
+                                    progress,
+                                    selected,
+                                    &mut actions,
+                                );
+                                slot_rects.push((abs_slot, rect));
+                                if resp.clicked() {
+                                    actions.push(SbPanelAction::Select(item.id));
+                                    actions.push(SbPanelAction::Toggle(item.id));
                                 }
+                                resp.context_menu(|ui| {
+                                    if ui.button("编辑属性").clicked() {
+                                        actions.push(SbPanelAction::Select(item.id));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("重命名").clicked() {
+                                        actions.push(SbPanelAction::Rename(item.id));
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("试听 / 停止").clicked() {
+                                        actions.push(SbPanelAction::Toggle(item.id));
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if ui.button("删除").clicked() {
+                                        actions.push(SbPanelAction::Delete(item.id));
+                                        ui.close_menu();
+                                    }
+                                });
+                            } else {
+                                let (rect, _) =
+                                    ui.allocate_exact_size(vec2(94.0, 60.0), Sense::hover());
+                                let painter = ui.painter();
+                                painter.rect_filled(
+                                    rect,
+                                    CornerRadius::same(8),
+                                    p.tile_bg.gamma_multiply(0.4),
+                                );
+                                painter.rect_stroke(
+                                    rect,
+                                    CornerRadius::same(8),
+                                    Stroke::new(1.0_f32, p.divider),
+                                    StrokeKind::Inside,
+                                );
+                                painter.text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    format!("{}", local + 1),
+                                    FontId::proportional(12.0),
+                                    p.text_tertiary,
+                                );
+                                slot_rects.push((abs_slot, rect));
                             }
-                        });
-                    }
-                });
+                        }
+                    });
+                }
             });
-        }
-        self.soundboard_grid_rect = if let Some((_, first)) = btns.first() {
+        });
+        self.soundboard_grid_rect = if let Some((_, first)) = slot_rects.first() {
             let mut r = *first;
-            for (_, br) in &btns {
+            for (_, br) in &slot_rects {
                 r = r.union(*br);
             }
             r
         } else {
             Rect::NOTHING
         };
-        self.soundboard_btns = btns;
+        self.soundboard_slot_rects = slot_rects;
+        if total == 0 {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                ui.label(
+                    RichText::new("音效板是空的：点击「添加音效」，或把音频文件 / 曲目拖到任意格子")
+                        .size(11.0)
+                        .color(p.text_tertiary),
+                );
+            });
+        }
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             ui.add_space(14.0);
