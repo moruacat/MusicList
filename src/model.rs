@@ -567,6 +567,21 @@ pub struct AppSettings {
     /// 上次关闭时是否处于最大化
     #[serde(default)]
     pub window_maximized: bool,
+    /// 混音器：音乐通道静音
+    #[serde(default)]
+    pub music_muted: bool,
+    /// 混音器：音效通道静音
+    #[serde(default)]
+    pub sfx_muted: bool,
+    /// 混音器：总输出静音
+    #[serde(default)]
+    pub master_muted: bool,
+    /// 混音器：独奏音乐（音效通道自动静音）
+    #[serde(default)]
+    pub music_solo: bool,
+    /// 混音器：独奏音效（音乐通道自动静音）
+    #[serde(default)]
+    pub sfx_solo: bool,
 }
 
 fn default_duck_amount() -> f32 {
@@ -618,6 +633,11 @@ impl Default for AppSettings {
             window_pos: None,
             window_size: None,
             window_maximized: false,
+            music_muted: false,
+            sfx_muted: false,
+            master_muted: false,
+            music_solo: false,
+            sfx_solo: false,
         }
     }
 }

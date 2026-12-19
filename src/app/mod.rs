@@ -321,6 +321,13 @@ impl MusicListApp {
             e.set_master_volume(data.settings.master_volume);
             e.set_music_volume(data.settings.music_volume);
             e.set_sfx_volume(data.settings.sfx_volume);
+            e.set_mixer_state(
+                data.settings.music_muted,
+                data.settings.sfx_muted,
+                data.settings.master_muted,
+                data.settings.music_solo,
+                data.settings.sfx_solo,
+            );
             e.set_master_eq(&data.settings.master_eq);
             e.set_auto_duck(data.settings.auto_duck, data.settings.duck_amount);
             e.set_limiter(data.settings.auto_limit, data.settings.limit_threshold_db);
@@ -1216,9 +1223,17 @@ impl MusicListApp {
 
     pub fn sync_volumes(&self) {
         if let Some(e) = &self.engine {
-            e.set_master_volume(self.data.settings.master_volume);
-            e.set_music_volume(self.data.settings.music_volume);
-            e.set_sfx_volume(self.data.settings.sfx_volume);
+            let s = &self.data.settings;
+            e.set_master_volume(s.master_volume);
+            e.set_music_volume(s.music_volume);
+            e.set_sfx_volume(s.sfx_volume);
+            e.set_mixer_state(
+                s.music_muted,
+                s.sfx_muted,
+                s.master_muted,
+                s.music_solo,
+                s.sfx_solo,
+            );
         }
     }
 
@@ -2768,48 +2783,6 @@ impl MusicListApp {
         resp
     }
 
-    /// 一组音量：图标 + 标签 + 固定宽度滑块 + 可直接输入数字的固定宽度百分比（支持缩进）
-    fn volume_group_vertical(
-        ui: &mut Ui,
-        p: &Palette,
-        icon: Icon,
-        label: &str,
-        value: &mut f32,
-        indent: f32,
-    ) -> bool {
-        let mut changed = false;
-        ui.horizontal(|ui| {
-            if indent > 0.0 {
-                ui.add_space(indent);
-            }
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.spacing_mut().interact_size.y = 18.0;
-            ui.spacing_mut().button_padding = egui::vec2(4.0, 0.0);
-            let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
-            paint_icon(ui.painter(), r, icon, p.text_secondary);
-            ui.add_sized(
-                egui::vec2(38.0, 18.0),
-                egui::Label::new(RichText::new(label).size(11.5).color(p.text_secondary)),
-            );
-            if h_slider(ui, value, 0.0, 1.0, 84.0, p, p.accent).changed() {
-                changed = true;
-            }
-            let mut pct = (value.clamp(0.0, 1.0) * 100.0).round() as i32;
-            let resp = ui.add_sized(
-                egui::vec2(52.0, 18.0),
-                egui::DragValue::new(&mut pct)
-                    .range(0..=100)
-                    .speed(1.0)
-                    .suffix("%"),
-            );
-            if resp.changed() {
-                *value = pct.clamp(0, 100) as f32 / 100.0;
-                changed = true;
-            }
-        });
-        changed
-    }
-
     fn ui_bottombar(&mut self, ui: &mut Ui) {
         let p = self.p;
         let rect = ui.max_rect();
@@ -2818,13 +2791,14 @@ impl MusicListApp {
         ui.add_space(4.0);
         let avail_w = ui.available_width();
         let right_w = 300.0;
+        let bar_h = 160.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(10.0);
             let left_w = (avail_w - 10.0 - 12.0 - right_w - 8.0).max(300.0);
-            // 左侧：紧凑单行传输条
+            // 左侧：紧凑单行传输条（在底栏高度内垂直居中）
             ui.allocate_ui_with_layout(
-                egui::vec2(left_w, 72.0),
+                egui::vec2(left_w, bar_h),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -2971,47 +2945,79 @@ impl MusicListApp {
                 },
             );
             ui.add_space(12.0);
-            // 右侧：输出电平表 + 三行音量（总音量在上，音乐/音效缩进在下）
+            // 右侧：混音器（音乐 / 音效 / 总输出三列：竖推子 + 电平条 + 静音/独奏 + 百分比输入）
             ui.allocate_ui_with_layout(
-                egui::vec2(right_w, 72.0),
+                egui::vec2(right_w, bar_h),
                 Layout::left_to_right(Align::Center),
                 |ui| {
+                    ui.add_space(4.0);
+                    ui.spacing_mut().item_spacing.x = 8.0;
                     let now = Instant::now();
                     let clip = self.meter_clip_until.map(|t| now < t).unwrap_or(false);
-                    output_meter(
+                    let mut changed = false;
+
+                    let mut music = self.data.settings.music_volume;
+                    let mut music_muted = self.data.settings.music_muted;
+                    let mut music_solo = self.data.settings.music_solo;
+                    if mixer_strip(
                         ui,
                         &p,
-                        self.meter_l,
-                        self.meter_r,
+                        "音乐",
+                        &mut music,
+                        self.meter_music,
+                        0.0,
+                        &mut music_muted,
+                        Some(&mut music_solo),
+                        None,
+                    ) {
+                        self.data.settings.music_volume = music;
+                        self.data.settings.music_muted = music_muted;
+                        self.data.settings.music_solo = music_solo;
+                        changed = true;
+                    }
+
+                    let mut sfx = self.data.settings.sfx_volume;
+                    let mut sfx_muted = self.data.settings.sfx_muted;
+                    let mut sfx_solo = self.data.settings.sfx_solo;
+                    if mixer_strip(
+                        ui,
+                        &p,
+                        "音效",
+                        &mut sfx,
+                        self.meter_sfx,
+                        0.0,
+                        &mut sfx_muted,
+                        Some(&mut sfx_solo),
+                        None,
+                    ) {
+                        self.data.settings.sfx_volume = sfx;
+                        self.data.settings.sfx_muted = sfx_muted;
+                        self.data.settings.sfx_solo = sfx_solo;
+                        changed = true;
+                    }
+
+                    let mut master = self.data.settings.master_volume;
+                    let mut master_muted = self.data.settings.master_muted;
+                    if mixer_strip(
+                        ui,
+                        &p,
+                        "总输出",
+                        &mut master,
+                        self.meter_l.max(self.meter_r),
                         self.meter_peak,
-                        clip,
-                    );
-                    ui.add_space(8.0);
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        let mut master = self.data.settings.master_volume;
-                        if Self::volume_group_vertical(
-                            ui, &p, Icon::Speaker, "总音量", &mut master, 0.0,
-                        ) {
-                            self.data.settings.master_volume = master;
-                            self.sync_volumes();
-                            self.mark_dirty();
-                        }
-                        let mut music = self.data.settings.music_volume;
-                        if Self::volume_group_vertical(
-                            ui, &p, Icon::Music, "音乐", &mut music, 14.0,
-                        ) {
-                            self.data.settings.music_volume = music;
-                            self.sync_volumes();
-                            self.mark_dirty();
-                        }
-                        let mut sfx = self.data.settings.sfx_volume;
-                        if Self::volume_group_vertical(ui, &p, Icon::Sfx, "音效", &mut sfx, 14.0) {
-                            self.data.settings.sfx_volume = sfx;
-                            self.sync_volumes();
-                            self.mark_dirty();
-                        }
-                    });
+                        &mut master_muted,
+                        None,
+                        Some(clip),
+                    ) {
+                        self.data.settings.master_volume = master;
+                        self.data.settings.master_muted = master_muted;
+                        changed = true;
+                    }
+
+                    if changed {
+                        self.sync_volumes();
+                        self.mark_dirty();
+                    }
                 },
             );
             ui.add_space(8.0);
@@ -3146,6 +3152,13 @@ impl MusicListApp {
                 engine.set_master_volume(self.data.settings.master_volume);
                 engine.set_music_volume(self.data.settings.music_volume);
                 engine.set_sfx_volume(self.data.settings.sfx_volume);
+                engine.set_mixer_state(
+                    self.data.settings.music_muted,
+                    self.data.settings.sfx_muted,
+                    self.data.settings.master_muted,
+                    self.data.settings.music_solo,
+                    self.data.settings.sfx_solo,
+                );
                 engine.set_master_eq(&self.data.settings.master_eq);
                 engine.set_auto_duck(self.data.settings.auto_duck, self.data.settings.duck_amount);
                 engine.set_manual_duck(self.duck_active());
@@ -4337,60 +4350,240 @@ fn mode_card(
     resp.clicked()
 }
 
-/// 输出电平表（L/R 双通道 + 峰值保持 + 削波/限幅保护指示）
-fn output_meter(ui: &mut Ui, p: &Palette, left: f32, right: f32, peak: f32, clip: bool) {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(42.0, 50.0), Sense::hover());
+/// 混音器竖向推子（0..1），拖动调节，双击回到 100%
+fn mixer_fader(ui: &mut Ui, p: &Palette, value: &mut f32, height: f32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(20.0, height), Sense::click_and_drag());
+    let mut changed = false;
+    let top = rect.top() + 6.0;
+    let bottom = rect.bottom() - 6.0;
+    let cx = rect.center().x;
+    if resp.is_pointer_button_down_on() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let t = ((bottom - pos.y) / (bottom - top)).clamp(0.0, 1.0);
+            if (t - *value).abs() > 1e-4 {
+                *value = t;
+                changed = true;
+            }
+        }
+    }
+    if resp.double_clicked() {
+        *value = 1.0;
+        changed = true;
+    }
     let painter = ui.painter();
-    let bar_w = 11.0;
-    let gap = 4.0;
-    let top = rect.top() + 3.0;
-    let bottom = rect.bottom() - 2.0;
-    let h = (bottom - top).max(4.0);
-    let x0 = rect.left() + 2.0;
-    let x1 = x0 + bar_w + gap;
-    let to_h = |v: f32| -> f32 {
+    let track = Rect::from_min_max(pos2(cx - 2.0, top), pos2(cx + 2.0, bottom));
+    painter.rect_filled(track, CornerRadius::same(2), p.pressed);
+    let t = value.clamp(0.0, 1.0);
+    let ky = bottom - t * (bottom - top);
+    if ky < bottom - 0.5 {
+        let fill = Rect::from_min_max(pos2(cx - 2.0, ky), pos2(cx + 2.0, bottom));
+        painter.rect_filled(fill, CornerRadius::same(2), p.accent);
+    }
+    let hovered = resp.hovered() || resp.dragged();
+    let r = if hovered { 6.5 } else { 5.5 };
+    let kc = pos2(cx, ky);
+    painter.circle_filled(kc, r, if hovered { p.text } else { p.text_secondary });
+    if hovered {
+        painter.circle_stroke(kc, r + 2.0, Stroke::new(1.2_f32, p.accent));
+    }
+    let _ = resp.on_hover_text("拖动调节音量，双击回到 100%");
+    changed
+}
+
+/// 混音器分段电平条：-48..0 dB 映射为 12 段（绿 → 黄 → 红），可叠加峰值保持线
+fn mixer_meter(ui: &mut Ui, p: &Palette, level: f32, peak: f32, height: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, height), Sense::hover());
+    let painter = ui.painter();
+    let segs = 12usize;
+    let gap = 1.5;
+    let seg_h = (rect.height() - gap * (segs as f32 - 1.0)) / segs as f32;
+    let to_frac = |v: f32| -> f32 {
         if v <= 0.0001 {
             0.0
         } else {
             let db = 20.0 * v.max(0.0001).log10();
-            ((db + 48.0) / 48.0).clamp(0.0, 1.0) * h
+            ((db + 48.0) / 48.0).clamp(0.0, 1.0)
         }
     };
-    for (x, val) in [(x0, left), (x1, right)] {
-        let bg = Rect::from_min_size(pos2(x, top), egui::vec2(bar_w, h));
-        painter.rect_filled(bg, CornerRadius::same(2), p.tile_bg);
-        let fh = to_h(val);
-        if fh > 0.5 {
-            let fr = Rect::from_min_max(pos2(x, bottom - fh), pos2(x + bar_w, bottom));
-            let color = if val >= 0.99 {
-                p.danger
-            } else if val >= 0.75 {
-                p.warning
-            } else {
-                p.accent
-            };
-            painter.rect_filled(fr, CornerRadius::same(2), color);
-        }
-        let ph = to_h(peak);
-        if ph > 0.5 {
-            painter.line_segment(
-                [pos2(x, bottom - ph), pos2(x + bar_w, bottom - ph)],
-                Stroke::new(1.5_f32, p.text),
-            );
-        }
+    let lit = (to_frac(level) * segs as f32).ceil() as usize;
+    for i in 0..segs {
+        let y1 = rect.bottom() - i as f32 * (seg_h + gap);
+        let y0 = y1 - seg_h;
+        let seg = Rect::from_min_max(pos2(rect.left(), y0), pos2(rect.right(), y1));
+        let pos = (i as f32 + 0.5) / segs as f32;
+        let color = if i >= lit {
+            p.tile_bg
+        } else if pos > 0.88 {
+            p.danger
+        } else if pos > 0.68 {
+            p.warning
+        } else {
+            p.success
+        };
+        painter.rect_filled(seg, CornerRadius::same(1), color);
     }
-    let clip_center = pos2(x1 + bar_w + 6.0, top + 5.0);
-    painter.circle_filled(
-        clip_center,
-        3.5,
-        if clip { p.danger } else { p.border },
+    let pf = to_frac(peak);
+    if pf > 0.01 {
+        let py = rect.bottom() - pf * rect.height();
+        painter.line_segment(
+            [pos2(rect.left(), py), pos2(rect.right(), py)],
+            Stroke::new(1.5_f32, p.text),
+        );
+    }
+}
+
+/// 混音器小按钮（静音：喇叭图标 / 独奏：S），激活时按对应颜色高亮
+fn mixer_toggle(
+    ui: &mut Ui,
+    p: &Palette,
+    icon: Option<Icon>,
+    text: &str,
+    active: bool,
+    active_color: Color32,
+    tip: &str,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(28.0, 18.0), Sense::click());
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let painter = ui.painter();
+    let bg = if active {
+        active_color.gamma_multiply(0.22)
+    } else if pressed {
+        p.pressed
+    } else if hovered {
+        p.tile_hover
+    } else {
+        p.tile_bg
+    };
+    painter.rect_filled(rect, CornerRadius::same(4), bg);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(1.0_f32, if active { active_color } else { p.border }),
+        StrokeKind::Inside,
     );
-    resp.on_hover_text(format!(
-        "输出电平  L {}  R {}{}",
-        fmt_meter_db(left),
-        fmt_meter_db(right),
-        if clip { "  · 削波/限幅保护" } else { "" }
-    ));
+    let fg = if active { active_color } else { p.text_secondary };
+    if let Some(ic) = icon {
+        paint_icon(
+            painter,
+            Rect::from_center_size(rect.center(), egui::vec2(13.0, 13.0)),
+            ic,
+            fg,
+        );
+    } else {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            text,
+            FontId::proportional(11.0),
+            fg,
+        );
+    }
+    resp.on_hover_text(tip).clicked()
+}
+
+/// 混音器单列：标签 + 竖推子/电平条 + 静音/独奏 + 百分比输入
+fn mixer_strip(
+    ui: &mut Ui,
+    p: &Palette,
+    label: &str,
+    value: &mut f32,
+    meter: f32,
+    peak: f32,
+    muted: &mut bool,
+    solo: Option<&mut bool>,
+    clip: Option<bool>,
+) -> bool {
+    let mut changed = false;
+    let col_w = 92.0;
+    ui.allocate_ui_with_layout(
+        egui::vec2(col_w, 152.0),
+        Layout::top_down(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            // 标签（总输出列在标签旁显示削波指示点）
+            {
+                let (lr, _) = ui.allocate_exact_size(egui::vec2(col_w, 16.0), Sense::hover());
+                let painter = ui.painter();
+                let text_color = if clip == Some(true) {
+                    p.danger
+                } else {
+                    p.text_secondary
+                };
+                let galley = painter.layout_no_wrap(
+                    label.to_string(),
+                    FontId::proportional(11.5),
+                    text_color,
+                );
+                let tw = galley.size().x;
+                let extra = if clip.is_some() { 12.0 } else { 0.0 };
+                let x0 = lr.center().x - (tw + extra) / 2.0;
+                let y0 = lr.center().y - galley.size().y / 2.0;
+                painter.galley(pos2(x0, y0), galley, text_color);
+                if let Some(c) = clip {
+                    painter.circle_filled(
+                        pos2(x0 + tw + 8.0, lr.center().y),
+                        3.0,
+                        if c { p.danger } else { p.border },
+                    );
+                }
+            }
+            // 推子 + 电平条
+            let mid_h = 80.0;
+            ui.allocate_ui_with_layout(
+                egui::vec2(col_w, mid_h),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add_space((col_w - 20.0 - 4.0 - 14.0) / 2.0);
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    if mixer_fader(ui, p, value, mid_h) {
+                        changed = true;
+                    }
+                    mixer_meter(ui, p, meter, peak, mid_h);
+                },
+            );
+            // 静音 / 独奏
+            let btn_total = if solo.is_some() { 28.0 * 2.0 + 4.0 } else { 28.0 };
+            ui.allocate_ui_with_layout(
+                egui::vec2(col_w, 18.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.add_space((col_w - btn_total) / 2.0);
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let mtip = if *muted { "取消静音" } else { "静音该通道" };
+                    if mixer_toggle(ui, p, Some(Icon::Speaker), "", *muted, p.danger, mtip) {
+                        *muted = !*muted;
+                        changed = true;
+                    }
+                    if let Some(solo) = solo {
+                        let stip = if *solo {
+                            "取消独奏"
+                        } else {
+                            "独奏：仅保留该通道（另一通道自动静音）"
+                        };
+                        if mixer_toggle(ui, p, None, "S", *solo, p.warning, stip) {
+                            *solo = !*solo;
+                            changed = true;
+                        }
+                    }
+                },
+            );
+            // 百分比输入框
+            let mut pct = (value.clamp(0.0, 1.0) * 100.0).round() as i32;
+            let resp = ui.add_sized(
+                egui::vec2(64.0, 18.0),
+                egui::DragValue::new(&mut pct)
+                    .range(0..=100)
+                    .speed(1.0)
+                    .suffix("%"),
+            );
+            if resp.changed() {
+                *value = pct.clamp(0, 100) as f32 / 100.0;
+                changed = true;
+            }
+        },
+    );
+    changed
 }
 
 fn fmt_meter_db(v: f32) -> String {
@@ -4517,7 +4710,7 @@ impl App for MusicListApp {
             });
 
         egui::TopBottomPanel::bottom("bottombar")
-            .exact_height(84.0)
+            .exact_height(176.0)
             .frame(Frame::new().fill(p.bar_bg))
             .show(ctx, |ui| {
                 self.ui_bottombar(ui);

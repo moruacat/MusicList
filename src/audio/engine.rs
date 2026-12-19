@@ -76,6 +76,13 @@ struct EngineInner {
     /// 手动闪避（底栏按钮或按住左/右 Alt），与音效闪避使用同一幅度但独立触发
     manual_duck: AtomicBool,
     duck_gain: AtomicU32,
+    /// 混音器静音（音乐 / 音效 / 总输出）
+    music_muted: AtomicBool,
+    sfx_muted: AtomicBool,
+    master_muted: AtomicBool,
+    /// 混音器独奏（音乐 / 音效）
+    music_solo: AtomicBool,
+    sfx_solo: AtomicBool,
     /// 自动音量压制（限幅器）
     limiter_enabled: AtomicBool,
     limiter_threshold: AtomicU32,
@@ -135,11 +142,24 @@ impl CallbackCtx {
         self.tmp.prepare(frames);
         let inner = &self.inner;
         let mut mixer = inner.mixer.lock().unwrap();
-        let master_target = load_f32(&inner.master_vol);
+        let mut master_target = load_f32(&inner.master_vol);
         let mut music_target = load_f32(&inner.music_vol);
-        let sfx_target = load_f32(&inner.sfx_vol);
+        let mut sfx_target = load_f32(&inner.sfx_vol);
         let rate = inner.sample_rate as f32;
         let t = &mut self.tmp;
+
+        // 混音器静音 / 独奏：独奏时另一通道自动静音；总输出静音优先于所有通道
+        let music_solo = inner.music_solo.load(Ordering::Relaxed);
+        let sfx_solo = inner.sfx_solo.load(Ordering::Relaxed);
+        if inner.music_muted.load(Ordering::Relaxed) || (sfx_solo && !music_solo) {
+            music_target = 0.0;
+        }
+        if inner.sfx_muted.load(Ordering::Relaxed) || (music_solo && !sfx_solo) {
+            sfx_target = 0.0;
+        }
+        if inner.master_muted.load(Ordering::Relaxed) {
+            master_target = 0.0;
+        }
 
         // 音效播放时自动压低音乐音量（ducking）；手动闪避按钮/Alt 使用同一幅度独立触发
         let sfx_active = mixer.sfx.iter().any(|t| !t.is_finished());
@@ -383,6 +403,11 @@ impl AudioEngine {
             auto_duck: AtomicBool::new(true),
             manual_duck: AtomicBool::new(false),
             duck_gain: AtomicU32::new(0.4f32.to_bits()),
+            music_muted: AtomicBool::new(false),
+            sfx_muted: AtomicBool::new(false),
+            master_muted: AtomicBool::new(false),
+            music_solo: AtomicBool::new(false),
+            sfx_solo: AtomicBool::new(false),
             limiter_enabled: AtomicBool::new(true),
             limiter_threshold: AtomicU32::new(db_to_lin(-1.0).to_bits()),
             meter_left: AtomicU32::new(0),
@@ -475,6 +500,22 @@ impl AudioEngine {
     /// 设置手动闪避（独立于音效触发的闪避，使用相同的闪避幅度）
     pub fn set_manual_duck(&self, active: bool) {
         self.inner.manual_duck.store(active, Ordering::Relaxed);
+    }
+
+    /// 设置混音器静音与独奏状态（音乐 / 音效 / 总输出）
+    pub fn set_mixer_state(
+        &self,
+        music_muted: bool,
+        sfx_muted: bool,
+        master_muted: bool,
+        music_solo: bool,
+        sfx_solo: bool,
+    ) {
+        self.inner.music_muted.store(music_muted, Ordering::Relaxed);
+        self.inner.sfx_muted.store(sfx_muted, Ordering::Relaxed);
+        self.inner.master_muted.store(master_muted, Ordering::Relaxed);
+        self.inner.music_solo.store(music_solo, Ordering::Relaxed);
+        self.inner.sfx_solo.store(sfx_solo, Ordering::Relaxed);
     }
 
     /// 开始播放音乐（替换当前音乐通道，旧曲目短暂淡出）
