@@ -3,7 +3,7 @@
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::{AddTarget, DialogAction, DragSource, MusicListApp};
-use crate::model::TrackItem;
+use crate::model::{TrackItem, EQ_LABELS, EQ_PRESETS};
 use egui::{
     pos2, vec2, Align, Align2, CornerRadius, FontId, Layout, Rect, Response, RichText, Sense,
     Stroke, StrokeKind, Ui,
@@ -147,7 +147,8 @@ fn soundboard_button(
 impl MusicListApp {
     pub fn ui_soundboard_panel(&mut self, ui: &mut Ui) {
         let p = self.p;
-        self.soundboard_rect = ui.max_rect();
+        let panel_rect = ui.max_rect();
+        self.soundboard_rect = Rect::NOTHING;
         let Some(program) = self.current_program().cloned() else {
             empty_state(
                 ui,
@@ -172,7 +173,7 @@ impl MusicListApp {
         let mut actions: Vec<SbPanelAction> = Vec::new();
 
         // 鼠标滚轮翻页（指针位于音效板面板内）
-        if ui.rect_contains_pointer(self.soundboard_rect) {
+        if ui.rect_contains_pointer(panel_rect) {
             let dy = ui.input(|i| i.raw_scroll_delta.y);
             if dy.abs() > 0.1 {
                 self.sb_scroll_acc += dy;
@@ -346,6 +347,11 @@ impl MusicListApp {
             };
             ui.label(RichText::new(hint).size(11.0).color(p.text_tertiary));
         });
+        // 音效板可拖放区域仅包含音效板本身（不含下方的项目总控面板）
+        self.soundboard_rect = Rect::from_min_max(
+            panel_rect.min,
+            egui::pos2(panel_rect.right(), ui.cursor().top().min(panel_rect.bottom())),
+        );
 
         for a in actions {
             match a {
@@ -390,6 +396,193 @@ impl MusicListApp {
                     id,
                 ),
             }
+        }
+    }
+
+    /// 项目模式右侧音效板下方：项目属性（总均衡器 / 自动压制限幅 / 音效压低音乐）
+    pub fn ui_project_audio_controls(&mut self, ui: &mut Ui) {
+        let p = self.p;
+        ui.add_space(4.0);
+        hline(ui, &p);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            ui.label(RichText::new("项目属性 · 总控").size(13.0).strong().color(p.text));
+            ui.label(
+                RichText::new("均衡 / 压制 / 闪避")
+                    .size(11.0)
+                    .color(p.text_tertiary),
+            );
+        });
+        ui.add_space(4.0);
+
+        let mut lim_enabled = self.data.settings.auto_limit;
+        let mut lim_db = self.data.settings.limit_threshold_db;
+        let mut duck_enabled = self.data.settings.auto_duck;
+        let mut duck_amount = self.data.settings.duck_amount;
+        let mut eq = self.data.settings.master_eq.clone();
+        let mut lim_changed = false;
+        let mut duck_changed = false;
+        let mut eq_changed = false;
+
+        let avail_h = ui.available_height().max(80.0);
+        egui::ScrollArea::vertical()
+            .id_salt("project_audio_controls")
+            .max_height(avail_h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 4.0;
+                        ui.set_width((ui.available_width() - 12.0).max(200.0));
+                        // 自动压制（限幅）
+                        if toggle(ui, &mut lim_enabled, "自动压制（音量过大时限制）", &p)
+                            .on_hover_text("输出峰值超过阈值时自动压低，避免爆音与削波")
+                            .changed()
+                        {
+                            lim_changed = true;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                vec2(30.0, 18.0),
+                                egui::Label::new(RichText::new("阈值").size(11.5).color(p.text_secondary)),
+                            );
+                            if h_slider(ui, &mut lim_db, -12.0, 0.0, 112.0, &p, p.accent).changed() {
+                                lim_db = (lim_db * 2.0).round() / 2.0;
+                                lim_changed = true;
+                            }
+                            if drag_f32(ui, &mut lim_db, -12.0..=0.0, 0.5, " dB", 1, 64.0).changed() {
+                                lim_db = (lim_db * 2.0).round() / 2.0;
+                                lim_changed = true;
+                            }
+                        });
+                        // 音效压低音乐（闪避）
+                        if toggle(ui, &mut duck_enabled, "播放音效时压低音乐", &p)
+                            .on_hover_text("音效响起时自动降低音乐通道音量，音效结束后恢复")
+                            .changed()
+                        {
+                            duck_changed = true;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                vec2(30.0, 18.0),
+                                egui::Label::new(RichText::new("幅度").size(11.5).color(p.text_secondary)),
+                            );
+                            if h_slider(ui, &mut duck_amount, 0.0, 1.0, 112.0, &p, p.accent).changed() {
+                                duck_changed = true;
+                            }
+                            let mut pct = (duck_amount * 100.0).round() as i32;
+                            if ui
+                                .add_sized(
+                                    vec2(64.0, 18.0),
+                                    egui::DragValue::new(&mut pct)
+                                        .range(0..=100)
+                                        .speed(1.0)
+                                        .suffix("%"),
+                                )
+                                .changed()
+                            {
+                                duck_amount = pct.clamp(0, 100) as f32 / 100.0;
+                                duck_changed = true;
+                            }
+                        });
+                        ui.add_space(2.0);
+                        hline(ui, &p);
+                        ui.add_space(2.0);
+                        // 总均衡器
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("总均衡器")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(p.text_secondary),
+                            );
+                            if toggle(ui, &mut eq.enabled, "启用", &p).changed() {
+                                eq_changed = true;
+                            }
+                            egui::ComboBox::from_id_salt("project_master_eq_preset")
+                                .selected_text(RichText::new("预设").size(11.5))
+                                .width(76.0)
+                                .show_ui(ui, |ui| {
+                                    for preset in EQ_PRESETS {
+                                        if ui.selectable_label(false, preset.name).clicked() {
+                                            eq.set_preset(preset);
+                                            eq.enabled = true;
+                                            eq_changed = true;
+                                        }
+                                    }
+                                });
+                            if btn_small(ui, "重置", &p).clicked() {
+                                eq.reset();
+                                eq_changed = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                vec2(30.0, 18.0),
+                                egui::Label::new(RichText::new("前级").size(11.5).color(p.text_secondary)),
+                            );
+                            let mut pre = eq.preamp_db;
+                            if h_slider(ui, &mut pre, -12.0, 12.0, 112.0, &p, p.accent).changed() {
+                                eq.preamp_db = (pre * 2.0).round() / 2.0;
+                                eq_changed = true;
+                            }
+                            if drag_f32(ui, &mut eq.preamp_db, -12.0..=12.0, 0.5, " dB", 1, 64.0)
+                                .changed()
+                            {
+                                eq.preamp_db = (eq.preamp_db * 2.0).round() / 2.0;
+                                eq_changed = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 1.0;
+                            for i in 0..10 {
+                                ui.allocate_ui_with_layout(
+                                    vec2(27.0, 84.0),
+                                    egui::Layout::top_down(egui::Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.set_width(27.0);
+                                        let mut v = eq.bands_db[i];
+                                        let dresp = band_drag(ui, &mut v, 26.0);
+                                        let fresp = eq_fader(ui, &mut v, &p, 52.0);
+                                        if dresp.changed() || fresp.changed() {
+                                            eq.bands_db[i] = v;
+                                            if !eq.enabled {
+                                                eq.enabled = true;
+                                            }
+                                            eq_changed = true;
+                                        }
+                                        ui.label(
+                                            RichText::new(EQ_LABELS[i])
+                                                .size(9.5)
+                                                .color(p.text_tertiary),
+                                        );
+                                    },
+                                );
+                            }
+                        });
+                    });
+                });
+            });
+
+        if lim_changed {
+            self.data.settings.auto_limit = lim_enabled;
+            self.data.settings.limit_threshold_db = lim_db.clamp(-12.0, 0.0);
+            self.sync_limiter();
+            self.mark_dirty();
+        }
+        if duck_changed {
+            self.data.settings.auto_duck = duck_enabled;
+            self.data.settings.duck_amount = duck_amount.clamp(0.0, 1.0);
+            self.sync_duck();
+            self.mark_dirty();
+        }
+        if eq_changed {
+            self.data.settings.master_eq = eq;
+            self.sync_master_eq();
+            self.mark_dirty();
         }
     }
 }

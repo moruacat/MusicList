@@ -279,6 +279,7 @@ impl MusicListApp {
             e.set_sfx_volume(data.settings.sfx_volume);
             e.set_master_eq(&data.settings.master_eq);
             e.set_auto_duck(data.settings.auto_duck, data.settings.duck_amount);
+            e.set_limiter(data.settings.auto_limit, data.settings.limit_threshold_db);
         }
         let selected_project = data
             .settings
@@ -703,6 +704,15 @@ impl MusicListApp {
     pub fn sync_duck(&self) {
         if let Some(e) = &self.engine {
             e.set_auto_duck(self.data.settings.auto_duck, self.data.settings.duck_amount);
+        }
+    }
+
+    pub fn sync_limiter(&self) {
+        if let Some(e) = &self.engine {
+            e.set_limiter(
+                self.data.settings.auto_limit,
+                self.data.settings.limit_threshold_db,
+            );
         }
     }
 
@@ -2544,6 +2554,10 @@ impl MusicListApp {
                 engine.set_sfx_volume(self.data.settings.sfx_volume);
                 engine.set_master_eq(&self.data.settings.master_eq);
                 engine.set_auto_duck(self.data.settings.auto_duck, self.data.settings.duck_amount);
+                engine.set_limiter(
+                    self.data.settings.auto_limit,
+                    self.data.settings.limit_threshold_db,
+                );
                 let name = engine.device_name.clone();
                 self.engine = Some(engine);
                 self.engine_error = None;
@@ -3765,7 +3779,10 @@ impl App for MusicListApp {
                 .frame(Frame::new().fill(p.content_bg))
                 .show(ctx, |ui| {
                     match self.mode {
-                        AppMode::Project => self.ui_soundboard_panel(ui),
+                        AppMode::Project => {
+                            self.ui_soundboard_panel(ui);
+                            self.ui_project_audio_controls(ui);
+                        }
                         AppMode::Player => self.ui_props_panel(ui),
                         AppMode::Home => {}
                     }

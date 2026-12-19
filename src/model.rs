@@ -522,9 +522,15 @@ pub struct AppSettings {
     /// 音效播放时自动压低音乐音量
     #[serde(default = "default_true")]
     pub auto_duck: bool,
-    /// 自动压制幅度（0..1，表示音乐音量被降低的比例）
+    /// 自动压低音乐幅度（0..1，表示音乐音量被降低的比例）
     #[serde(default = "default_duck_amount")]
     pub duck_amount: f32,
+    /// 自动音量压制（限幅）：音量过大时自动限制，避免削波
+    #[serde(default = "default_true")]
+    pub auto_limit: bool,
+    /// 自动压制阈值（dB，-24 ~ 0）
+    #[serde(default = "default_limit_db")]
+    pub limit_threshold_db: f32,
     /// 上次关闭时的窗口位置（外框左上角，逻辑点）
     #[serde(default)]
     pub window_pos: Option<[f32; 2]>,
@@ -535,6 +541,10 @@ pub struct AppSettings {
 
 fn default_duck_amount() -> f32 {
     0.6
+}
+
+fn default_limit_db() -> f32 {
+    -1.0
 }
 
 fn default_volume() -> f32 {
@@ -572,6 +582,8 @@ impl Default for AppSettings {
             master_eq: EqSettings::default(),
             auto_duck: true,
             duck_amount: default_duck_amount(),
+            auto_limit: true,
+            limit_threshold_db: default_limit_db(),
             window_pos: None,
             window_size: None,
         }
@@ -756,6 +768,8 @@ mod tests {
         assert!(!data.settings.onboarded);
         assert!(data.settings.auto_duck);
         assert!((data.settings.duck_amount - 0.6).abs() < 1e-6);
+        assert!(data.settings.auto_limit);
+        assert!((data.settings.limit_threshold_db + 1.0).abs() < 1e-6);
         assert!(!data.settings.master_eq.enabled);
     }
 

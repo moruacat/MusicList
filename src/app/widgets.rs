@@ -647,9 +647,14 @@ pub fn drag_f64(
 /// 均衡器频段数值框（小字号，支持精确输入）
 pub fn band_drag(ui: &mut Ui, value: &mut f32, width: f32) -> Response {
     ui.scope(|ui| {
+        // DragValue 内部使用 Button（按文本宽度 + padding 自适应）且最小宽度为 interact_size，
+        // 因此必须同时收窄 interact_size、按钮内边距与文字字号，避免相邻输入框重叠
+        ui.spacing_mut().interact_size = vec2(width, 16.0);
+        ui.spacing_mut().button_padding = vec2(1.0, 1.0);
+        ui.style_mut().drag_value_text_style = egui::TextStyle::Small;
         ui.style_mut()
             .text_styles
-            .insert(egui::TextStyle::Body, FontId::proportional(9.5));
+            .insert(egui::TextStyle::Small, FontId::proportional(8.5));
         ui.add_sized(
             vec2(width, 16.0),
             egui::DragValue::new(value)

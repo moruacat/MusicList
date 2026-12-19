@@ -68,6 +68,9 @@ struct EngineInner {
     /// 音效播放时自动压低音乐音量
     auto_duck: AtomicBool,
     duck_gain: AtomicU32,
+    /// 自动音量压制（限幅器）
+    limiter_enabled: AtomicBool,
+    limiter_threshold: AtomicU32,
     sample_rate: u32,
 }
 
@@ -75,6 +78,8 @@ struct EngineInner {
 struct CallbackCtx {
     inner: Arc<EngineInner>,
     tmp: TmpBuffers,
+    /// 限幅器当前增益（1.0 表示不衰减）
+    limit_gain: f32,
 }
 
 struct TmpBuffers {
@@ -107,6 +112,7 @@ impl CallbackCtx {
         Self {
             inner,
             tmp: TmpBuffers::new(),
+            limit_gain: 1.0,
         }
     }
 
@@ -184,10 +190,33 @@ impl CallbackCtx {
             return;
         }
         let master_cur = self.render(frames);
+        let limiter_on = self.inner.limiter_enabled.load(Ordering::Relaxed);
+        let threshold = load_f32(&self.inner.limiter_threshold).max(0.01);
+        let mut lg = self.limit_gain;
         let tmp = &self.tmp;
         for i in 0..frames {
-            let l = (tmp.mus_l[i] * master_cur).clamp(-1.0, 1.0);
-            let r = (tmp.mus_r[i] * master_cur).clamp(-1.0, 1.0);
+            let mut l = tmp.mus_l[i] * master_cur;
+            let mut r = tmp.mus_r[i] * master_cur;
+            if limiter_on {
+                // 峰值限幅：超过阈值时立即衰减，低于阈值后平滑恢复
+                let peak = l.abs().max(r.abs());
+                if peak > threshold {
+                    let target = threshold / peak;
+                    if target < lg {
+                        lg = target;
+                    } else {
+                        lg += (target - lg) * 0.001;
+                    }
+                } else {
+                    lg += (1.0 - lg) * 0.0004;
+                }
+                l *= lg;
+                r *= lg;
+            } else {
+                lg += (1.0 - lg) * 0.05;
+            }
+            let l = l.clamp(-1.0, 1.0);
+            let r = r.clamp(-1.0, 1.0);
             let base = i * channels;
             match channels {
                 0 => {}
@@ -203,6 +232,7 @@ impl CallbackCtx {
                 }
             }
         }
+        self.limit_gain = lg;
     }
 }
 
@@ -293,6 +323,8 @@ impl AudioEngine {
             master_eq_gain: AtomicU32::new(1.0f32.to_bits()),
             auto_duck: AtomicBool::new(true),
             duck_gain: AtomicU32::new(0.4f32.to_bits()),
+            limiter_enabled: AtomicBool::new(true),
+            limiter_threshold: AtomicU32::new(db_to_lin(-1.0).to_bits()),
             sample_rate,
         });
         let stream = match sample_format {
@@ -353,6 +385,13 @@ impl AudioEngine {
         self.inner.auto_duck.store(enabled, Ordering::Relaxed);
         let gain = (1.0 - amount.clamp(0.0, 1.0)).clamp(0.0, 1.0);
         store_f32(&self.inner.duck_gain, gain);
+    }
+
+    /// 设置自动音量压制（限幅器）：threshold_db 为触发阈值（dB）
+    pub fn set_limiter(&self, enabled: bool, threshold_db: f32) {
+        self.inner.limiter_enabled.store(enabled, Ordering::Relaxed);
+        let threshold = db_to_lin(threshold_db.clamp(-24.0, 0.0));
+        store_f32(&self.inner.limiter_threshold, threshold);
     }
 
     /// 开始播放音乐（替换当前音乐通道，旧曲目短暂淡出）
