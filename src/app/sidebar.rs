@@ -12,6 +12,8 @@ enum SideAction {
     ToggleProject(u64),
     SelectProgram(u64, u64),
     NewProgram(u64),
+    ExportRundown(u64, u64, crate::app::rundown::RundownFormat),
+    ImportRundown(u64),
     RenameProject(u64),
     DeleteProject(u64),
     RenameProgram(u64, u64),
@@ -217,6 +219,15 @@ impl MusicListApp {
                     DialogAction::RenameProgram(pid, gid),
                 );
             }
+            SideAction::ExportRundown(pid, gid, kind) => {
+                self.selected_project = Some(pid);
+                self.selected_program = Some(gid);
+                self.export_rundown(kind);
+            }
+            SideAction::ImportRundown(pid) => {
+                self.selected_project = Some(pid);
+                self.import_rundown();
+            }
             SideAction::DeleteProgram(pid, gid) => {
                 let name = self
                     .data
@@ -403,6 +414,10 @@ impl MusicListApp {
                                         actions.push(SideAction::RenameProject(*pid));
                                         ui.close_menu();
                                     }
+                                    if ui.button("导入节目单…").clicked() {
+                                        actions.push(SideAction::ImportRundown(*pid));
+                                        ui.close_menu();
+                                    }
                                     ui.separator();
                                     if ui.button("删除项目").clicked() {
                                         actions.push(SideAction::DeleteProject(*pid));
@@ -478,6 +493,19 @@ impl MusicListApp {
                                                 actions.push(SideAction::RenameProgram(*pid, *gid));
                                                 ui.close_menu();
                                             }
+                                            if ui.button("导出节目单 (JSON)…").clicked() {
+                                                actions.push(SideAction::ExportRundown(*pid, *gid, crate::app::rundown::RundownFormat::Json));
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("导出节目单 (CSV)…").clicked() {
+                                                actions.push(SideAction::ExportRundown(*pid, *gid, crate::app::rundown::RundownFormat::Csv));
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("导出可打印 cue 表…").clicked() {
+                                                actions.push(SideAction::ExportRundown(*pid, *gid, crate::app::rundown::RundownFormat::CueHtml));
+                                                ui.close_menu();
+                                            }
+                                            ui.separator();
                                             if ui.button("删除节目").clicked() {
                                                 actions.push(SideAction::DeleteProgram(*pid, *gid));
                                                 ui.close_menu();

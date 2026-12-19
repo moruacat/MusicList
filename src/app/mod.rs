@@ -7,6 +7,7 @@ pub mod hotkeys;
 pub mod integration;
 pub mod player;
 pub mod project;
+pub mod rundown;
 pub mod props;
 pub mod scan;
 pub mod settings;
@@ -79,6 +80,8 @@ pub enum ConfirmAction {
     RemoveFolder(String),
     ExitApp,
     UnlockPerformance,
+    /// 导入节目单到指定项目（作为新节目追加）
+    ImportRundown { project_id: u64, program: crate::model::Program },
 }
 
 pub struct ConfirmDialog {
@@ -1332,6 +1335,10 @@ impl MusicListApp {
                 self.sync_master_eq();
                 self.mark_dirty();
             }
+            A::ExportRundownJson => self.export_rundown(crate::app::rundown::RundownFormat::Json),
+            A::ExportRundownCsv => self.export_rundown(crate::app::rundown::RundownFormat::Csv),
+            A::ExportRundownCue => self.export_rundown(crate::app::rundown::RundownFormat::CueHtml),
+            A::ImportRundown => self.import_rundown(),
             A::OpenWaveEditor => {
                 let id = self
                     .selected_item
@@ -2817,7 +2824,139 @@ impl MusicListApp {
                 self.mark_dirty();
                 self.show_toast(ToastKind::Success, "演出锁已解除：可以继续编辑");
             }
+            ConfirmAction::ImportRundown { project_id, program } => {
+                self.finish_import_rundown(project_id, program);
+            }
         }
+    }
+
+    // ---------- 节目单导入导出 ----------
+
+    /// 导出当前选中节目单（JSON / CSV / 可打印 cue 表）
+    pub fn export_rundown(&mut self, kind: crate::app::rundown::RundownFormat) {
+        let (Some(pid), Some(gid)) = (self.selected_project, self.selected_program) else {
+            self.show_toast(ToastKind::Info, "请先选择一个节目");
+            return;
+        };
+        let Some(prog) = self.data.program(pid, gid).cloned() else {
+            self.show_toast(ToastKind::Error, "节目不存在");
+            return;
+        };
+        let safe_name: String = prog
+            .name
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .collect();
+        let (ext, filter, content) = match kind {
+            crate::app::rundown::RundownFormat::Json => (
+                "rundown.json",
+                "JSON 节目单",
+                match crate::app::rundown::export_json(&prog) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        self.show_toast(ToastKind::Error, format!("导出失败：{e}"));
+                        return;
+                    }
+                },
+            ),
+            crate::app::rundown::RundownFormat::Csv => (
+                "csv",
+                "CSV 表格",
+                crate::app::rundown::export_csv(&prog),
+            ),
+            crate::app::rundown::RundownFormat::CueHtml => (
+                "html",
+                "可打印 cue 表 (HTML)",
+                crate::app::rundown::export_cue_html(&prog),
+            ),
+        };
+        let path = rfd::FileDialog::new()
+            .set_title(&format!("导出节目单 · {}", prog.name))
+            .set_file_name(&format!("{safe_name}.{ext}"))
+            .add_filter(filter, &[ext])
+            .save_file();
+        let Some(path) = path else { return };
+        match std::fs::write(&path, content.as_bytes()) {
+            Ok(()) => self.show_toast(
+                ToastKind::Success,
+                format!("已导出：{}", path.file_name().unwrap_or_default().to_string_lossy()),
+            ),
+            Err(e) => self.show_toast(ToastKind::Error, format!("写入失败：{e}")),
+        }
+    }
+
+    /// 从 JSON / CSV 导入节目单，确认后作为新节目追加到当前项目
+    pub fn import_rundown(&mut self) {
+        if self.data.settings.performance_lock {
+            self.show_toast(ToastKind::Info, "演出锁已开启，请先解锁");
+            return;
+        }
+        let Some(pid) = self.selected_project else {
+            self.show_toast(ToastKind::Info, "请先选择一个项目");
+            return;
+        };
+        let path = rfd::FileDialog::new()
+            .set_title("导入节目单（JSON / CSV）")
+            .add_filter("节目单", &["json", "csv"])
+            .pick_file();
+        let Some(path) = path else { return };
+        let prog = match crate::app::rundown::import_auto(&path) {
+            Ok(p) => p,
+            Err(e) => {
+                self.show_toast(ToastKind::Error, format!("导入失败：{e}"));
+                return;
+            }
+        };
+        self.open_confirm(
+            "导入节目单",
+            &format!(
+                "将「{}」作为新节目导入到当前项目：{} 首音乐、{} 条音效。
+导入后需要重新链接音频文件（CSV 仅含文件名）。",
+                prog.name,
+                prog.playlist.len(),
+                prog.soundboard.len()
+            ),
+            "导入",
+            ConfirmAction::ImportRundown { project_id: pid, program: prog },
+        );
+    }
+
+    fn finish_import_rundown(&mut self, project_id: u64, mut program: crate::model::Program) {
+        // 重新分配所有 id，避免与现有项目/曲目冲突
+        let gid = self.data.new_id();
+        program.id = gid;
+        let old_groups = program.groups.clone();
+        let mut id_map = std::collections::HashMap::new();
+        for g in &mut program.groups {
+            let old = g.id;
+            g.id = self.data.new_id();
+            id_map.insert(old, g.id);
+        }
+        for t in program.playlist.iter_mut().chain(program.soundboard.iter_mut()) {
+            t.id = self.data.new_id();
+            if let Some(gid) = t.group_id {
+                t.group_id = id_map.get(&gid).copied();
+            }
+        }
+        let _ = old_groups;
+        let name = program.name.clone();
+        let counts = (program.playlist.len(), program.soundboard.len());
+        if let Some(proj) = self.data.project_mut(project_id) {
+            proj.programs.push(program);
+        } else {
+            return;
+        }
+        self.selected_project = Some(project_id);
+        self.selected_program = Some(gid);
+        self.clear_selection();
+        self.sb_page = 0;
+        self.expanded_projects.insert(project_id);
+        self.record_recent_project(project_id);
+        self.mark_dirty();
+        self.show_toast(
+            ToastKind::Success,
+            format!("已导入节目「{name}」：{} 首音乐 / {} 条音效（请重链音频文件）", counts.0, counts.1),
+        );
     }
 
     // ---------- 每帧轮询 ----------

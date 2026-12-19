@@ -27,6 +27,10 @@ pub enum PaletteAction {
     ToggleAutoLimit,
     ToggleMasterEq,
     OpenWaveEditor,
+    ExportRundownJson,
+    ExportRundownCsv,
+    ExportRundownCue,
+    ImportRundown,
 }
 
 #[derive(Clone, Debug)]
@@ -76,6 +80,10 @@ pub fn build_commands(mode: AppMode) -> Vec<PaletteCommand> {
         cmd("项目", "新建音乐组…", "", PaletteAction::NewGroup, "group 分组"),
         cmd("项目", "清空当前播放列表", "", PaletteAction::ClearPlaylist, "clear 清空"),
         cmd("项目", "编辑选中曲目的波形与区段…", "", PaletteAction::OpenWaveEditor, "waveform 波形 区段 选取"),
+        cmd("项目", "导出节目单 (JSON 完整快照)…", "", PaletteAction::ExportRundownJson, "export rundown json 节目单 导出"),
+        cmd("项目", "导出节目单 (CSV 表格)…", "", PaletteAction::ExportRundownCsv, "export rundown csv 节目单 导出"),
+        cmd("项目", "导出可打印 cue 表 (HTML)…", "", PaletteAction::ExportRundownCue, "export cue print html 节目单 导出"),
+        cmd("项目", "导入节目单 (JSON / CSV)…", "", PaletteAction::ImportRundown, "import rundown json csv 节目单 导入"),
         cmd("设置", "打开设置", "", PaletteAction::OpenSettings, "settings 设置"),
         cmd("设置", "音频输出设备…", "", PaletteAction::OpenDevices, "device audio 设备 输出"),
         cmd("设置", "切换深色 / 浅色主题", "", PaletteAction::ToggleTheme, "theme dark light 主题 外观"),
