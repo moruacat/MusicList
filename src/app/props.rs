@@ -77,6 +77,33 @@ fn type_badge(ui: &mut Ui, p: &Palette, text: &str) {
 }
 
 impl MusicListApp {
+    /// 自动下一首 UI 信息：当前三态模式、生效值与来源标签（继承自组 / 继承自列表 / 手动覆盖）
+    fn auto_next_badge(&self, item_id: u64) -> (AutoNextMode, bool, &'static str) {
+        let Some(item) = self.data.find_track(item_id) else {
+            return (AutoNextMode::Inherit, true, "继承自列表");
+        };
+        let mode = item.auto_next_mode_effective();
+        for project in &self.data.projects {
+            for program in &project.programs {
+                if let Some(idx) = program.playlist.iter().position(|t| t.id == item_id) {
+                    if let Some((val, src)) = program.resolve_auto_next(idx) {
+                        return (mode, val, src.label());
+                    }
+                }
+            }
+        }
+        let val = match mode {
+            AutoNextMode::ManualOn => true,
+            AutoNextMode::ManualOff => false,
+            AutoNextMode::Inherit => item.auto_next,
+        };
+        let src = match mode {
+            AutoNextMode::Inherit => "继承自列表",
+            _ => "手动覆盖",
+        };
+        (mode, val, src)
+    }
+
     /// 确保内嵌波形缓存对应选中曲目（后台线程计算峰值包络）
     fn ensure_inline_wave(&mut self, id: u64, path: &std::path::Path) {
         let need = match &self.inline_wave {
@@ -133,7 +160,7 @@ impl MusicListApp {
         let mut set_fade_in: Option<f64> = None;
         let mut set_fade_out: Option<f64> = None;
         let mut set_loop: Option<bool> = None;
-        let mut set_auto: Option<Option<bool>> = None;
+        let mut set_auto_mode: Option<AutoNextMode> = None;
         let mut apply_preset_idx: Option<usize> = None;
         let mut reset_all = false;
 
@@ -221,17 +248,38 @@ impl MusicListApp {
                 ui.label(RichText::new("混合值").size(11.0).color(p.text_tertiary));
             }
         });
+        let mode_first = items[0].auto_next_mode_effective();
+        let mode_same = items
+            .iter()
+            .all(|t| t.auto_next_mode_effective() == mode_first);
         ui.horizontal(|ui| {
-            if btn_small(ui, "全部跟随上级", p).clicked() {
-                set_auto = Some(None);
-            }
-            if btn_small(ui, "全部自动下一首", p).clicked() {
-                set_auto = Some(Some(true));
-            }
-            if btn_small(ui, "全部播完停止", p).clicked() {
-                set_auto = Some(Some(false));
+            ui.label(
+                RichText::new(format!(
+                    "自动下一首：{}",
+                    if mode_same { mode_first.label() } else { "混合值" }
+                ))
+                .size(11.5)
+                .color(if mode_same { p.text_secondary } else { p.accent }),
+            )
+            .on_hover_text("多选曲目自动下一首三态；来源（继承自组 / 继承自列表 / 手动覆盖）可在单选属性中查看");
+        });
+        ui.horizontal_wrapped(|ui| {
+            for m in AutoNextMode::ALL {
+                if btn_small(ui, &format!("全部{}", m.label()), p)
+                    .on_hover_text(m.hint())
+                    .clicked()
+                {
+                    set_auto_mode = Some(m);
+                }
             }
         });
+        if !mode_same {
+            ui.label(
+                RichText::new("混合值：选中曲目的自动下一首模式不一致，可用上方按钮一键覆盖")
+                    .size(11.0)
+                    .color(p.accent),
+            );
+        }
         ui.add_space(8.0);
 
         // 均衡器预设 / 重置
@@ -286,16 +334,10 @@ impl MusicListApp {
             }
             dirty = true;
         }
-        if let Some(ov) = set_auto {
+        if let Some(mode) = set_auto_mode {
             for id in &ids {
                 if let Some(t) = self.data.find_track_mut(*id) {
-                    match ov {
-                        None => t.auto_next_override = None,
-                        Some(v) => {
-                            t.auto_next = v;
-                            t.auto_next_override = Some(v);
-                        }
-                    }
+                    t.set_auto_next_mode(mode);
                 }
             }
             dirty = true;
@@ -321,8 +363,7 @@ impl MusicListApp {
                     t.eq = EqSettings::default();
                     t.loop_track = false;
                     t.repeat_count = 1;
-                    t.auto_next = true;
-                    t.auto_next_override = None;
+                    t.set_auto_next_mode(AutoNextMode::Inherit);
                 }
             }
             dirty = true;
@@ -1010,31 +1051,52 @@ impl MusicListApp {
 
             if tab == 0 {
             section_title(ui, &p, "自动下一首");
-            let mut ov = item.auto_next_override.is_some();
-            if toggle(ui, &mut ov, "覆盖上级", &p)
-                .on_hover_text("开启后可单独设置本曲是否自动下一首；关闭时跟随音乐组 / 音乐列表的上级开关")
-                .changed()
-            {
-                item.auto_next_override = if ov { Some(item.auto_next) } else { None };
+            let cur_mode = item.auto_next_mode_effective();
+            let mut mode = cur_mode;
+            let (_, eff_now, src_now) = self.auto_next_badge(item.id);
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt(("auto_next_mode_top", item.id))
+                    .selected_text(RichText::new(cur_mode.label()).size(12.0))
+                    .width(118.0)
+                    .show_ui(ui, |ui| {
+                        for m in AutoNextMode::ALL {
+                            if ui
+                                .selectable_label(cur_mode == m, m.label())
+                                .on_hover_text(m.hint())
+                                .clicked()
+                            {
+                                mode = m;
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text("自动下一首三态：跟随上级 / 手动覆盖开 / 手动覆盖关");
+                let (eff, src) = match mode {
+                    AutoNextMode::ManualOn => (true, "手动覆盖"),
+                    AutoNextMode::ManualOff => (false, "手动覆盖"),
+                    AutoNextMode::Inherit => (eff_now, src_now),
+                };
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {}",
+                        src,
+                        if eff { "自动下一首" } else { "播完停止" }
+                    ))
+                    .size(11.0)
+                    .color(if eff { p.success } else { p.text_tertiary }),
+                )
+                .on_hover_text("徽章：有效值来源（继承自组 / 继承自列表 / 手动覆盖）与生效结果");
+            });
+            if mode != cur_mode {
+                item.set_auto_next_mode(mode);
                 dirty = true;
             }
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                ui.add_enabled_ui(ov, |ui| {
-                    if toggle(ui, &mut item.auto_next, "自动下一首", &p)
-                        .on_hover_text("仅在上方「覆盖上级」开启时可设置；关闭时本曲跟随上级设置")
-                        .changed()
-                    {
-                        item.auto_next_override = Some(item.auto_next);
-                        dirty = true;
-                    }
-                });
-            });
             ui.label(
-                RichText::new("未开启「覆盖上级」时，本曲自动下一首跟随音乐组 / 音乐列表的开关。")
-                    .size(11.0)
+                RichText::new("自动下一首：播完继续；自动下一组：组末进下一组；循环优先；重复次数播满后按此规则继续。")
+                    .size(10.5)
                     .color(p.text_tertiary),
-            );
+            )
+            .on_hover_text("自动下一首：本曲播完后是否进入下一首（组外曲目继承列表设置）；\n自动下一组：音乐组最后一首播完后是否进入下一组；\n循环：无限重播直到手动停止（优先级最高）；\n重复次数：连续播放 N 遍，播满后仍按自动下一首规则决定是否继续。");
             ui.add_space(14.0);
             } // end tab 0 自动下一首
 
@@ -1057,8 +1119,7 @@ impl MusicListApp {
                     item.eq = EqSettings::default();
                     item.loop_track = false;
                     item.repeat_count = 1;
-                    item.auto_next = true;
-                    item.auto_next_override = None;
+                    item.set_auto_next_mode(AutoNextMode::Inherit);
                     dirty = true;
                     restart = true;
                 }
@@ -1379,10 +1440,9 @@ impl MusicListApp {
                             item.fade_in = 0.0;
                             item.fade_out = 0.0;
                             item.eq = EqSettings::default();
-                            item.set_sfx_trigger(SfxTriggerMode::Once);
+                            item.set_sfx_trigger(SfxTriggerMode::Toggle);
                             item.repeat_count = 1;
-                            item.auto_next = true;
-                            item.auto_next_override = None;
+                            item.set_auto_next_mode(AutoNextMode::Inherit);
                             if is_sfx {
                                 item.sfx_route = SfxRoute::Sfx;
                             }
@@ -1396,26 +1456,45 @@ impl MusicListApp {
                                 .strong()
                                 .color(p.text_secondary),
                         );
-                        let mut ov = item.auto_next_override.is_some();
-                        if toggle(ui, &mut ov, "覆盖上级", &p)
-                            .on_hover_text("开启后可单独设置本曲是否自动下一首；关闭时跟随上级")
-                            .changed()
-                        {
-                            item.auto_next_override = if ov { Some(item.auto_next) } else { None };
+                        let cur_mode = item.auto_next_mode_effective();
+                        let mut mode = cur_mode;
+                        let (_, eff_now, src_now) = self.auto_next_badge(item.id);
+                        egui::ComboBox::from_id_salt(("auto_next_mode_bottom", item.id))
+                            .selected_text(RichText::new(cur_mode.label()).size(11.5))
+                            .width(112.0)
+                            .show_ui(ui, |ui| {
+                                for m in AutoNextMode::ALL {
+                                    if ui
+                                        .selectable_label(cur_mode == m, m.label())
+                                        .on_hover_text(m.hint())
+                                        .clicked()
+                                    {
+                                        mode = m;
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text("自动下一首三态：跟随上级 / 手动覆盖开 / 手动覆盖关");
+                        if mode != cur_mode {
+                            item.set_auto_next_mode(mode);
                             dirty = true;
                         }
-                        ui.horizontal(|ui| {
-                            ui.add_space(10.0);
-                            ui.add_enabled_ui(ov, |ui| {
-                                if toggle(ui, &mut item.auto_next, "自动下一首", &p)
-                                    .on_hover_text("仅在上方「覆盖上级」开启时可设置")
-                                    .changed()
-                                {
-                                    item.auto_next_override = Some(item.auto_next);
-                                    dirty = true;
-                                }
-                            });
-                        });
+                        let (eff, src) = match mode {
+                            AutoNextMode::ManualOn => (true, "手动覆盖"),
+                            AutoNextMode::ManualOff => (false, "手动覆盖"),
+                            AutoNextMode::Inherit => (eff_now, src_now),
+                        };
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {}",
+                                src,
+                                if eff { "自动" } else { "停止" }
+                            ))
+                            .size(10.5)
+                            .color(if eff { p.success } else { p.text_tertiary }),
+                        )
+                        .on_hover_text("徽章：有效值来源（继承自组 / 继承自列表 / 手动覆盖）与生效结果\n\
+自动下一首：播完本曲是否继续；自动下一组：组末是否进下一组；循环优先；重复次数播满后按此规则继续");
                     });
                     vline_bottom(ui, &p, scroll_h - 6.0);
                     // 列2：音量 / 淡入淡出 / 重复 / 循环
@@ -1497,7 +1576,7 @@ impl MusicListApp {
                                     if item.loop_track {
                                         item.sfx_trigger = SfxTriggerMode::Loop;
                                     } else if item.sfx_trigger == SfxTriggerMode::Loop {
-                                        item.sfx_trigger = SfxTriggerMode::Once;
+                                        item.sfx_trigger = SfxTriggerMode::Toggle;
                                     }
                                 }
                                 dirty = true;

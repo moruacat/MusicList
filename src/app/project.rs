@@ -414,7 +414,7 @@ impl MusicListApp {
                                                     click_events.push((item.id, hit.modifiers));
                                                 }
                                                 if hit.double_clicked {
-                                                    row_actions.push(RowAction::Play(i));
+                                                    row_actions.push(RowAction::OpenWave(i));
                                                 }
                                                 if hit.drag_started {
                                                     drag_start = Some(item.id);
@@ -493,7 +493,7 @@ impl MusicListApp {
                                                 click_events.push((item.id, hit.modifiers));
                                             }
                                             if hit.double_clicked {
-                                                row_actions.push(RowAction::Play(i));
+                                                row_actions.push(RowAction::OpenWave(i));
                                             }
                                             if hit.drag_started {
                                                 drag_start = Some(item.id);
@@ -906,6 +906,17 @@ impl MusicListApp {
                     }
                     self.controller
                         .play_project(self.engine.as_ref(), &self.data, pid, gid, i);
+                }
+                RowAction::OpenWave(i) => {
+                    if let Some(id) = self
+                        .data
+                        .program(pid, gid)
+                        .and_then(|g| g.playlist.get(i))
+                        .map(|t| t.id)
+                    {
+                        self.select_single(id);
+                        self.open_wave_editor(id);
+                    }
                 }
                 RowAction::MoveUp(i) => self.move_playlist_item(pid, gid, i, -1),
                 RowAction::MoveDown(i) => self.move_playlist_item(pid, gid, i, 1),

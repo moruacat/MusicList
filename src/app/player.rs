@@ -512,7 +512,7 @@ impl MusicListApp {
                                             click_events.push((item.id, hit.modifiers));
                                         }
                                         if hit.double_clicked {
-                                            row_actions.push(RowAction::Play(i));
+                                            row_actions.push(RowAction::OpenWave(i));
                                         }
                                         if hit.drag_started {
                                             drag_start = Some(item.id);
@@ -889,6 +889,12 @@ impl MusicListApp {
                     }
                     self.controller
                         .play_player(self.engine.as_ref(), &self.data, i);
+                }
+                RowAction::OpenWave(i) => {
+                    if let Some(id) = self.data.player.queue.get(i).map(|t| t.id) {
+                        self.select_single(id);
+                        self.open_wave_editor(id);
+                    }
                 }
                 RowAction::MoveUp(i) => self.move_queue_item(i, -1),
                 RowAction::MoveDown(i) => self.move_queue_item(i, 1),

@@ -156,13 +156,13 @@ pub struct TrackMarker {
 #[serde(rename_all = "snake_case")]
 pub enum SfxTriggerMode {
     /// 一次性：按一下完整播放一遍；播放中重复按不重播，播完自动停
-    #[default]
     Once,
     /// 循环：按一下循环播放，播放中再按淡出停止
     Loop,
     /// 保持：按住循环播放，松开淡出停止
     Hold,
-    /// 切换：按一下播放，播放中再按淡出停止
+    /// 切换：按一下播放，播放中再按淡出停止（默认）
+    #[default]
     Toggle,
     /// 停止其他：先淡出停止其它正在播放的音效，再播放本个一遍
     StopOthers,
@@ -317,6 +317,66 @@ impl CueColor {
     }
 }
 
+/// 自动下一首三态模式（P1-M6）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoNextMode {
+    /// 跟随上级：在组内继承音乐组设置，否则继承音乐列表设置
+    #[default]
+    Inherit,
+    /// 手动覆盖：开（本曲播完自动下一首）
+    ManualOn,
+    /// 手动覆盖：关（本曲播完停止）
+    ManualOff,
+}
+
+impl AutoNextMode {
+    pub const ALL: [AutoNextMode; 3] = [
+        AutoNextMode::Inherit,
+        AutoNextMode::ManualOn,
+        AutoNextMode::ManualOff,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AutoNextMode::Inherit => "跟随上级",
+            AutoNextMode::ManualOn => "手动：开",
+            AutoNextMode::ManualOff => "手动：关",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            AutoNextMode::Inherit => {
+                "跟随上级：组内曲目继承「组内自动下一首」，组末继承「自动下一组」，组外曲目继承列表级「自动下一首」"
+            }
+            AutoNextMode::ManualOn => "手动覆盖为开：无论上级如何设置，本曲播完都自动下一首",
+            AutoNextMode::ManualOff => "手动覆盖为关：无论上级如何设置，本曲播完即停止",
+        }
+    }
+}
+
+/// 自动下一首的有效值来源（用于 UI 徽章）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoNextSource {
+    /// 继承自音乐组（组内自动下一首）
+    Group,
+    /// 继承自音乐列表（列表自动下一首 / 自动下一组）
+    List,
+    /// 手动覆盖（本曲单独设置）
+    Manual,
+}
+
+impl AutoNextSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            AutoNextSource::Group => "继承自组",
+            AutoNextSource::List => "继承自列表",
+            AutoNextSource::Manual => "手动覆盖",
+        }
+    }
+}
+
 /// 音效板分页信息（名称 / 颜色 / 备注；缺失的分页使用默认名称）
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SoundboardPage {
@@ -372,9 +432,12 @@ pub struct TrackItem {
     /// 自动下一首（自身开关；关闭后本曲结束即停止）
     #[serde(default = "default_true")]
     pub auto_next: bool,
-    /// 覆盖上一级自动下一首设置（Some(true) 强制自动，Some(false) 强制停止，None 跟随上级）
+    /// 覆盖上一级自动下一首设置（旧字段，保留兼容；新逻辑使用 auto_next_mode）
     #[serde(default)]
     pub auto_next_override: Option<bool>,
+    /// 自动下一首三态模式（None = 旧数据未迁移，按 auto_next / auto_next_override 兼容解释）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_next_mode: Option<AutoNextMode>,
     /// 所属音乐组 id（None 表示不属于任何组）
     #[serde(default)]
     pub group_id: Option<u64>,
@@ -422,19 +485,23 @@ impl TrackItem {
             repeat_count: 1,
             auto_next: true,
             auto_next_override: None,
+            auto_next_mode: Some(AutoNextMode::Inherit),
             group_id: None,
             markers: Vec::new(),
             soundboard_slot: None,
-            sfx_trigger: SfxTriggerMode::Once,
+            sfx_trigger: SfxTriggerMode::default(),
             sfx_route: SfxRoute::Sfx,
             cue_color: CueColor::None,
             cue_notes: String::new(),
         }
     }
 
-    /// 实际生效的触发模式：兼容旧数据（旧数据只有 loop_track 开关）
+    /// 实际生效的触发模式：兼容旧数据（旧数据缺少 `sfx_trigger` 时默认为「切换」，
+    /// 若同时 `loop_track=true` 则按「循环」处理）
     pub fn effective_sfx_trigger(&self) -> SfxTriggerMode {
-        if self.sfx_trigger == SfxTriggerMode::Once && self.loop_track {
+        if self.loop_track
+            && matches!(self.sfx_trigger, SfxTriggerMode::Once | SfxTriggerMode::Toggle)
+        {
             SfxTriggerMode::Loop
         } else {
             self.sfx_trigger
@@ -445,6 +512,53 @@ impl TrackItem {
     pub fn set_sfx_trigger(&mut self, mode: SfxTriggerMode) {
         self.sfx_trigger = mode;
         self.loop_track = matches!(mode, SfxTriggerMode::Loop);
+    }
+
+    /// 当前生效的自动下一首三态模式（兼容旧数据字段）
+    pub fn auto_next_mode_effective(&self) -> AutoNextMode {
+        if let Some(mode) = self.auto_next_mode {
+            // 兼容旧代码直接读写 auto_next_override 的场景（仅 Inherit 时让旧覆盖值生效）
+            if mode == AutoNextMode::Inherit {
+                if let Some(ov) = self.auto_next_override {
+                    return if self.auto_next && ov {
+                        AutoNextMode::ManualOn
+                    } else {
+                        AutoNextMode::ManualOff
+                    };
+                }
+            }
+            return mode;
+        }
+        match self.auto_next_override {
+            // 旧数据：override Some → 手动覆盖；None → 跟随上级
+            Some(ov) => {
+                if self.auto_next && ov {
+                    AutoNextMode::ManualOn
+                } else {
+                    AutoNextMode::ManualOff
+                }
+            }
+            None => AutoNextMode::Inherit,
+        }
+    }
+
+    /// 设置自动下一首三态并同步兼容字段（旧版读取 auto_next/auto_next_override 行为不变）
+    pub fn set_auto_next_mode(&mut self, mode: AutoNextMode) {
+        self.auto_next_mode = Some(mode);
+        match mode {
+            AutoNextMode::Inherit => {
+                self.auto_next_override = None;
+                self.auto_next = true;
+            }
+            AutoNextMode::ManualOn => {
+                self.auto_next = true;
+                self.auto_next_override = Some(true);
+            }
+            AutoNextMode::ManualOff => {
+                self.auto_next = false;
+                self.auto_next_override = Some(false);
+            }
+        }
     }
 
     /// 有效结束时间：显式结束点优先，否则使用总时长
@@ -617,36 +731,43 @@ impl Program {
     /// 「覆盖上级」是父开关，「自动下一首」是子开关：
     /// - 父开关开启（`auto_next_override = Some(v)`）时由子开关 `auto_next` 决定（新 UI 中两者保持同步）；
     /// - 父开关关闭（`None`）时跟随音乐组 / 音乐列表的上级设置，子开关不生效。
-    pub fn should_auto_next(&self, index: usize) -> bool {
-        let Some(item) = self.playlist.get(index) else {
-            return false;
-        };
-        if let Some(ov) = item.auto_next_override {
-            // 兼容旧数据：覆盖值与子开关都开启时才自动下一首（新 UI 中两者保持同步）
-            return item.auto_next && ov;
-        }
-        match item.group_id {
-            Some(gid) => {
-                let next_in_group = self
-                    .playlist
-                    .get(index + 1)
-                    .map(|t| t.group_id == Some(gid))
-                    .unwrap_or(false);
-                if next_in_group {
-                    // 组内还有下一首：由组内自动下一首开关控制
-                    self.groups
-                        .iter()
-                        .find(|g| g.id == gid)
-                        .map(|g| g.auto_next)
-                        .unwrap_or(true)
-                } else {
-                    // 组内最后一首：由列表级自动下一组开关控制
-                    self.auto_next_group
+    /// 解析某曲目自动下一首的生效值与来源（供播放逻辑与 UI 徽章共用）
+    pub fn resolve_auto_next(&self, index: usize) -> Option<(bool, AutoNextSource)> {
+        let item = self.playlist.get(index)?;
+        match item.auto_next_mode_effective() {
+            AutoNextMode::ManualOn => Some((true, AutoNextSource::Manual)),
+            AutoNextMode::ManualOff => Some((false, AutoNextSource::Manual)),
+            AutoNextMode::Inherit => match item.group_id {
+                Some(gid) => {
+                    let next_in_group = self
+                        .playlist
+                        .get(index + 1)
+                        .map(|t| t.group_id == Some(gid))
+                        .unwrap_or(false);
+                    if next_in_group {
+                        // 组内还有下一首：继承组内自动下一首
+                        let v = self
+                            .groups
+                            .iter()
+                            .find(|g| g.id == gid)
+                            .map(|g| g.auto_next)
+                            .unwrap_or(true);
+                        Some((v, AutoNextSource::Group))
+                    } else {
+                        // 组内最后一首：继承列表级自动下一组
+                        Some((self.auto_next_group, AutoNextSource::List))
+                    }
                 }
-            }
-            // 不在音乐组内的歌曲：由列表级「自动下一首」开关控制
-            None => self.auto_next_tracks,
+                // 不在音乐组内的歌曲：继承列表级自动下一首
+                None => Some((self.auto_next_tracks, AutoNextSource::List)),
+            },
         }
+    }
+
+    pub fn should_auto_next(&self, index: usize) -> bool {
+        self.resolve_auto_next(index)
+            .map(|(v, _)| v)
+            .unwrap_or(false)
     }
 }
 
@@ -1142,11 +1263,19 @@ mod tests {
         assert!((data.settings.props_bottom_height - 240.0).abs() < 1e-6);
         assert!(!data.settings.props_collapsed);
         // P1 音效 cue 字段：旧数据默认值
-        assert_eq!(t.sfx_trigger, SfxTriggerMode::Once);
+        assert_eq!(t.sfx_trigger, SfxTriggerMode::Toggle);
+        assert_eq!(t.effective_sfx_trigger(), SfxTriggerMode::Toggle);
         assert_eq!(t.sfx_route, SfxRoute::Sfx);
         assert_eq!(t.cue_color, CueColor::None);
         assert!(t.cue_notes.is_empty());
         assert!(data.projects[0].programs[0].soundboard_pages.is_empty());
+        // 自动下一首三态：旧数据缺字段时为 None，按旧开关解析为「跟随上级」
+        assert_eq!(t.auto_next_mode, None);
+        assert_eq!(t.auto_next_mode_effective(), AutoNextMode::Inherit);
+        assert_eq!(
+            data.projects[0].programs[0].resolve_auto_next(0),
+            Some((true, AutoNextSource::List))
+        );
     }
 
     #[test]
@@ -1159,10 +1288,13 @@ mod tests {
             assert!(!m.hint().is_empty());
         }
         let mut item = TrackItem::new(9, PathBuf::from("sfx.wav"));
-        assert_eq!(item.effective_sfx_trigger(), SfxTriggerMode::Once);
+        // 默认触发模式为「切换」
+        assert_eq!(item.sfx_trigger, SfxTriggerMode::Toggle);
+        assert_eq!(item.effective_sfx_trigger(), SfxTriggerMode::Toggle);
         // 旧数据仅设置 loop_track=true 时按循环处理
         item.loop_track = true;
         assert_eq!(item.effective_sfx_trigger(), SfxTriggerMode::Loop);
+        item.loop_track = false;
         // 新接口同步旧字段
         item.set_sfx_trigger(SfxTriggerMode::Hold);
         assert!(!item.loop_track);
@@ -1282,6 +1414,92 @@ mod tests {
         assert!(prog.should_auto_next(3));
         prog.playlist[3].auto_next = false;
         assert!(!prog.should_auto_next(3));
+    }
+
+    #[test]
+    fn auto_next_three_state_badges_and_legacy() {
+        // 组内自动下一首关闭；组末自动下一组开；组外自动下一首关
+        let mut prog = Program::new(1, "P".into());
+        prog.groups.push(MusicGroup {
+            id: 100,
+            name: "G1".into(),
+            auto_next: false,
+            gain_db: 0.0,
+        });
+        prog.auto_next_group = true;
+        prog.auto_next_tracks = false;
+        let mk = |id: u64, group: Option<u64>| {
+            let mut t = TrackItem::new(id, PathBuf::from("x.wav"));
+            t.group_id = group;
+            t
+        };
+        prog.playlist.push(mk(1, None)); // 组外
+        prog.playlist.push(mk(2, Some(100))); // 组内（后面还有组内曲目）
+        prog.playlist.push(mk(3, Some(100))); // 组末
+        // 默认三态：跟随上级，来源分别解析为 列表 / 组 / 列表
+        assert_eq!(
+            prog.resolve_auto_next(0),
+            Some((false, AutoNextSource::List))
+        );
+        assert_eq!(
+            prog.resolve_auto_next(1),
+            Some((false, AutoNextSource::Group))
+        );
+        assert_eq!(
+            prog.resolve_auto_next(2),
+            Some((true, AutoNextSource::List))
+        );
+        assert_eq!(prog.should_auto_next(0), false);
+        assert_eq!(prog.should_auto_next(1), false);
+        assert_eq!(prog.should_auto_next(2), true);
+        // 手动覆盖：开 / 关 覆盖上级并同步兼容字段
+        prog.playlist[0].set_auto_next_mode(AutoNextMode::ManualOn);
+        assert_eq!(
+            prog.resolve_auto_next(0),
+            Some((true, AutoNextSource::Manual))
+        );
+        assert!(prog.playlist[0].auto_next);
+        assert_eq!(prog.playlist[0].auto_next_override, Some(true));
+        assert_eq!(prog.playlist[0].auto_next_mode, Some(AutoNextMode::ManualOn));
+        prog.playlist[1].set_auto_next_mode(AutoNextMode::ManualOff);
+        assert_eq!(
+            prog.resolve_auto_next(1),
+            Some((false, AutoNextSource::Manual))
+        );
+        assert!(!prog.playlist[1].auto_next);
+        assert_eq!(prog.playlist[1].auto_next_override, Some(false));
+        // 恢复跟随上级：兼容字段回到 None / true
+        prog.playlist[0].set_auto_next_mode(AutoNextMode::Inherit);
+        assert_eq!(prog.playlist[0].auto_next_override, None);
+        assert!(prog.playlist[0].auto_next);
+        assert_eq!(
+            prog.resolve_auto_next(0),
+            Some((false, AutoNextSource::List))
+        );
+        // 旧数据（无 auto_next_mode）：override Some(true)/Some(false) 映射为手动开/关，None 跟随上级
+        let legacy_on: TrackItem = serde_json::from_str(
+            r#"{"id":1,"title":"a","path":"a.wav","auto_next":true,"auto_next_override":true}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy_on.auto_next_mode, None);
+        assert_eq!(legacy_on.auto_next_mode_effective(), AutoNextMode::ManualOn);
+        let legacy_off: TrackItem = serde_json::from_str(
+            r#"{"id":2,"title":"b","path":"b.wav","auto_next":false,"auto_next_override":false}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy_off.auto_next_mode_effective(), AutoNextMode::ManualOff);
+        let legacy_follow: TrackItem = serde_json::from_str(
+            r#"{"id":3,"title":"c","path":"c.wav","auto_next":false}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy_follow.auto_next_mode_effective(), AutoNextMode::Inherit);
+        // 新三态字段序列化名称稳定
+        let mut t = TrackItem::new(1, PathBuf::from("x.wav"));
+        t.set_auto_next_mode(AutoNextMode::ManualOff);
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains("\"auto_next_mode\":\"manual_off\""));
+        let back: TrackItem = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, t);
     }
 
     #[test]

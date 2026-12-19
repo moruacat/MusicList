@@ -4,7 +4,7 @@ use crate::app::hotkeys;
 use crate::app::widgets::*;
 use crate::app::{MusicListApp, ToastKind};
 use crate::audio::waveform::{cached_waveform, waveform_or_compute, Waveform, BUCKETS_PER_SEC};
-use crate::model::TrackMarker;
+use crate::model::{SfxTriggerMode, TrackMarker};
 use egui::{
     pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense,
     Stroke, StrokeKind,
@@ -34,6 +34,47 @@ pub struct WaveEditor {
     /// 当前波形视图范围（秒），支持 Ctrl+滚轮缩放与滚轮平移
     pub view_start: f64,
     pub view_end: f64,
+    /// 拖动手柄 / 点击播放头时吸附到标记与边界
+    pub snap: bool,
+    /// 键盘微调目标：Start（起点）/ End（终点）
+    pub active: WaveDrag,
+    /// 循环区间标记（应用时写回曲目）
+    pub loop_track: bool,
+    /// 重复次数（应用时写回曲目）
+    pub repeat_count: u32,
+    /// 下一帧聚焦重命名的标记索引（右键菜单「重命名」触发）
+    pub focus_marker: Option<usize>,
+}
+
+/// 吸附：若 t 距离边界（0 / 时长 / 起止点）或任一标记在 threshold 秒内，返回最近者；否则原值
+fn snap_wave_time(
+    t: f64,
+    threshold: f64,
+    markers: &[TrackMarker],
+    start: f64,
+    end: f64,
+    dur: f64,
+) -> f64 {
+    if threshold <= 0.0 {
+        return t;
+    }
+    let mut best = t;
+    let mut best_d = threshold;
+    for cand in [0.0, dur, start, end] {
+        let d = (t - cand).abs();
+        if d < best_d {
+            best_d = d;
+            best = cand;
+        }
+    }
+    for m in markers {
+        let d = (t - m.time).abs();
+        if d < best_d {
+            best_d = d;
+            best = m.time;
+        }
+    }
+    best
 }
 
 fn fmt_precise(sec: f64) -> String {
@@ -103,6 +144,11 @@ impl MusicListApp {
             markers: item.markers.clone(),
             view_start: 0.0,
             view_end: duration,
+            snap: true,
+            active: WaveDrag::Start,
+            loop_track: item.loop_track,
+            repeat_count: item.repeat_count.max(1),
+            focus_marker: None,
         });
         let playing_this =
             self.controller.now.as_ref().map(|n| n.item_id) == Some(item_id) && self.music_status.is_some();
@@ -139,6 +185,58 @@ impl MusicListApp {
         }
         if hotkeys::is_pressed(ctx, &hk.region_end_to_playhead) {
             self.wave_region_to_playhead(false);
+        }
+        // Tab 切换微调手柄；←/→ 微调（Shift 1s / Ctrl 0.01s）
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+            if let Some(ed) = &mut self.wave_editor {
+                ed.active = if ed.active == WaveDrag::End {
+                    WaveDrag::Start
+                } else {
+                    WaveDrag::End
+                };
+            }
+        }
+        let (left, right, shift, ctrl) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::ArrowLeft),
+                i.key_pressed(egui::Key::ArrowRight),
+                i.modifiers.shift,
+                i.modifiers.ctrl || i.modifiers.command,
+            )
+        });
+        if left || right {
+            let step = if shift {
+                1.0
+            } else if ctrl {
+                0.01
+            } else {
+                0.1
+            };
+            let delta = if right { step } else { -step };
+            if let Some(ed) = &mut self.wave_editor {
+                match ed.active {
+                    WaveDrag::End => {
+                        ed.end = ((ed.end + delta) * 1000.0).round() / 1000.0;
+                        ed.end = ed.end.clamp(ed.start + 0.05, ed.duration);
+                    }
+                    _ => {
+                        ed.start = ((ed.start + delta) * 1000.0).round() / 1000.0;
+                        ed.start = ed.start.clamp(0.0, (ed.end - 0.05).max(0.0));
+                    }
+                }
+            }
+        }
+        if !(ctrl || ctx.input(|i| i.modifiers.alt)) {
+            if ctx.input(|i| i.key_pressed(egui::Key::S)) {
+                if let Some(ed) = &mut self.wave_editor {
+                    ed.snap = !ed.snap;
+                }
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::L)) {
+                if let Some(ed) = &mut self.wave_editor {
+                    ed.loop_track = !ed.loop_track;
+                }
+            }
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
             self.apply_wave_editor();
@@ -185,11 +283,22 @@ impl MusicListApp {
         } else {
             Some(end)
         };
+        let is_sfx = self.data.is_sfx(item_id);
         if let Some(item) = self.data.find_track_mut(item_id) {
             item.start_time = (start * 1000.0).round() / 1000.0;
             item.end_time = end_opt.map(|e| (e * 1000.0).round() / 1000.0);
-            // 选取器内添加的标记随选区一起应用
+            // 选取器内添加/重命名/删除的标记随选区一起应用
             item.markers = ed.markers.clone();
+            item.loop_track = ed.loop_track;
+            item.repeat_count = ed.repeat_count.clamp(1, 99);
+            if is_sfx {
+                // 音效：循环开关与触发模式保持同步（默认触发模式为「切换」）
+                if ed.loop_track {
+                    item.set_sfx_trigger(SfxTriggerMode::Loop);
+                } else if item.sfx_trigger == SfxTriggerMode::Loop {
+                    item.set_sfx_trigger(SfxTriggerMode::Toggle);
+                }
+            }
         }
         self.mark_dirty();
         let item = self.data.find_track(item_id).cloned();
@@ -239,15 +348,15 @@ impl MusicListApp {
         egui::Window::new("精确区段选取器")
             .collapsible(false)
             .resizable(true)
-            .default_size([940.0, 420.0])
+            .default_size([940.0, 470.0])
             .min_width(560.0)
-            .min_height(320.0)
+            .min_height(340.0)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 let avail = ui.available_size();
                 let canvas_w = if avail.x > 100.0 { avail.x } else { 900.0 };
-                // 预留标题行、按钮行与提示文字的高度，避免内容把窗口不断撑大
-                let canvas_h = (avail.y - 130.0).clamp(180.0, 1600.0);
+                // 预留标题行、按钮行、标记列表与提示文字的高度，避免内容把窗口不断撑大
+                let canvas_h = (avail.y - 200.0).clamp(160.0, 1600.0);
                 ui.set_min_width(canvas_w.min(520.0));
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&ed.title).size(14.0).strong().color(p.text));
@@ -349,6 +458,16 @@ impl MusicListApp {
                         + (((x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64) * view_range
                 };
 
+                // 吸附阈值：8 像素对应的秒数（缩放越深吸附范围越小）
+                let snap_thresh = 8.0 * view_range / rect.width().max(1.0) as f64;
+                let snap_or_raw = |t: f64, ed: &WaveEditor| -> f64 {
+                    if ed.snap {
+                        snap_wave_time(t, snap_thresh, &ed.markers, ed.start, ed.end, dur)
+                    } else {
+                        t
+                    }
+                };
+
                 // 交互：拖动选择器 / 点击移动播放头
                 let start_visible = ed.start >= view_start - 1e-6 && ed.start <= view_end + 1e-6;
                 let end_visible = ed.end >= view_start - 1e-6 && ed.end <= view_end + 1e-6;
@@ -360,8 +479,10 @@ impl MusicListApp {
                         let ds = (pos.x - start_x_drag).abs();
                         let de = (pos.x - end_x_drag).abs();
                         ed.dragging = if ds <= near && ds <= de {
+                            ed.active = WaveDrag::Start;
                             Some(WaveDrag::Start)
                         } else if de <= near {
+                            ed.active = WaveDrag::End;
                             Some(WaveDrag::End)
                         } else {
                             Some(WaveDrag::Playhead)
@@ -370,7 +491,7 @@ impl MusicListApp {
                 }
                 if resp.is_pointer_button_down_on() {
                     if let Some(pos) = resp.interact_pointer_pos() {
-                        let t = t_of(pos.x);
+                        let t = snap_or_raw(t_of(pos.x), ed);
                         match ed.dragging {
                             Some(WaveDrag::Start) => {
                                 ed.start = t.clamp(0.0, (ed.end - 0.05).max(0.0));
@@ -390,7 +511,7 @@ impl MusicListApp {
                 }
                 if resp.clicked() {
                     if let Some(pos) = resp.interact_pointer_pos() {
-                        seek_to = Some(t_of(pos.x));
+                        seek_to = Some(snap_or_raw(t_of(pos.x), ed));
                     }
                 }
 
@@ -464,6 +585,37 @@ impl MusicListApp {
                     );
                 }
 
+                // loop 区间 / 重复次数标识（在波形与刻度之上）
+                if ed.loop_track || ed.repeat_count > 1 {
+                    let lx = x_of(ed.start.max(view_start)).max(rect.left() + 2.0);
+                    let rx = x_of(ed.end.min(view_end)).min(rect.right() - 2.0);
+                    if rx > lx + 1.0 {
+                        let lr = Rect::from_min_max(
+                            pos2(lx, rect.top() + 2.0),
+                            pos2(rx, rect.bottom() - 2.0),
+                        );
+                        let loop_col = if ed.loop_track { p.success } else { p.accent };
+                        painter.rect_stroke(
+                            lr,
+                            CornerRadius::same(5),
+                            Stroke::new(1.2_f32, loop_col),
+                            StrokeKind::Inside,
+                        );
+                        let label = if ed.loop_track {
+                            format!("循环 ×{}", ed.repeat_count.max(1))
+                        } else {
+                            format!("重复 ×{}", ed.repeat_count.max(1))
+                        };
+                        painter.text(
+                            pos2((lx + rx) * 0.5, rect.top() + 15.0),
+                            Align2::CENTER_CENTER,
+                            label,
+                            FontId::proportional(9.5),
+                            loop_col,
+                        );
+                    }
+                }
+
                 // 时间刻度（按当前视图范围计算）
                 let step = nice_step(view_range);
                 let mut t = (view_start / step).floor() * step;
@@ -485,38 +637,48 @@ impl MusicListApp {
                     t += step;
                 }
 
-                // 起点 / 终点选择器
-                let draw_selector = |x: f32, color: Color32, label: &str, painter: &egui::Painter| {
-                    painter.line_segment(
-                        [pos2(x, rect.top() + 4.0), pos2(x, rect.bottom() - 4.0)],
-                        Stroke::new(2.0_f32, color),
-                    );
-                    // 顶部手柄
-                    let handle = Rect::from_center_size(pos2(x, rect.top() + 12.0), vec2(26.0, 16.0));
-                    painter.rect_filled(handle, CornerRadius::same(4), color);
-                    painter.text(
-                        handle.center(),
-                        Align2::CENTER_CENTER,
-                        label,
-                        FontId::proportional(10.5),
-                        p.accent_text,
-                    );
-                    let tri = [
-                        pos2(x - 6.0, rect.top() + 20.0),
-                        pos2(x + 6.0, rect.top() + 20.0),
-                        pos2(x, rect.top() + 28.0),
-                    ];
-                    painter.add(egui::Shape::convex_polygon(
-                        tri.to_vec(),
-                        color,
-                        Stroke::NONE,
-                    ));
-                };
+                // 起点 / 终点选择器（当前微调目标加粗并带高亮描边）
+                let draw_selector =
+                    |x: f32, color: Color32, label: &str, active: bool, painter: &egui::Painter| {
+                        painter.line_segment(
+                            [pos2(x, rect.top() + 4.0), pos2(x, rect.bottom() - 4.0)],
+                            Stroke::new(if active { 2.6_f32 } else { 1.6_f32 }, color),
+                        );
+                        // 顶部手柄
+                        let handle =
+                            Rect::from_center_size(pos2(x, rect.top() + 12.0), vec2(26.0, 16.0));
+                        painter.rect_filled(handle, CornerRadius::same(4), color);
+                        if active {
+                            painter.rect_stroke(
+                                handle.expand(2.0),
+                                CornerRadius::same(5),
+                                Stroke::new(1.5_f32, p.text),
+                                StrokeKind::Outside,
+                            );
+                        }
+                        painter.text(
+                            handle.center(),
+                            Align2::CENTER_CENTER,
+                            label,
+                            FontId::proportional(10.5),
+                            p.accent_text,
+                        );
+                        let tri = [
+                            pos2(x - 6.0, rect.top() + 20.0),
+                            pos2(x + 6.0, rect.top() + 20.0),
+                            pos2(x, rect.top() + 28.0),
+                        ];
+                        painter.add(egui::Shape::convex_polygon(
+                            tri.to_vec(),
+                            color,
+                            Stroke::NONE,
+                        ));
+                    };
                 if start_visible {
-                    draw_selector(start_x, p.success, "起", painter);
+                    draw_selector(start_x, p.success, "起", ed.active == WaveDrag::Start, painter);
                 }
                 if end_visible {
-                    draw_selector(end_x, p.danger, "止", painter);
+                    draw_selector(end_x, p.danger, "止", ed.active == WaveDrag::End, painter);
                 }
 
                 // 音乐标记（快速跳转点）
@@ -562,7 +724,49 @@ impl MusicListApp {
                         Stroke::NONE,
                     ));
                 }
-                let _ = resp.hover_pos();
+                // 右键标记菜单（跳转 / 重命名 / 删除，与标记列表同步）
+                let ctx_pos = resp.interact_pointer_pos().or_else(|| resp.hover_pos());
+                resp.context_menu(|ui| {
+                    if let Some(pos) = ctx_pos {
+                        let hit = ed
+                            .markers
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, m)| (x_of(m.time) - pos.x).abs() <= 7.0)
+                            .min_by(|a, b| {
+                                (x_of(a.1.time) - pos.x)
+                                    .abs()
+                                    .partial_cmp(&(x_of(b.1.time) - pos.x).abs())
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            })
+                            .map(|(i, m)| (i, m.time));
+                        if let Some((idx, mtime)) = hit {
+                            if ui.button("跳转到此标记").clicked() {
+                                seek_to = Some(mtime);
+                                ui.close_menu();
+                            }
+                            if ui.button("重命名此标记").clicked() {
+                                ed.focus_marker = Some(idx);
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            if ui.button("删除此标记").clicked() {
+                                ed.markers.remove(idx);
+                                ui.close_menu();
+                            }
+                        } else {
+                            ui.label(
+                                RichText::new("右键标记可跳转 / 重命名 / 删除")
+                                    .size(11.0)
+                                    .color(p.text_tertiary),
+                            );
+                            if ui.button("在播放头处添加标记").clicked() {
+                                add_marker = true;
+                                ui.close_menu();
+                            }
+                        }
+                    }
+                });
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -600,10 +804,110 @@ impl MusicListApp {
                         }
                     });
                 });
-                ui.add_space(4.0);
+                ui.add_space(3.0);
+                // 吸附 / 循环区间 / 重复次数 / 微调手柄（与波形、标记列表同步）
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if ui
+                        .selectable_label(ed.snap, RichText::new("吸附 [S]").size(11.0))
+                        .on_hover_text("拖动起止手柄或点击播放头时，8px 内吸附到标记与边界（键盘微调不吸附）")
+                        .clicked()
+                    {
+                        ed.snap = !ed.snap;
+                    }
+                    if ui
+                        .selectable_label(ed.loop_track, RichText::new("循环区间 [L]").size(11.0))
+                        .on_hover_text("循环播放本选区；波形上以绿框显示「循环 ×N」")
+                        .clicked()
+                    {
+                        ed.loop_track = !ed.loop_track;
+                    }
+                    ui.label(RichText::new("重复").size(11.0).color(p.text_secondary));
+                    let mut rep = ed.repeat_count.clamp(1, 99) as i32;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut rep)
+                                .range(1..=99)
+                                .speed(1.0)
+                                .suffix(" 次"),
+                        )
+                        .on_hover_text("连续播放 N 遍（循环开启时以循环为准）；播满后按自动下一首规则继续")
+                        .changed()
+                    {
+                        ed.repeat_count = rep.clamp(1, 99) as u32;
+                    }
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!(
+                            "微调手柄：{}（Tab 切换 · ←/→ 0.1s，Shift 1s，Ctrl 0.01s）",
+                            if ed.active == WaveDrag::End { "终点" } else { "起点" }
+                        ))
+                        .size(10.5)
+                        .color(p.text_tertiary),
+                    );
+                });
+                // 标记列表（与波形同步：改名 / 跳转 / 删除）
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("标记 {}", ed.markers.len()))
+                            .size(11.0)
+                            .strong()
+                            .color(p.text_secondary),
+                    );
+                    if ed.markers.is_empty() {
+                        ui.label(
+                            RichText::new("（无；「＋ 添加标记」或右键波形标记管理）")
+                                .size(10.5)
+                                .color(p.text_tertiary),
+                        );
+                    } else {
+                        egui::ScrollArea::horizontal()
+                            .id_salt("wave_editor_markers")
+                            .max_height(24.0)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    let mut remove_idx: Option<usize> = None;
+                                    for (mi, m) in ed.markers.iter_mut().enumerate() {
+                                        ui.label(
+                                            RichText::new(fmt_precise(m.time))
+                                                .size(10.0)
+                                                .color(p.warning)
+                                                .monospace(),
+                                        );
+                                        let te = ui.add(
+                                            egui::TextEdit::singleline(&mut m.name)
+                                                .desired_width(70.0)
+                                                .font(egui::TextStyle::Small),
+                                        );
+                                        if ed.focus_marker == Some(mi) {
+                                            te.request_focus();
+                                            ed.focus_marker = None;
+                                        }
+                                        if ui
+                                            .small_button("→")
+                                            .on_hover_text("跳转到该标记")
+                                            .clicked()
+                                        {
+                                            seek_to = Some(m.time);
+                                        }
+                                        if ui.small_button("×").on_hover_text("删除标记").clicked() {
+                                            remove_idx = Some(mi);
+                                        }
+                                    }
+                                    if let Some(i) = remove_idx {
+                                        ed.markers.remove(i);
+                                    }
+                                });
+                            });
+                    }
+                });
+                ui.add_space(2.0);
                 ui.label(
-                    RichText::new("Ctrl+滚轮缩放范围，滚轮平移；拖动绿色「起」/ 红色「止」选择器，或点击波形移动播放指示器；快捷键：[ 起点到播放头，] 终点到播放头，空格 播放/暂停，Enter 应用，Esc 取消")
-                        .size(11.0)
+                    RichText::new("Ctrl+滚轮缩放 · 滚轮平移 · 拖起/止手柄或播放头（吸附开启时贴标记）· 右键标记管理 · 变更起止点时：暂停不自动播，播放中仅越界重播")
+                        .size(10.5)
                         .color(p.text_tertiary),
                 );
             });

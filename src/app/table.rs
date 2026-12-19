@@ -24,6 +24,8 @@ pub fn track_matches_search(item: &TrackItem, query: &str) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowAction {
     Play(usize),
+    /// 打开专用波形视图（精确区段 / 标记编辑）
+    OpenWave(usize),
     MoveUp(usize),
     MoveDown(usize),
     Duplicate(usize),
@@ -272,6 +274,10 @@ pub fn track_row(
     resp.context_menu(|ui| {
         if ui.button("播放").clicked() {
             actions.push(RowAction::Play(index));
+            ui.close_menu();
+        }
+        if ui.button("打开波形视图…").clicked() {
+            actions.push(RowAction::OpenWave(index));
             ui.close_menu();
         }
         ui.separator();
@@ -618,6 +624,10 @@ pub fn track_row_player(
     resp.context_menu(|ui| {
         if ui.button("播放").clicked() {
             actions.push(RowAction::Play(index));
+            ui.close_menu();
+        }
+        if ui.button("打开波形视图…").clicked() {
+            actions.push(RowAction::OpenWave(index));
             ui.close_menu();
         }
         ui.separator();
