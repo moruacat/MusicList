@@ -4377,7 +4377,7 @@ impl MusicListApp {
                         None => (0.0, 0.0),
                     };
                     let time_w = 94.0;
-                    let jump_w = 86.0;
+                    let jump_w = 92.0;
                     let marker_btn_w = 52.0;
                     let slider_w =
                         (ui.available_width() - time_w - jump_w - marker_btn_w - 16.0).max(70.0);
@@ -4467,49 +4467,69 @@ impl MusicListApp {
                     } else {
                         "0:00 / 0:00".to_string()
                     };
-                    let time_resp = ui.add(
-                        egui::Label::new(
-                            RichText::new(time_text)
-                                .size(12.0)
-                                .color(p.text_secondary)
-                                .monospace(),
+                    // 时间码固定宽度：长时间码（如 123:45 / 200:00）不推动后续混音器
+                    let time_resp = ui
+                        .allocate_ui_with_layout(
+                            egui::vec2(time_w, 24.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.set_max_width(time_w);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(time_text)
+                                            .size(12.0)
+                                            .color(p.text_secondary)
+                                            .monospace(),
+                                    )
+                                    .truncate()
+                                    .sense(Sense::click()),
+                                )
+                            },
                         )
-                        .sense(Sense::click()),
-                    );
+                        .inner;
                     if time_resp
                         .on_hover_text("点击切换时间显示：已播 / 剩余 / 总时长")
                         .clicked()
                     {
                         self.time_display_mode = (self.time_display_mode + 1) % 3;
                     }
-                    ui.add_enabled_ui(seekable, |ui| {
-                        ui.label(RichText::new("跳至").size(11.0).color(p.text_tertiary));
-                        // 编辑中保留用户输入值，避免被实时播放位置覆盖
-                        let mut jump = if self.jump_editing {
-                            self.jump_value
-                        } else {
-                            pos.clamp(0.0, dur.max(1.0))
-                        };
-                        let resp = ui
-                            .add_sized(
-                                egui::vec2(54.0, 18.0),
-                                egui::DragValue::new(&mut jump)
-                                    .range(0.0..=dur.max(1.0))
-                                    .speed(1.0)
-                                    .fixed_decimals(0)
-                                    .suffix(" s"),
-                            )
-                            .on_hover_text("输入秒数（精确到秒）并回车，或拖动跳转");
-                        if resp.has_focus() || resp.dragged() {
-                            self.jump_value = jump;
-                            self.jump_editing = true;
-                        } else {
-                            self.jump_editing = false;
-                        }
-                        if resp.changed() {
-                            self.controller.seek(self.engine.as_ref(), jump);
-                        }
-                    });
+                    // 跳转器固定宽度容器：三位数秒数（如 123 s）撑开 DragValue 时，
+                    // 只在本容器内裁剪，父级光标仍按 jump_w 固定推进，混音器不会右移
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(jump_w, 24.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_max_width(jump_w);
+                            ui.add_enabled_ui(seekable, |ui| {
+                                ui.label(RichText::new("跳至").size(11.0).color(p.text_tertiary));
+                                // 编辑中保留用户输入值，避免被实时播放位置覆盖
+                                let mut jump = if self.jump_editing {
+                                    self.jump_value
+                                } else {
+                                    pos.clamp(0.0, dur.max(1.0))
+                                };
+                                let resp = ui
+                                    .add_sized(
+                                        egui::vec2(58.0, 18.0),
+                                        egui::DragValue::new(&mut jump)
+                                            .range(0.0..=dur.max(1.0))
+                                            .speed(1.0)
+                                            .fixed_decimals(0)
+                                            .suffix(" s"),
+                                    )
+                                    .on_hover_text("输入秒数（精确到秒）并回车，或拖动跳转");
+                                if resp.has_focus() || resp.dragged() {
+                                    self.jump_value = jump;
+                                    self.jump_editing = true;
+                                } else {
+                                    self.jump_editing = false;
+                                }
+                                if resp.changed() {
+                                    self.controller.seek(self.engine.as_ref(), jump);
+                                }
+                            });
+                        },
+                    );
                 },
             );
             ui.add_space(gap);
