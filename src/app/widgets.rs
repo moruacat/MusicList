@@ -8,6 +8,19 @@ use egui::{
     StrokeKind, Ui,
 };
 
+/// 滚动列表统一内边距（四边相同）：避免内容贴边、滚到底最后一项紧贴边框
+pub const SCROLL_PAD: f32 = 10.0;
+
+/// 在滚动列表内容顶部/底部追加统一留白；左右边距由各列表的行内 add_space(SCROLL_PAD) 保持
+pub fn scroll_pad_top(ui: &mut Ui) {
+    ui.add_space(SCROLL_PAD);
+}
+
+/// 在滚动列表内容末尾追加留白，避免滚到底最后一项紧贴边框
+pub fn scroll_bottom_pad(ui: &mut Ui) {
+    ui.add_space(SCROLL_PAD);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
     Play,
@@ -429,16 +442,18 @@ pub fn h_slider(
     resp
 }
 
-/// 时间轴标记点击结果
+/// 时间轴标记点击 / 悬停结果
 pub enum MarkerClick {
     None,
     /// 单个标记：跳转到该时间
     Jump(f64),
     /// 过近的多个标记：簇内标记（时间、名称）与点击位置
     Cluster(Vec<(f64, String)>, Pos2),
+    /// 悬停在过近标记簇上：直接列出该处标记（与 Cluster 共用同一弹窗）
+    HoverCluster(Vec<(f64, String)>, Pos2),
 }
 
-/// 进度条（f64 秒）+ 时间轴标记：支持拖动跳转、标记靠近放大、点击跳转、过近标记聚合为悬浮列表
+/// 进度条（f64 秒）+ 时间轴标记：支持拖动跳转、点击跳转；过近标记各自正常显示，悬停直接列出列表
 pub fn progress_slider(
     ui: &mut Ui,
     value: &mut f64,
@@ -524,23 +539,23 @@ pub fn progress_slider(
         }
     }
 
-    // 标记点击
+    // 标记点击 / 悬停：单标记点击跳转；过近标记簇在悬停时直接列出（点击同样可列出）
+    let cluster_entries = |ci: usize| -> Vec<(f64, String)> {
+        clusters[ci].idxs.iter().map(|i| markers[*i].clone()).collect()
+    };
     let marker_click = if resp.clicked() {
         match hover_idx {
-            Some(ci) => {
-                let c = &clusters[ci];
-                if c.idxs.len() == 1 {
-                    MarkerClick::Jump(markers[c.idxs[0]].0)
-                } else {
-                    let entries: Vec<(f64, String)> = c
-                        .idxs
-                        .iter()
-                        .map(|i| markers[*i].clone())
-                        .collect();
-                    MarkerClick::Cluster(entries, pos2(c.cx, rect.top()))
-                }
+            Some(ci) if clusters[ci].idxs.len() == 1 => {
+                MarkerClick::Jump(markers[clusters[ci].idxs[0]].0)
             }
+            Some(ci) => MarkerClick::Cluster(cluster_entries(ci), pos2(clusters[ci].cx, rect.top())),
             None => MarkerClick::None,
+        }
+    } else if let Some(ci) = hover_idx {
+        if clusters[ci].idxs.len() > 1 {
+            MarkerClick::HoverCluster(cluster_entries(ci), pos2(clusters[ci].cx, rect.top()))
+        } else {
+            MarkerClick::None
         }
     } else {
         MarkerClick::None
@@ -558,7 +573,7 @@ pub fn progress_slider(
             };
             format!("{} · {}（点击跳转）", label, fmt_time(*t))
         } else {
-            format!("{} 个标记过近（点击选择跳转）", c.idxs.len())
+            format!("{} 个标记（悬停列出）", c.idxs.len())
         }
     });
     let resp = if let Some(t) = tip {
@@ -588,29 +603,29 @@ pub fn progress_slider(
         painter.circle_stroke(center, r + 2.0, Stroke::new(1.2_f32, accent));
     }
 
-    // 绘制时间轴标记（顶部标记带：靠近放大 + 竖线连到轨道）
+    // 绘制时间轴标记（顶部标记带）：每个标记独立正常显示，不再压缩成簇；仅悬停时高亮命中簇
     let my = rect.top() + 4.5;
-    for (ci, c) in clusters.iter().enumerate() {
-        let hov = hover_idx == Some(ci);
-        let multi = c.idxs.len() > 1;
-        let mr = if hov { 4.5 } else if multi { 3.6 } else { 2.8 };
-        let col = if hov { p.text } else { p.warning };
+    for (i, (t, _name)) in markers.iter().enumerate() {
+        if *t < min - 0.001 || *t > max + 0.001 {
+            continue;
+        }
+        let f = ((*t - min) / (max - min)).clamp(0.0, 1.0) as f32;
+        let mx = track_rect.left() + f * track_rect.width();
+        let hov = hover_idx
+            .map(|ci| clusters[ci].idxs.contains(&i))
+            .unwrap_or(false);
+        let mr = if hov { 4.2 } else { 2.8 };
         painter.line_segment(
-            [pos2(c.cx, my + mr), pos2(c.cx, track_rect.top() - 0.5)],
+            [pos2(mx, my + mr), pos2(mx, track_rect.top() - 0.5)],
             Stroke::new(1.2_f32, p.warning),
         );
-        painter.circle_filled(pos2(c.cx, my), mr, p.warning);
+        painter.circle_filled(pos2(mx, my), mr, if hov { p.text } else { p.warning });
         if hov {
-            painter.circle_filled(pos2(c.cx, my), mr, col);
             painter.circle_stroke(
-                pos2(c.cx, my),
+                pos2(mx, my),
                 mr + 2.0,
                 Stroke::new(1.2_f32, p.warning),
             );
-        }
-        if multi {
-            // 聚合标记中心加一个小点，提示包含多个标记
-            painter.circle_filled(pos2(c.cx, my), 1.2, p.bar_bg);
         }
     }
 

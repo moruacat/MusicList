@@ -671,9 +671,6 @@ impl MusicListApp {
             ui.label(RichText::new(clip_text).size(11.5).color(p.text_tertiary));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if btn_primary_small(ui, "精确区段选取（波形图）…", &p).clicked() {
-                    open_wave = true;
-                }
                 if item.has_trim() && btn_small(ui, "重置区间", &p).clicked() {
                     item.start_time = 0.0;
                     item.end_time = None;
@@ -725,6 +722,12 @@ impl MusicListApp {
                         .clicked()
                     {
                         add_marker = true;
+                    }
+                    if btn_small(ui, "精确选取…", &p)
+                        .on_hover_text("打开波形精确选取器，可同时调整区间与添加标记")
+                        .clicked()
+                    {
+                        open_wave = true;
                     }
                     ui.label(
                         RichText::new(format!("{} 个", item.markers.len()))
@@ -1188,6 +1191,7 @@ impl MusicListApp {
     /// 项目模式下方属性面板（横向多列布局）
     pub fn ui_props_bottom(&mut self, ui: &mut Ui, _width: f32, height: f32) {
         let p = self.p;
+        let panel_top = ui.cursor().top();
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_space(12.0);
@@ -1226,12 +1230,15 @@ impl MusicListApp {
 
         // 多选批量编辑（M3）
         if self.selected_set.len() > 1 {
-            let scroll_h = (height - 76.0).max(120.0);
+            // 用实际面板高度减去已排布的 header，避免 ScrollArea 超出 Frame 被裁剪
+            let used = (ui.cursor().top() - panel_top).max(0.0);
+            let scroll_h = (height - used - 2.0).max(40.0);
             egui::ScrollArea::vertical()
                 .id_salt("props_batch_scroll")
                 .max_height(scroll_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    scroll_pad_top(ui);
                     ui.horizontal(|ui| {
                         ui.add_space(12.0);
                         ui.vertical(|ui| {
@@ -1272,12 +1279,15 @@ impl MusicListApp {
         let mut remove_marker_idx: Option<usize> = None;
         let tab = self.props_tab;
 
-        let scroll_h = (height - 76.0).max(120.0);
+        // 用实际面板高度减去已排布的 header，避免 ScrollArea 超出 Frame 被裁剪
+        let used = (ui.cursor().top() - panel_top).max(0.0);
+        let scroll_h = (height - used - 2.0).max(40.0);
         egui::ScrollArea::both()
             .id_salt("props_bottom_scroll")
             .max_height(scroll_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                scroll_pad_top(ui);
                 ui.horizontal_top(|ui| {
                     ui.add_space(10.0);
                     match tab {
@@ -1533,9 +1543,6 @@ impl MusicListApp {
                         );
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
-                            if btn_primary_small(ui, "精确选取…", &p).clicked() {
-                                open_wave = true;
-                            }
                             if item.has_trim() && btn_small(ui, "重置区间", &p).clicked() {
                                 item.start_time = 0.0;
                                 item.end_time = None;
@@ -1590,6 +1597,12 @@ impl MusicListApp {
                                     .clicked()
                                 {
                                     add_marker = true;
+                                }
+                                if btn_small(ui, "精确选取…", &p)
+                                    .on_hover_text("打开波形精确选取器，可同时调整区间与添加标记")
+                                    .clicked()
+                                {
+                                    open_wave = true;
                                 }
                                 ui.label(
                                     RichText::new(format!("{} 个", item.markers.len()))
@@ -1760,6 +1773,7 @@ impl MusicListApp {
                     }
                     }
                 });
+                scroll_bottom_pad(ui);
             });
 
         if dirty {

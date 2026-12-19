@@ -354,8 +354,35 @@ fn decoder_thread(mut dec: TrackDecoder, rx: Receiver<TrackCmd>, sh: TrackShared
                     continue;
                 }
             }
+            // 到达结尾且不循环/不重复时不要退出解码线程：
+            // 暂停状态下 seek 到结尾附近，音频回调因暂停不会标记 finished，
+            // 若线程退出则 rx 断开，后续所有 seek 命令都会失效（进度被锁死在结尾）。
+            // 这里保持线程存活，阻塞等待新的 SeekTo 命令（外部停止时 rx 断开自动退出）。
             sh.io.lock().unwrap().eof = true;
-            return;
+            match rx.recv() {
+                Err(std::sync::mpsc::RecvError) => return,
+                Ok(TrackCmd::SeekTo(abs)) => {
+                    let mut target = abs.max(start_sec);
+                    if let Some(e) = sh.end_sec {
+                        target = target.min((e - 0.02).max(start_sec));
+                    }
+                    if do_seek(&mut dec, &sh.path, target) {
+                        resampler.reset();
+                        produced = ((target - start_sec) * out_rate as f64) as u64;
+                        eof = false;
+                        reached_end = false;
+                        rounds_done = 0;
+                        let mut g = sh.io.lock().unwrap();
+                        g.buf.clear();
+                        g.pending_pos = Some(produced);
+                        g.reset_dsp = true;
+                        g.eof = false;
+                    } else {
+                        // seek 失败：留在结尾状态继续等待
+                        continue;
+                    }
+                }
+            }
         }
 
         // 缓冲足够时等待
@@ -703,5 +730,35 @@ mod tests {
         assert!(!l2.is_empty());
         let pos = rt.position_sec();
         assert!(pos > 1.05 && pos < 1.6, "seek 后位置 = {pos}");
+    }
+
+    /// 暂停状态下 seek 到结尾后再 seek 回中间，位置应能恢复（解码线程不能提前退出）
+    #[test]
+    fn seek_back_from_end_while_paused() {
+        let path = temp_wav("tone_seek_end.wav", 440.0, 2.0, RATE);
+        let item = make_item(path);
+        let rt = TrackRuntime::start(&item, RATE).unwrap();
+        let (_l, _r) = render(&rt, 0.2);
+
+        // 暂停后跳到接近结尾，反复渲染让解码线程走到 eof 并阻塞等待新命令
+        rt.set_paused(true);
+        rt.seek(1.98);
+        for _ in 0..60 {
+            let mut bl = vec![0.0; 512];
+            let mut br = vec![0.0; 512];
+            render_track(&rt, 512, RATE as f32, &mut bl, &mut br, None);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let at_end = rt.position_sec();
+        assert!(at_end > 1.8, "应停在结尾附近，实际 = {at_end}");
+
+        // 再 seek 回中间并恢复播放
+        rt.seek(0.5);
+        std::thread::sleep(Duration::from_millis(120));
+        rt.set_paused(false);
+        let (l2, _) = render(&rt, 0.4);
+        let pos = rt.position_sec();
+        assert!(!l2.is_empty(), "seek 回中间后应有声音");
+        assert!(pos < 1.0, "位置应从结尾恢复到中间（实际 {pos}），不应锁死在结尾");
     }
 }

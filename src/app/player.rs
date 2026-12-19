@@ -480,9 +480,14 @@ impl MusicListApp {
                             .id_salt("queue_scroll")
                             .max_height(scroll_h)
                             .auto_shrink([false, false])
-                            .show_rows(ui, 32.0, matched.len(), |ui, range| {
+                            .show_rows(ui, 32.0, matched.len() + 1, |ui, range| {
                                 queue_area = ui.max_rect();
                                 for row in range {
+                                    if row >= matched.len() {
+                                        // 末尾留白行：滚到底时最后一项不贴边
+                                        ui.add_space(SCROLL_PAD);
+                                        continue;
+                                    }
                                     let i = matched[row];
                                     let item = &queue[i];
                                     queue_visible_indices.push(i);
@@ -742,8 +747,12 @@ impl MusicListApp {
                             .id_salt("library_scroll")
                             .max_height(scroll_h)
                             .auto_shrink([false, false])
-                            .show_rows(ui, 30.0, filtered.len(), |ui, range| {
+                            .show_rows(ui, 30.0, filtered.len() + 1, |ui, range| {
                                 for row in range {
+                                    if row >= filtered.len() {
+                                        ui.add_space(SCROLL_PAD);
+                                        continue;
+                                    }
                                     let idx = filtered[row];
                                     let entry = &self.data.player.library[idx];
                                     let is_playing = playing_path

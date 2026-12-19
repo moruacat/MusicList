@@ -327,6 +327,7 @@ impl MusicListApp {
             .id_salt("sidebar_projects_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                scroll_pad_top(ui);
                 if projects.is_empty() {
                     ui.add_space(24.0);
                     ui.vertical_centered(|ui| {
@@ -537,6 +538,7 @@ impl MusicListApp {
                     }
                     ui.add_space(2.0);
                 }
+                scroll_bottom_pad(ui);
             });
 
         for a in actions {
@@ -591,6 +593,7 @@ impl MusicListApp {
             .id_salt("sidebar_player_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                scroll_pad_top(ui);
                 let sel_all = selected_folder.is_none();
                 let (resp, _) = row_frame(ui, &p, egui::Id::new("lib-all"), sel_all, p.selection, p.accent, 32.0, 0.0, |ui| {
                     let (ir, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::hover());
@@ -691,6 +694,7 @@ impl MusicListApp {
                         );
                     });
                 }
+                scroll_bottom_pad(ui);
             });
 
         for a in actions {

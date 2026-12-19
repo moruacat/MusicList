@@ -441,6 +441,7 @@ impl MusicListApp {
             .max_height(avail_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                scroll_pad_top(ui);
                 ui.horizontal(|ui| {
                     ui.add_space(14.0);
                     ui.vertical(|ui| {
@@ -575,6 +576,7 @@ impl MusicListApp {
                         });
                     });
                 });
+                scroll_bottom_pad(ui);
             });
 
         if lim_changed {

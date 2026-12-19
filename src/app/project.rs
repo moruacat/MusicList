@@ -216,7 +216,8 @@ impl MusicListApp {
         let gid = program.id;
 
         let avail_w = (ui.available_width() - 24.0).max(360.0);
-        let avail_h = (ui.available_height() - 8.0).max(240.0);
+        // 预留 add_space 与 item_spacing 带来的额外垂直占用，避免下方属性面板超出中央面板被底部栏裁切
+        let avail_h = (ui.available_height() - 18.0).max(240.0);
         let props_h = 320.0f32.min((avail_h * 0.5).max(240.0));
         let list_h = (avail_h - props_h - 8.0).max(120.0);
 
@@ -356,7 +357,8 @@ impl MusicListApp {
                             track_table_header(ui, &p, inner_w);
                         });
                         hline(ui, &p);
-                        let scroll_h = (ui.available_height() - 32.0).max(50.0);
+                        // 预留底部状态行（间距6+add_space4+分隔线1+间距6+文字行+间距）约 46px，再留 2px 余量
+                        let scroll_h = (ui.available_height() - 48.0).max(50.0);
                         let groups_list: Vec<(u64, String)> = program
                             .groups
                             .iter()
@@ -369,6 +371,7 @@ impl MusicListApp {
                             .max_height(scroll_h)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
+                                scroll_pad_top(ui);
                                 playlist_area = ui.max_rect();
                                 if filtering {
                                     let matched: Vec<usize> = program
@@ -550,6 +553,7 @@ impl MusicListApp {
                                         }
                                     });
                                 }
+                                scroll_bottom_pad(ui);
                             });
                         ui.add_space(4.0);
                         hline(ui, &p);
@@ -614,6 +618,9 @@ impl MusicListApp {
         });
 
         ui.add_space(8.0);
+
+        // 底部属性面板高度取中央面板实际剩余空间，避免列表卡片实际高度超出预估时被底部栏裁切
+        let props_h = (ui.max_rect().bottom() - ui.cursor().top() - 2.0).max(150.0);
 
         // ---------- 下方属性面板（横向） ----------
         ui.horizontal(|ui| {

@@ -300,6 +300,7 @@ impl MusicListApp {
                     });
                 });
                 ui.add_space(20.0);
+                scroll_bottom_pad(ui);
             });
 
         if let Some(m) = go_mode {

@@ -179,6 +179,8 @@ impl MusicListApp {
         if let Some(item) = self.data.find_track_mut(item_id) {
             item.start_time = (start * 1000.0).round() / 1000.0;
             item.end_time = end_opt.map(|e| (e * 1000.0).round() / 1000.0);
+            // 选取器内添加的标记随选区一起应用
+            item.markers = ed.markers.clone();
         }
         self.mark_dirty();
         let item = self.data.find_track(item_id).cloned();
@@ -222,6 +224,7 @@ impl MusicListApp {
         let mut move_start = false;
         let mut move_end = false;
         let mut reset_region = false;
+        let mut add_marker = false;
         let mut seek_to: Option<f64> = None;
 
         egui::Window::new("精确区段选取器")
@@ -566,6 +569,12 @@ impl MusicListApp {
                     if btn(ui, "重置选区", &p).clicked() {
                         reset_region = true;
                     }
+                    if btn(ui, "＋ 添加标记", &p)
+                        .on_hover_text("在播放指示器位置添加标记（未在播放时加到选区起点）")
+                        .clicked()
+                    {
+                        add_marker = true;
+                    }
                     if btn(ui, "适应窗口", &p)
                         .on_hover_text("恢复完整波形视图（Ctrl+滚轮可缩放范围，滚轮可平移）")
                         .clicked()
@@ -606,6 +615,28 @@ impl MusicListApp {
             if let Some(ed) = &mut self.wave_editor {
                 ed.start = 0.0;
                 ed.end = ed.duration;
+            }
+        }
+        if add_marker {
+            if let Some(ed) = &mut self.wave_editor {
+                let time = playhead
+                    .unwrap_or(ed.start)
+                    .clamp(0.0, ed.duration)
+                    .max(0.0);
+                let time = (time * 1000.0).round() / 1000.0;
+                if ed.markers.iter().any(|m| (m.time - time).abs() < 0.02) {
+                    self.show_toast(ToastKind::Info, "该位置已有标记");
+                } else {
+                    let n = ed.markers.len() + 1;
+                    ed.markers.push(TrackMarker {
+                        time,
+                        name: format!("标记 {n}"),
+                    });
+                    ed.markers.sort_by(|a, b| {
+                        a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    self.show_toast(ToastKind::Success, format!("已在 {} 添加标记（点「应用选区」保存）", fmt_precise(time)));
+                }
             }
         }
         if apply {

@@ -343,6 +343,8 @@ pub struct MusicListApp {
     pub props_tab: u8,
     /// 时间轴聚合标记悬浮列表
     pub marker_popup: Option<MarkerPopup>,
+    /// 悬停列表被手动关闭后，鼠标离开标记簇前不再自动弹出
+    marker_popup_suppressed: bool,
     /// 音乐组属性编辑弹窗
     pub group_props: Option<GroupProps>,
     /// 崩溃恢复对话框（上次未正常退出）
@@ -521,6 +523,7 @@ impl MusicListApp {
             player_selection: SelectionSnapshot::default(),
             props_tab: 0,
             marker_popup: None,
+            marker_popup_suppressed: false,
             group_props: None,
             recovery: None,
             missing_cache: Vec::new(),
@@ -1077,6 +1080,7 @@ impl MusicListApp {
                         .max_height(360.0)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
+                            scroll_pad_top(ui);
                             for (row, &ci) in filtered.iter().enumerate() {
                                 let c = &all[ci];
                                 let selected = row == self.palette_selected;
@@ -1138,6 +1142,7 @@ impl MusicListApp {
                             }
                         });
                 }
+                scroll_bottom_pad(ui);
             });
         if close_after {
             self.show_palette = false;
@@ -3059,6 +3064,7 @@ impl MusicListApp {
                 self.show_device_popup = false;
             } else if self.marker_popup.is_some() {
                 self.marker_popup = None;
+                self.marker_popup_suppressed = true;
             } else if self.group_props.is_some() {
                 self.group_props = None;
             } else if self.open_project.is_some() {
@@ -3385,6 +3391,7 @@ impl MusicListApp {
                         }
                         MarkerClick::Cluster(entries, mpos) => {
                             if let Some(id) = playing_item_id {
+                                self.marker_popup_suppressed = false;
                                 self.marker_popup = Some(MarkerPopup {
                                     item_id: id,
                                     entries,
@@ -3393,7 +3400,23 @@ impl MusicListApp {
                                 });
                             }
                         }
-                        MarkerClick::None => {}
+                        MarkerClick::HoverCluster(entries, mpos) => {
+                            // 悬停直接列出；已被手动关闭（鼠标未离开簇）时不再反复弹出
+                            if !self.marker_popup_suppressed {
+                                if let Some(id) = playing_item_id {
+                                    self.marker_popup = Some(MarkerPopup {
+                                        item_id: id,
+                                        entries,
+                                        pos: mpos,
+                                        opened: Instant::now(),
+                                    });
+                                }
+                            }
+                        }
+                        MarkerClick::None => {
+                            // 鼠标离开标记簇后解除抑制，下次悬停可再次弹出
+                            self.marker_popup_suppressed = false;
+                        }
                     }
                     // 上一个 / 下一个标记按钮
                     ui.add_enabled_ui(has_markers && has_track, |ui| {
@@ -3726,27 +3749,35 @@ impl MusicListApp {
                     .show(ui, |ui| {
                         ui.set_min_width(170.0);
                         ui.label(
-                            RichText::new("选择要跳转的标记")
+                            RichText::new(format!("选择要跳转的标记（{}）", popup.entries.len()))
                                 .size(11.0)
                                 .color(p.text_tertiary),
                         );
                         ui.add_space(2.0);
-                        for (time, name) in &popup.entries {
-                            let label = if name.trim().is_empty() {
-                                format!("{}  未命名标记", fmt_time(*time))
-                            } else {
-                                format!("{}  {}", fmt_time(*time), name.trim())
-                            };
-                            let btn = egui::Button::new(
-                                RichText::new(label).size(12.0).color(p.text),
-                            )
-                            .fill(p.tile_bg)
-                            .stroke(Stroke::new(1.0_f32, p.border));
-                            if ui.add_sized(egui::vec2(164.0, 24.0), btn).clicked() {
-                                jump = Some(*time);
-                                close = true;
-                            }
-                        }
+                        // 列表超高时滚动，避免撑出屏幕
+                        egui::ScrollArea::vertical()
+                            .max_height(280.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                scroll_pad_top(ui);
+                                for (time, name) in &popup.entries {
+                                    let label = if name.trim().is_empty() {
+                                        format!("{}  未命名标记", fmt_time(*time))
+                                    } else {
+                                        format!("{}  {}", fmt_time(*time), name.trim())
+                                    };
+                                    let btn = egui::Button::new(
+                                        RichText::new(label).size(12.0).color(p.text),
+                                    )
+                                    .fill(p.tile_bg)
+                                    .stroke(Stroke::new(1.0_f32, p.border));
+                                    if ui.add_sized(egui::vec2(164.0, 24.0), btn).clicked() {
+                                        jump = Some(*time);
+                                        close = true;
+                                    }
+                                }
+                                scroll_bottom_pad(ui);
+                            });
                     });
             });
         let hover = ctx.input(|i| i.pointer.hover_pos());
@@ -3765,6 +3796,8 @@ impl MusicListApp {
         }
         if close {
             self.marker_popup = None;
+            // 手动关闭后暂不自动重弹，直到鼠标离开标记簇（分发处 None 分支解除）
+            self.marker_popup_suppressed = true;
         }
     }
 
@@ -4268,6 +4301,7 @@ impl MusicListApp {
                         .max_height(360.0)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
+                            scroll_pad_top(ui);
                             for e in &entries {
                                 let alt = found.get(&e.item_id);
                                 Frame::new()
@@ -4335,6 +4369,7 @@ impl MusicListApp {
                                 ui.add_space(6.0);
                             }
                         });
+                scroll_bottom_pad(ui);
                 }
                 if let Some(err) = &error {
                     ui.add_space(4.0);

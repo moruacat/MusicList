@@ -518,6 +518,7 @@ impl MusicListApp {
                         .size(11.5)
                         .color(p.text_tertiary),
                 );
+                scroll_bottom_pad(ui);
                     });
             });
 
