@@ -3,8 +3,22 @@
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::MusicListApp;
+use crate::audio::waveform::{compute_waveform, BUCKETS_PER_SEC};
 use crate::model::*;
-use egui::{pos2, vec2, Align, Align2, CornerRadius, FontId, Layout, Rect, RichText, Sense, Ui};
+use egui::{
+    pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense,
+    Stroke, StrokeKind, Ui,
+};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
+
+/// 内嵌波形图缓存（标记与选区选项卡右侧）
+pub struct InlineWave {
+    pub item_id: u64,
+    pub waveform: Option<Vec<(f32, f32)>>,
+    pub rx: Option<Receiver<Result<Vec<(f32, f32)>, String>>>,
+    pub error: Option<String>,
+}
 
 fn section_title(ui: &mut Ui, p: &Palette, title: &str) {
     ui.label(RichText::new(title).size(12.0).strong().color(p.text_secondary));
@@ -62,6 +76,270 @@ fn type_badge(ui: &mut Ui, p: &Palette, text: &str) {
 }
 
 impl MusicListApp {
+    /// 确保内嵌波形缓存对应选中曲目（后台线程计算峰值包络）
+    fn ensure_inline_wave(&mut self, id: u64, path: &std::path::Path) {
+        let need = match &self.inline_wave {
+            Some(w) => w.item_id != id,
+            None => true,
+        };
+        if need {
+            let (tx, rx) = channel();
+            let path = path.to_path_buf();
+            std::thread::spawn(move || {
+                let res = compute_waveform(&path, BUCKETS_PER_SEC);
+                let _ = tx.send(res);
+            });
+            self.inline_wave = Some(InlineWave {
+                item_id: id,
+                waveform: None,
+                rx: Some(rx),
+                error: None,
+            });
+        }
+        if let Some(w) = &mut self.inline_wave {
+            if let Some(rx) = &w.rx {
+                match rx.try_recv() {
+                    Ok(Ok(v)) => {
+                        w.waveform = Some(v);
+                        w.rx = None;
+                    }
+                    Ok(Err(e)) => {
+                        w.error = Some(e);
+                        w.rx = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Err(_) => w.rx = None,
+                }
+            }
+        }
+    }
+
+    /// 多选批量编辑面板（M3）：选中 2 首及以上时显示，返回 true 表示已渲染
+    fn ui_batch_props(&mut self, ui: &mut Ui, p: &Palette) -> bool {
+        let ids: Vec<u64> = self.selected_set.iter().copied().collect();
+        if ids.len() < 2 {
+            return false;
+        }
+        let items: Vec<TrackItem> = ids
+            .iter()
+            .filter_map(|id| self.data.find_track(*id).cloned())
+            .collect();
+        if items.len() < 2 {
+            return false;
+        }
+        let mut dirty = false;
+        let mut set_gain: Option<f32> = None;
+        let mut set_fade_in: Option<f64> = None;
+        let mut set_fade_out: Option<f64> = None;
+        let mut set_loop: Option<bool> = None;
+        let mut set_auto: Option<Option<bool>> = None;
+        let mut apply_preset_idx: Option<usize> = None;
+        let mut reset_all = false;
+
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(format!("已选 {} 首 · 批量编辑", items.len()))
+                    .size(13.5)
+                    .strong()
+                    .color(p.text),
+            );
+            ui.label(
+                RichText::new("未修改项保持原值")
+                    .size(11.0)
+                    .color(p.text_tertiary),
+            );
+        });
+        ui.add_space(4.0);
+        hline(ui, p);
+        ui.add_space(8.0);
+
+        // 音量
+        section_title(ui, p, "音量（批量设置）");
+        let gain_first = items[0].gain_db;
+        let gain_same = items.iter().all(|t| (t.gain_db - gain_first).abs() < 0.05);
+        ui.horizontal(|ui| {
+            let mut g = if gain_same { gain_first } else { 0.0 };
+            if h_slider(ui, &mut g, -24.0, 12.0, 150.0, p, p.accent).changed() {
+                set_gain = Some((g * 10.0).round() / 10.0);
+            }
+            if drag_f32(ui, &mut g, -24.0..=12.0, 0.5, " dB", 1, 68.0).changed() {
+                set_gain = Some((g * 10.0).round() / 10.0);
+            }
+            if !gain_same {
+                ui.label(RichText::new("混合值").size(11.0).color(p.text_tertiary));
+            }
+        });
+        ui.add_space(8.0);
+
+        // 淡入 / 淡出
+        section_title(ui, p, "淡入 / 淡出（批量设置）");
+        let fi_first = items[0].fade_in;
+        let fi_same = items.iter().all(|t| (t.fade_in - fi_first).abs() < 0.05);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("淡入").size(11.5).color(p.text_secondary));
+            let mut v = if fi_same { fi_first as f32 } else { 0.0 };
+            if h_slider(ui, &mut v, 0.0, 15.0, 120.0, p, p.accent).changed() {
+                set_fade_in = Some(((v as f64) * 10.0).round() / 10.0);
+            }
+            let mut fv = if fi_same { fi_first as f32 } else { 0.0 };
+            if drag_f32(ui, &mut fv, 0.0..=15.0, 0.1, " s", 1, 60.0).changed() {
+                set_fade_in = Some(((fv as f64) * 10.0).round() / 10.0);
+            }
+            if !fi_same {
+                ui.label(RichText::new("混合").size(11.0).color(p.text_tertiary));
+            }
+        });
+        let fo_first = items[0].fade_out;
+        let fo_same = items.iter().all(|t| (t.fade_out - fo_first).abs() < 0.05);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("淡出").size(11.5).color(p.text_secondary));
+            let mut v = if fo_same { fo_first as f32 } else { 0.0 };
+            if h_slider(ui, &mut v, 0.0, 15.0, 120.0, p, p.accent).changed() {
+                set_fade_out = Some(((v as f64) * 10.0).round() / 10.0);
+            }
+            let mut fv = if fo_same { fo_first as f32 } else { 0.0 };
+            if drag_f32(ui, &mut fv, 0.0..=15.0, 0.1, " s", 1, 60.0).changed() {
+                set_fade_out = Some(((fv as f64) * 10.0).round() / 10.0);
+            }
+            if !fo_same {
+                ui.label(RichText::new("混合").size(11.0).color(p.text_tertiary));
+            }
+        });
+        ui.add_space(8.0);
+
+        // 循环 / 自动下一首
+        section_title(ui, p, "循环 / 自动下一首（批量设置）");
+        let loop_all = items.iter().all(|t| t.loop_track);
+        let loop_none = items.iter().all(|t| !t.loop_track);
+        ui.horizontal(|ui| {
+            let mut lv = loop_all;
+            if toggle(ui, &mut lv, "循环", p).changed() {
+                set_loop = Some(lv);
+            }
+            if !loop_all && !loop_none {
+                ui.label(RichText::new("混合值").size(11.0).color(p.text_tertiary));
+            }
+        });
+        ui.horizontal(|ui| {
+            if btn_small(ui, "全部跟随上级", p).clicked() {
+                set_auto = Some(None);
+            }
+            if btn_small(ui, "全部自动下一首", p).clicked() {
+                set_auto = Some(Some(true));
+            }
+            if btn_small(ui, "全部播完停止", p).clicked() {
+                set_auto = Some(Some(false));
+            }
+        });
+        ui.add_space(8.0);
+
+        // 均衡器预设 / 重置
+        section_title(ui, p, "均衡器预设（批量应用）");
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("batch_eq_preset")
+                .selected_text(RichText::new("选择预设…").size(12.0))
+                .width(140.0)
+                .show_ui(ui, |ui| {
+                    for (pi, preset) in EQ_PRESETS.iter().enumerate() {
+                        if ui.selectable_label(false, preset.name).clicked() {
+                            apply_preset_idx = Some(pi);
+                            ui.close_menu();
+                        }
+                    }
+                });
+            if btn_small(ui, "重置属性", p).clicked() {
+                reset_all = true;
+            }
+        });
+
+        // 应用修改
+        if let Some(v) = set_gain {
+            for id in &ids {
+                if let Some(t) = self.data.find_track_mut(*id) {
+                    t.gain_db = v;
+                }
+            }
+            dirty = true;
+        }
+        if let Some(v) = set_fade_in {
+            for id in &ids {
+                if let Some(t) = self.data.find_track_mut(*id) {
+                    t.fade_in = v;
+                }
+            }
+            dirty = true;
+        }
+        if let Some(v) = set_fade_out {
+            for id in &ids {
+                if let Some(t) = self.data.find_track_mut(*id) {
+                    t.fade_out = v;
+                }
+            }
+            dirty = true;
+        }
+        if let Some(v) = set_loop {
+            for id in &ids {
+                if let Some(t) = self.data.find_track_mut(*id) {
+                    t.loop_track = v;
+                }
+            }
+            dirty = true;
+        }
+        if let Some(ov) = set_auto {
+            for id in &ids {
+                if let Some(t) = self.data.find_track_mut(*id) {
+                    match ov {
+                        None => t.auto_next_override = None,
+                        Some(v) => {
+                            t.auto_next = v;
+                            t.auto_next_override = Some(v);
+                        }
+                    }
+                }
+            }
+            dirty = true;
+        }
+        if let Some(pi) = apply_preset_idx {
+            let preset = &EQ_PRESETS[pi];
+            for id in &ids {
+                if let Some(t) = self.data.find_track_mut(*id) {
+                    t.eq.set_preset(preset);
+                    t.eq.enabled = true;
+                }
+            }
+            dirty = true;
+        }
+        if reset_all {
+            for id in &ids {
+                if let Some(t) = self.data.find_track_mut(*id) {
+                    t.gain_db = 0.0;
+                    t.start_time = 0.0;
+                    t.end_time = None;
+                    t.fade_in = 0.0;
+                    t.fade_out = 0.0;
+                    t.eq = EqSettings::default();
+                    t.loop_track = false;
+                    t.repeat_count = 1;
+                    t.auto_next = true;
+                    t.auto_next_override = None;
+                }
+            }
+            dirty = true;
+        }
+        if dirty {
+            self.mark_dirty();
+            self.controller
+                .refresh_params(self.engine.as_ref(), &self.data);
+        }
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("批量修改会应用到所有选中曲目，可用 Ctrl+Z 撤销。")
+                .size(11.0)
+                .color(p.text_tertiary),
+        );
+        true
+    }
+
     pub fn ui_props_panel(&mut self, ui: &mut Ui) {
         let p = self.p;
         ui.add_space(8.0);
@@ -80,10 +358,15 @@ impl MusicListApp {
         });
         ui.add_space(6.0);
         hline(ui, &p);
-        if self.selected_item.is_some() {
+        if self.selected_item.is_some() && self.selected_set.len() <= 1 {
             let mut tab = self.props_tab;
             props_tab_bar(ui, &p, &mut tab, 14.0);
             self.props_tab = tab;
+        }
+        if let Some(id) = self.selected_item {
+            if let Some(path) = self.data.find_track(id).map(|t| t.path.clone()) {
+                self.ensure_inline_wave(id, &path);
+            }
         }
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("props_scroll")
@@ -108,6 +391,10 @@ impl MusicListApp {
 
     fn ui_props_body(&mut self, ui: &mut Ui) {
         let p = self.p;
+        // 多选批量编辑（M3）
+        if self.ui_batch_props(ui, &p) {
+            return;
+        }
         if let Some(id) = self.selected_item {
             let Some(mut item) = self.data.find_track(id).cloned() else {
                 self.clear_selection();
@@ -337,6 +624,37 @@ impl MusicListApp {
             ui.add_space(10.0);
             hline(ui, &p);
             ui.add_space(10.0);
+
+            // ---------- 内嵌波形图 ----------
+            if !is_sfx {
+                let playhead = if self.controller.now.as_ref().map(|n| n.item_id) == Some(id) {
+                    self.music_status.as_ref().map(|s| s.pos_sec)
+                } else {
+                    None
+                };
+                if let Some(wave) = self.inline_wave.as_ref() {
+                    inline_waveform(
+                        ui,
+                        &p,
+                        &mut item,
+                        wave,
+                        playhead,
+                        130.0,
+                        &mut dirty,
+                        &mut restart,
+                        &mut jump_marker,
+                    );
+                }
+                if self
+                    .inline_wave
+                    .as_ref()
+                    .map(|w| w.rx.is_some())
+                    .unwrap_or(false)
+                {
+                    ui.ctx().request_repaint_after(Duration::from_millis(100));
+                }
+                ui.add_space(6.0);
+            }
 
             // ---------- 标记 ----------
             if !is_sfx {
@@ -833,13 +1151,32 @@ impl MusicListApp {
             });
         });
         ui.add_space(4.0);
-        if self.selected_item.is_some() {
+        if self.selected_item.is_some() && self.selected_set.len() <= 1 {
             let mut tab = self.props_tab;
             props_tab_bar(ui, &p, &mut tab, 12.0);
             self.props_tab = tab;
         }
         hline(ui, &p);
         ui.add_space(6.0);
+
+        // 多选批量编辑（M3）
+        if self.selected_set.len() > 1 {
+            let scroll_h = (height - 76.0).max(120.0);
+            egui::ScrollArea::vertical()
+                .id_salt("props_batch_scroll")
+                .max_height(scroll_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add_space(12.0);
+                        ui.vertical(|ui| {
+                            ui.set_width((ui.available_width() - 12.0).max(300.0));
+                            self.ui_batch_props(ui, &p);
+                        });
+                    });
+                });
+            return;
+        }
 
         let Some(id) = self.selected_item else {
             ui.horizontal(|ui| {
@@ -858,6 +1195,8 @@ impl MusicListApp {
             self.clear_selection();
             return;
         };
+        let wave_path = item.path.clone();
+        self.ensure_inline_wave(id, &wave_path);
         let is_sfx = self.data.is_sfx(id);
         let mut dirty = false;
         let mut restart = false;
@@ -1142,8 +1481,37 @@ impl MusicListApp {
                         });
                         vline_bottom(ui, &p, scroll_h - 6.0);
                         ui.vertical(|ui| {
-                            ui.set_width(380.0);
+                            let rw = (ui.available_width() - 4.0).max(300.0);
+                            ui.set_width(rw);
                         if !is_sfx {
+                            // 内嵌波形图：点击跳转，拖动「起」/「止」手柄调整选区
+                            let playhead = if self.controller.now.as_ref().map(|n| n.item_id) == Some(id) {
+                                self.music_status.as_ref().map(|s| s.pos_sec)
+                            } else {
+                                None
+                            };
+                            let wave_h = (scroll_h - 104.0).clamp(96.0, 180.0);
+                            if let Some(wave) = self.inline_wave.as_ref() {
+                                inline_waveform(
+                                    ui,
+                                    &p,
+                                    &mut item,
+                                    wave,
+                                    playhead,
+                                    wave_h,
+                                    &mut dirty,
+                                    &mut restart,
+                                    &mut jump_marker,
+                                );
+                            }
+                            if self
+                                .inline_wave
+                                .as_ref()
+                                .map(|w| w.rx.is_some())
+                                .unwrap_or(false)
+                            {
+                                ui.ctx().request_repaint_after(Duration::from_millis(100));
+                            }
                             ui.add_space(4.0);
                             ui.label(
                                 RichText::new("标记（快速跳转，可重命名）")
@@ -1335,6 +1703,302 @@ impl MusicListApp {
             self.remove_marker(id, mi);
         }
     }
+}
+
+/// 内嵌波形图：显示波形、起止选区、标记点与播放头；支持拖动「起」/「止」手柄与点击跳转
+fn inline_waveform(
+    ui: &mut Ui,
+    p: &Palette,
+    item: &mut TrackItem,
+    wave: &InlineWave,
+    playhead: Option<f64>,
+    height: f32,
+    dirty: &mut bool,
+    restart: &mut bool,
+    jump: &mut Option<f64>,
+) {
+    let width = ui.available_width().max(120.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click_and_drag());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(6), p.input_bg);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(1.0_f32, p.border),
+        StrokeKind::Inside,
+    );
+    let dur = item
+        .duration
+        .filter(|d| *d > 0.0)
+        .or_else(|| {
+            wave.waveform
+                .as_ref()
+                .map(|w| w.len() as f64 / BUCKETS_PER_SEC as f64)
+        })
+        .unwrap_or(0.0);
+    if dur <= 0.0 {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "无法获取音频时长",
+            FontId::proportional(11.5),
+            p.text_tertiary,
+        );
+        return;
+    }
+    let plot = Rect::from_min_max(
+        pos2(rect.left() + 6.0, rect.top() + 18.0),
+        pos2(rect.right() - 6.0, rect.bottom() - 16.0),
+    );
+    let x_of = |t: f64| -> f32 { plot.left() + ((t / dur).clamp(0.0, 1.0) as f32) * plot.width() };
+    let t_of =
+        |x: f32| -> f64 { (((x - plot.left()) / plot.width()).clamp(0.0, 1.0) as f64) * dur };
+    let end = item.end_time.unwrap_or(dur).clamp(0.0, dur);
+    let start = item.start_time.clamp(0.0, (end - 0.02).max(0.0));
+    let start_x = x_of(start);
+    let end_x = x_of(end);
+    let cy = plot.center().y;
+    let half_h = (plot.height() / 2.0 - 2.0).max(6.0);
+
+    // 选区外暗化
+    let dim = Color32::from_black_alpha(if p.dark { 110 } else { 40 });
+    if start_x > plot.left() {
+        painter.rect_filled(
+            Rect::from_min_max(plot.left_top(), pos2(start_x, plot.bottom())),
+            0,
+            dim,
+        );
+    }
+    if end_x < plot.right() {
+        painter.rect_filled(
+            Rect::from_min_max(pos2(end_x, plot.top()), plot.right_bottom()),
+            0,
+            dim,
+        );
+    }
+    painter.line_segment(
+        [pos2(plot.left(), cy), pos2(plot.right(), cy)],
+        Stroke::new(1.0_f32, p.divider),
+    );
+
+    // 波形
+    if let Some(wv) = &wave.waveform {
+        let n = wv.len();
+        if n > 0 {
+            let mut x = 0.0f32;
+            while x < plot.width() {
+                let t0 = (x / plot.width()) as f64 * dur;
+                let t1 = ((x + 1.0) / plot.width()) as f64 * dur;
+                let b0 = ((t0 * BUCKETS_PER_SEC as f64) as usize).min(n - 1);
+                let b1 = (((t1 * BUCKETS_PER_SEC as f64).ceil() as usize).max(b0 + 1)).min(n);
+                let mut lo = 0.0f32;
+                let mut hi = 0.0f32;
+                for b in b0..b1 {
+                    lo = lo.min(wv[b].0);
+                    hi = hi.max(wv[b].1);
+                }
+                let xa = plot.left() + x;
+                let in_region = xa >= start_x && xa <= end_x;
+                let color = if in_region { p.accent } else { p.text_tertiary };
+                painter.line_segment(
+                    [pos2(xa, cy - hi * half_h), pos2(xa, cy - lo * half_h)],
+                    Stroke::new(1.0_f32, color),
+                );
+                x += 1.0;
+            }
+        }
+    } else if let Some(err) = &wave.error {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            format!("波形生成失败：{err}"),
+            FontId::proportional(11.0),
+            p.danger,
+        );
+    } else {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "正在生成波形…",
+            FontId::proportional(11.0),
+            p.text_tertiary,
+        );
+    }
+
+    // 时间刻度（起点 / 中点 / 终点）
+    for (t, align) in [
+        (0.0, Align2::LEFT_BOTTOM),
+        (dur / 2.0, Align2::CENTER_BOTTOM),
+        (dur, Align2::RIGHT_BOTTOM),
+    ] {
+        let tx = x_of(t);
+        painter.line_segment(
+            [pos2(tx, plot.bottom()), pos2(tx, plot.bottom() + 3.0)],
+            Stroke::new(1.0_f32, p.border),
+        );
+        painter.text(
+            pos2(tx, rect.bottom() - 3.0),
+            align,
+            fmt_time(t),
+            FontId::proportional(9.0),
+            p.text_tertiary,
+        );
+    }
+
+    // 标记点（hover 放大并高亮）
+    let hover_marker: Option<usize> = resp.hover_pos().and_then(|hp| {
+        if !plot.expand2(vec2(0.0, 6.0)).contains(hp) {
+            return None;
+        }
+        item.markers
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| (x_of(m.time) - hp.x).abs() <= 6.0)
+            .min_by(|a, b| {
+                (x_of(a.1.time) - hp.x)
+                    .abs()
+                    .partial_cmp(&(x_of(b.1.time) - hp.x).abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(i, _)| i)
+    });
+    for (i, m) in item.markers.iter().enumerate() {
+        let mx = x_of(m.time);
+        let hov = hover_marker == Some(i);
+        painter.line_segment(
+            [pos2(mx, plot.top()), pos2(mx, plot.bottom())],
+            Stroke::new(if hov { 1.8_f32 } else { 1.2_f32 }, p.warning),
+        );
+        painter.circle_filled(
+            pos2(mx, plot.top() + 2.0),
+            if hov { 4.0 } else { 3.0 },
+            p.warning,
+        );
+        let label = if m.name.trim().is_empty() {
+            fmt_time(m.time)
+        } else {
+            m.name.trim().to_string()
+        };
+        let lx = (mx + 4.0).min(rect.right() - 60.0);
+        let lp = painter.with_clip_rect(Rect::from_min_max(
+            pos2(lx, rect.top() + 2.0),
+            pos2((lx + 70.0).min(rect.right() - 4.0), rect.top() + 16.0),
+        ));
+        let lg = lp.layout_no_wrap(label, FontId::proportional(9.5), p.warning);
+        lp.galley(pos2(lx, rect.top() + 3.0), lg, p.warning);
+    }
+
+    // 起 / 止手柄
+    let draw_handle = |x: f32, color: Color32, label: &str| {
+        painter.line_segment(
+            [pos2(x, plot.top()), pos2(x, plot.bottom())],
+            Stroke::new(1.6_f32, color),
+        );
+        let hx = x.clamp(plot.left() + 10.0, plot.right() - 10.0);
+        let hr = Rect::from_center_size(pos2(hx, plot.top() - 2.0), vec2(18.0, 12.0));
+        painter.rect_filled(hr, CornerRadius::same(3), color);
+        painter.text(
+            hr.center(),
+            Align2::CENTER_CENTER,
+            label,
+            FontId::proportional(9.0),
+            p.accent_text,
+        );
+    };
+    draw_handle(start_x, p.success, "起");
+    draw_handle(end_x, p.danger, "止");
+
+    // 播放头
+    if let Some(ph) = playhead.filter(|t| *t >= 0.0 && *t <= dur) {
+        let px = x_of(ph);
+        painter.line_segment(
+            [pos2(px, plot.top()), pos2(px, plot.bottom())],
+            Stroke::new(1.5_f32, p.text),
+        );
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                pos2(px - 4.0, plot.bottom() - 6.0),
+                pos2(px + 4.0, plot.bottom() - 6.0),
+                pos2(px, plot.bottom()),
+            ],
+            p.text,
+            Stroke::NONE,
+        ));
+    }
+
+    // 悬停时间提示（右上角）
+    if let Some(hp) = resp.hover_pos() {
+        if rect.contains(hp) {
+            painter.text(
+                pos2(rect.right() - 6.0, rect.top() + 2.0),
+                Align2::RIGHT_TOP,
+                fmt_time(t_of(hp.x)),
+                FontId::proportional(9.5),
+                p.text_secondary,
+            );
+        }
+    }
+
+    // 交互：拖动起/止手柄
+    let drag_id = ui.id().with("inline_wave_drag");
+    if resp.drag_started() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let which = if (pos.x - start_x).abs() <= 7.0 && pos.x <= end_x + 2.0 {
+                1u8
+            } else if (pos.x - end_x).abs() <= 7.0 {
+                2u8
+            } else {
+                0u8
+            };
+            ui.data_mut(|d| d.insert_temp(drag_id, which));
+        }
+    }
+    let drag_which = ui.data(|d| d.get_temp::<u8>(drag_id)).unwrap_or(0);
+    if resp.dragged() && drag_which != 0 {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let t = ((t_of(pos.x) * 100.0).round() / 100.0).clamp(0.0, dur);
+            if drag_which == 1 {
+                let max_start = (end - 0.05).max(0.0);
+                let ns = t.min(max_start);
+                if (ns - item.start_time).abs() > 1e-4 {
+                    item.start_time = ns;
+                    *dirty = true;
+                }
+            } else {
+                let min_end = (start + 0.05).min(dur);
+                let ne = t.max(min_end);
+                if (ne - end).abs() > 1e-4 {
+                    item.end_time = Some(ne);
+                    *dirty = true;
+                }
+            }
+        }
+    }
+    if resp.drag_stopped() && drag_which != 0 {
+        ui.data_mut(|d| d.remove::<u8>(drag_id));
+        if *dirty {
+            *restart = true;
+        }
+    }
+    if resp.clicked() {
+        if let Some(mi) = hover_marker {
+            *jump = Some(item.markers[mi].time);
+        } else if let Some(pos) = resp.interact_pointer_pos() {
+            *jump = Some(t_of(pos.x));
+        }
+    }
+    let tip = if let Some(mi) = hover_marker {
+        let m = &item.markers[mi];
+        let label = if m.name.trim().is_empty() {
+            "未命名标记"
+        } else {
+            m.name.trim()
+        };
+        format!("{} · {}（点击跳转）", label, fmt_time(m.time))
+    } else {
+        "点击波形跳转；拖动「起」/「止」手柄调整选区".to_string()
+    };
+    let _ = resp.on_hover_text(tip);
 }
 
 fn vline_bottom(ui: &mut Ui, p: &Palette, height: f32) {

@@ -317,6 +317,8 @@ pub struct MusicListApp {
     pub marker_popup: Option<MarkerPopup>,
     /// 音乐组属性编辑弹窗
     pub group_props: Option<GroupProps>,
+    /// 内嵌波形图缓存（标记与选区选项卡右侧）
+    pub inline_wave: Option<props::InlineWave>,
     /// 底栏「跳至」输入框编辑状态（避免输入时被实时播放位置覆盖）
     jump_value: f64,
     jump_editing: bool,
@@ -481,6 +483,7 @@ impl MusicListApp {
             props_tab: 0,
             marker_popup: None,
             group_props: None,
+            inline_wave: None,
             jump_value: 0.0,
             jump_editing: false,
             jump_item: None,
@@ -871,9 +874,9 @@ impl MusicListApp {
         });
         let mut chosen: Option<commands::PaletteAction> = None;
         let mut close_after = esc_key;
-        // 背景遮罩：点击外部关闭命令面板
+        // 背景遮罩：点击外部关闭命令面板（Middle 层，确保低于 Foreground 的命令面板）
         egui::Area::new(egui::Id::new("palette_backdrop"))
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Middle)
             .fixed_pos(ctx.screen_rect().min)
             .show(ctx, |ui| {
                 let (rect, resp) =
