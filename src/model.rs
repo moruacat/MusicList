@@ -1071,6 +1071,24 @@ pub struct AppSettings {
     /// 是否启用数字键 1-9（含小键盘）触发当前页音效
     #[serde(default)]
     pub sfx_keys_enabled: bool,
+    /// 远程控制：OSC 接收开关
+    #[serde(default)]
+    pub osc_enabled: bool,
+    /// OSC 接收端口（UDP）
+    #[serde(default = "default_osc_port")]
+    pub osc_port: u16,
+    /// OSC 事件输出目标主机（空表示不发送）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub osc_send_host: String,
+    /// OSC 事件输出端口
+    #[serde(default = "default_osc_send_port")]
+    pub osc_send_port: u16,
+    /// 远程控制：MIDI 输入开关
+    #[serde(default)]
+    pub midi_enabled: bool,
+    /// MIDI 输入设备名（空表示第一个可用设备）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub midi_device: String,
     /// 播放器随机播放
     #[serde(default)]
     pub player_shuffle: bool,
@@ -1191,6 +1209,13 @@ fn default_props_bottom_height() -> f32 {
     240.0
 }
 
+fn default_osc_port() -> u16 {
+    9000
+}
+fn default_osc_send_port() -> u16 {
+    9001
+}
+
 fn default_duck_amount() -> f32 {
     0.6
 }
@@ -1247,6 +1272,12 @@ impl Default for AppSettings {
             last_program_id: None,
             audio_device: None,
             sfx_keys_enabled: true,
+            osc_enabled: false,
+            osc_port: default_osc_port(),
+            osc_send_host: String::new(),
+            osc_send_port: default_osc_send_port(),
+            midi_enabled: false,
+            midi_device: String::new(),
             player_shuffle: false,
             player_repeat: RepeatMode::Off,
             hotkeys: HotkeyConfig::default(),
@@ -1458,6 +1489,10 @@ mod tests {
         assert_eq!(data.settings.master_volume, 0.85);
         assert_eq!(data.settings.music_volume, 1.0);
         assert!(data.settings.sfx_keys_enabled);
+        assert!(!data.settings.osc_enabled);
+        assert_eq!(data.settings.osc_port, 9000);
+        assert_eq!(data.settings.osc_send_port, 9001);
+        assert!(!data.settings.midi_enabled);
         assert!(!data.settings.player_shuffle);
         assert_eq!(data.settings.player_repeat, RepeatMode::Off);
         assert_eq!(data.settings.hotkeys.play_pause, "Space");

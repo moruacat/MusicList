@@ -247,6 +247,8 @@
 
 ## 4. P2 播放器与生态
 
+- **进展（v0.5 第十七批 / P2-M8 第二批：MIDI/OSC 远程控制）**：新增 `app/remote.rs`——OSC UDP 接收线程（`/musiclist/<cmd>`：cue/play/pause/stop/next/prev/duck/go/stop_all，带参数解析）与 cue 事件输出 sink（`/musiclist/cue` 消息：事件类型/项目/节目/曲目/槽位），命令经 mpsc 在 App 主线程执行；MIDI 输入监听（Note 0-8→音效板 1-9、36-44→队列 1-9、60 播放/暂停、61 停止、62 闪避、63/64 上下首、65 全部停止），设备下拉可选；设置页新增远程控制区（OSC 开关/端口/输出目标、MIDI 开关/设备），全部 serde default 兼容旧数据；修复远程 StopAll 绕过 App 包装导致不发 cue 事件的问题。新增 2 项测试（OSC 命令解析 + MIDI 映射），49 项全过；真机双向验证 OSC 接收（duck/stop_all 生效）与输出（收到 `/musiclist/cue` 包）。
+
 - **进展（v0.5 第十六批 / P2-M8 第一批：队列增强）**：播放器队列新增随机播放（`player_shuffle`）与重复模式（`player_repeat`：关 / 列表循环 / 单曲循环，持久化）；维护会话级播放历史（controller 内 `play_history`，上限 200）用于「上一首」跨随机回退；队列头部「🔀 顺序/随机」「↻ 关/列表/单曲」按钮循环切换；右键菜单新增「播放完这首后停止」（`stop_after_current`，演出锁下允许）与「立即播放下一首」；搜索过滤此前已实现。切歌 `next`/`advance_after_finish` 接入随机与重复（单曲循环重播、列表末尾回绕、停止标志优先）。新增 RepeatMode 默认/序列化测试，47 项全过；真机截图核对按钮切换与持久化、右键菜单两项。
 
 - 音乐库索引：后台增量扫描、元数据缓存、搜索索引、智能列表（按艺术家/专辑/年份/评分/播放次数）。

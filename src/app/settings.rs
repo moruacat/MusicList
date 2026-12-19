@@ -77,6 +77,8 @@ impl MusicListApp {
         let mut duck_shape_changed = false;
         let mut limiter_param_changed = false;
         let mut replay_gain_changed = false;
+        let mut osc_changed = false;
+        let mut midi_changed = false;
         let mut preview_duck = false;
         let mut pick_device: Option<Option<String>> = None;
         let mut new_recording: Option<HotkeyTarget> = None;
@@ -519,6 +521,107 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(10.0);
 
+                // 远程控制（OSC / MIDI）
+                ui.add_space(10.0);
+                ui.label(RichText::new("远程控制").size(13.0).strong().color(p.text));
+                ui.add_space(4.0);
+                setting_row(ui, &p, "OSC 接收", |ui| {
+                    if toggle(
+                        ui,
+                        &mut self.data.settings.osc_enabled,
+                        "启用 OSC 监听",
+                        &p,
+                    )
+                    .on_hover_text("监听 UDP 端口接收 /musiclist/* 命令（cue/play/stop/duck/go 等）")
+                    .changed()
+                    {
+                        osc_changed = true;
+                    }
+                });
+                setting_row(ui, &p, "监听端口", |ui| {
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut self.data.settings.osc_port)
+                                .range(1..=65535),
+                        )
+                        .changed()
+                    {
+                        osc_changed = true;
+                    }
+                });
+                ui.label(
+                    RichText::new("命令地址：/musiclist/cue [槽位]、/play、/pause、/stop、/next、/prev、/duck [0|1]、/go、/stop_all。例：/musiclist/cue 3 触发音效板第 3 格。")
+                        .size(11.0)
+                        .color(p.text_tertiary),
+                );
+                setting_row(ui, &p, "OSC 输出", |ui| {
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.data.settings.osc_send_host)
+                                .hint_text("目标主机（留空关闭）")
+                                .desired_width(150.0),
+                        )
+                        .changed()
+                    {
+                        osc_changed = true;
+                    }
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut self.data.settings.osc_send_port)
+                                .range(1..=65535),
+                        )
+                        .changed()
+                    {
+                        osc_changed = true;
+                    }
+                });
+                ui.label(
+                    RichText::new("cue 触发/停止时向目标发送 /musiclist/cue 消息（事件类型/项目/节目/曲目/槽位）；更换目标主机需重启软件生效。")
+                        .size(11.0)
+                        .color(p.text_tertiary),
+                );
+                setting_row(ui, &p, "MIDI 输入", |ui| {
+                    if toggle(
+                        ui,
+                        &mut self.data.settings.midi_enabled,
+                        "启用 MIDI 监听",
+                        &p,
+                    )
+                    .on_hover_text("监听 MIDI 输入：Note 0-8 触发音效板 1-9 格，36-44 播放队列 1-9 首，60 播放/暂停，61 停止，62 闪避，63/64 上下首，65 全部停止")
+                    .changed()
+                    {
+                        midi_changed = true;
+                    }
+                });
+                setting_row(ui, &p, "MIDI 设备", |ui| {
+                    let devices = crate::app::remote::list_midi_inputs();
+                    let current = self.data.settings.midi_device.clone();
+                    let label = if current.trim().is_empty() {
+                        "第一个可用设备".to_string()
+                    } else {
+                        current.clone()
+                    };
+                    egui::ComboBox::from_id_salt("midi_device")
+                        .selected_text(label)
+                        .width(220.0)
+                        .show_ui(ui, |ui| {
+                            if ui.selectable_label(current.trim().is_empty(), "第一个可用设备").clicked() {
+                                self.data.settings.midi_device.clear();
+                                midi_changed = true;
+                            }
+                            for d in &devices {
+                                if ui.selectable_label(current == *d, d).clicked() {
+                                    self.data.settings.midi_device = d.clone();
+                                    midi_changed = true;
+                                }
+                            }
+                        });
+                    if devices.is_empty() {
+                        ui.label(RichText::new("（未检测到设备）").size(11.0).color(p.text_tertiary));
+                    }
+                });
+                ui.add_space(6.0);
+
                 // 数据
                 ui.label(RichText::new("数据").size(13.0).strong().color(p.text));
                 ui.add_space(6.0);
@@ -765,6 +868,14 @@ impl MusicListApp {
         if replay_gain_changed {
             self.controller
                 .refresh_params(self.engine.as_ref(), &self.data);
+            self.mark_dirty();
+        }
+        if osc_changed {
+            self.sync_osc();
+            self.mark_dirty();
+        }
+        if midi_changed {
+            self.sync_midi();
             self.mark_dirty();
         }
         if preview_duck {

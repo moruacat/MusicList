@@ -7,6 +7,7 @@ pub mod hotkeys;
 pub mod integration;
 pub mod player;
 pub mod project;
+pub mod remote;
 pub mod rundown;
 pub mod props;
 pub mod scan;
@@ -32,6 +33,7 @@ use scan::{ProbeMsg, ScanMsg, ScanState};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use sysinfo::{Pid, System};
 use theme::Palette;
@@ -284,8 +286,18 @@ pub struct MusicListApp {
     pub music_status: Option<MusicStatus>,
     /// 正在播放/淡出中的音效状态（含进度、剩余时间、循环/淡出标记）
     pub sfx_states: Vec<SfxStatus>,
-    /// 音效触发事件总线（预留 MIDI / OSC 后端接入）
+    /// 音效触发事件总线（MIDI / OSC 后端接入点）
     pub cue_bus: cue_bus::CueBus,
+    /// OSC 远程控制接收器（启用时持有）
+    osc_receiver: Option<remote::OscReceiver>,
+    /// OSC 已注册 sink 的目标标识（用于检测设置变更）
+    osc_sink_target: Option<String>,
+    /// MIDI 远程控制接收连接（启用时持有）
+    midi_receiver: Option<remote::MidiReceiver>,
+    /// 已连接的 MIDI 设备名（检测设置变更）
+    midi_connected: Option<String>,
+    /// MIDI 命令接收端（与 OSC 命令处理共用）
+    remote_rx: Option<std::sync::mpsc::Receiver<remote::RemoteCommand>>,
     /// 起始段编辑中（拖动结束后触发重新播放）
     pub trim_dirty: bool,
     // 音频设备
@@ -522,6 +534,11 @@ impl MusicListApp {
             music_status: None,
             sfx_states: Vec::new(),
             cue_bus: cue_bus::CueBus::new(),
+            osc_receiver: None,
+            osc_sink_target: None,
+            midi_receiver: None,
+            midi_connected: None,
+            remote_rx: None,
             trim_dirty: false,
             audio_devices,
             show_device_popup: false,
@@ -2354,6 +2371,134 @@ impl MusicListApp {
             }
         }
         None
+    }
+
+    /// 根据设置启动/停止 OSC 接收器与输出 sink（设置变更时调用）
+    fn sync_osc(&mut self) {
+        let enabled = self.data.settings.osc_enabled;
+        let port = self.data.settings.osc_port;
+        // 接收器：端口或开关变化才重建
+        let need_restart = match &self.osc_receiver {
+            Some(r) => !enabled || r.port != port,
+            None => enabled,
+        };
+        if need_restart {
+            self.osc_receiver = None;
+            if enabled {
+                match remote::OscReceiver::start(port) {
+                    Ok(r) => {
+                        self.osc_receiver = Some(r);
+                        self.show_toast(ToastKind::Success, format!("OSC 监听已启动：UDP {port}"));
+                    }
+                    Err(e) => self.show_toast(ToastKind::Error, format!("OSC 启动失败：{e}")),
+                }
+            }
+        }
+        // 输出 sink：目标变化时重新注册（CueBus 不支持移除，故目标变化提示重启生效）
+        let target = if self.data.settings.osc_send_host.trim().is_empty() {
+            None
+        } else {
+            Some(format!(
+                "{}:{}",
+                self.data.settings.osc_send_host.trim(),
+                self.data.settings.osc_send_port
+            ))
+        };
+        if target.is_some() && self.osc_sink_target.is_none() {
+            let host = self.data.settings.osc_send_host.clone();
+            let sport = self.data.settings.osc_send_port;
+            match remote::OscSink::new(&host, sport) {
+                Ok(sink) => {
+                    self.cue_bus.subscribe(Arc::new(sink));
+                    self.osc_sink_target = target.clone();
+                }
+                Err(e) => self.show_toast(ToastKind::Error, format!("OSC 输出失败：{e}")),
+            }
+        } else if target.is_none() {
+            self.osc_sink_target = None;
+        }
+    }
+
+    /// 根据设置连接/断开 MIDI 输入
+    fn sync_midi(&mut self) {
+        let enabled = self.data.settings.midi_enabled;
+        let device = self.data.settings.midi_device.clone();
+        let want = if enabled { Some(device.clone()) } else { None };
+        if self.midi_connected == want {
+            return;
+        }
+        self.midi_receiver = None;
+        self.midi_connected = None;
+        if !enabled { return; }
+        let (tx, rx) = std::sync::mpsc::channel();
+        match remote::MidiReceiver::connect(
+            if device.trim().is_empty() { None } else { Some(device.trim()) },
+            tx,
+        ) {
+            Ok(receiver) => {
+                self.midi_receiver = Some(receiver);
+                self.midi_connected = Some(device);
+                self.remote_rx = Some(rx);
+                self.show_toast(ToastKind::Success, "MIDI 输入已连接");
+            }
+            Err(e) => self.show_toast(ToastKind::Error, format!("MIDI 连接失败：{e}")),
+        }
+    }
+
+    /// 处理本帧收到的远程控制命令
+    fn handle_remote_commands(&mut self) {
+        // 首次帧按需启动（避免改动构造流程）
+        if self.osc_receiver.is_none() && self.osc_sink_target.is_none() {
+            if self.data.settings.osc_enabled || !self.data.settings.osc_send_host.is_empty() {
+                self.sync_osc();
+            }
+        }
+        self.sync_midi();
+        let mut cmds = Vec::new();
+        if let Some(r) = &self.osc_receiver {
+            while let Some(cmd) = r.try_recv() {
+                cmds.push(cmd);
+            }
+        }
+        if let Some(r) = &self.remote_rx {
+            while let Ok(cmd) = r.try_recv() {
+                cmds.push(cmd);
+            }
+        }
+        for cmd in cmds {
+            match cmd {
+                remote::RemoteCommand::Play => self.play_or_pause(),
+                remote::RemoteCommand::Pause => {
+                    if self.controller.now.is_some() && !self.controller.paused {
+                        self.controller.paused = true;
+                        if let Some(e) = &self.engine { e.set_music_paused(true); }
+                    }
+                }
+                remote::RemoteCommand::Stop => self.controller.stop(self.engine.as_ref()),
+                remote::RemoteCommand::Next => self.controller.next(self.engine.as_ref(), &self.data),
+                remote::RemoteCommand::Prev => self.controller.prev(self.engine.as_ref(), &self.data),
+                remote::RemoteCommand::Duck(on) => {
+                    self.manual_duck = on;
+                }
+                remote::RemoteCommand::Go => self.play_or_pause(),
+                remote::RemoteCommand::StopAll => {
+                    self.controller.stop(self.engine.as_ref());
+                    self.stop_all_sfx_items();
+                }
+                remote::RemoteCommand::Cue(slot) => {
+                    let idx = if slot == 0 { 0 } else { (slot - 1) as usize };
+                    let abs = self.sb_page * soundboard::SB_PER_PAGE + idx;
+                    let id = self
+                        .selected_project
+                        .zip(self.selected_program)
+                        .and_then(|(pid, gid)| self.data.program(pid, gid))
+                        .and_then(|p| p.sfx_at_slot(abs).map(|t| t.id));
+                    if let Some(id) = id {
+                        self.trigger_sfx_item(id);
+                    }
+                }
+            }
+        }
     }
 
     fn emit_cue_event(&self, id: u64, kind: cue_bus::CueEventKind) {
@@ -7412,6 +7557,7 @@ impl App for MusicListApp {
             self.handle_shortcuts(ctx);
         }
         self.poll_engine();
+        self.handle_remote_commands();
         self.poll_background();
         // 缺失文件检测：每 5 秒节流刷新（文件可能被移动或磁盘重新连接）
         if self.missing_checked.elapsed() > Duration::from_secs(5) {
