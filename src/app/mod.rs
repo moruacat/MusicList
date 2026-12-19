@@ -1,5 +1,6 @@
 pub mod home;
 pub mod commands;
+pub mod diag_log;
 #[allow(dead_code)]
 pub mod cue_bus;
 pub mod history;
@@ -801,6 +802,11 @@ impl MusicListApp {
                 }
             }
         }
+        diag_log::info(format!(
+            "应用启动 v{}，音频引擎：{}",
+            env!("CARGO_PKG_VERSION"),
+            if self.engine.is_some() { "就绪" } else { "不可用" }
+        ));
         // 崩溃恢复：上次未正常退出且存在备份时提示
         if persist::has_stale_session() {
             let backups: Vec<(PathBuf, String)> = persist::list_backups()
@@ -918,9 +924,15 @@ impl MusicListApp {
     }
 
     pub fn show_toast(&mut self, kind: ToastKind, text: impl Into<String>) {
+        let text = text.into();
+        match kind {
+            ToastKind::Error => diag_log::error(text.clone()),
+            ToastKind::Success => diag_log::info(text.clone()),
+            _ => diag_log::info(text.clone()),
+        }
         self.toast = Some(Toast {
             kind,
-            text: text.into(),
+            text,
             until: Instant::now() + Duration::from_secs(3),
         });
     }
@@ -1358,6 +1370,8 @@ impl MusicListApp {
             A::ExportRundownCsv => self.export_rundown(crate::app::rundown::RundownFormat::Csv),
             A::ExportRundownCue => self.export_rundown(crate::app::rundown::RundownFormat::CueHtml),
             A::ImportRundown => self.import_rundown(),
+            A::ExportDiagnostics => self.export_diagnostics(false),
+            A::ExportDiagnosticsJson => self.export_diagnostics(true),
             A::OpenWaveEditor => {
                 let id = self
                     .selected_item
@@ -2371,6 +2385,138 @@ impl MusicListApp {
             }
         }
         None
+    }
+
+    /// 导出诊断报告（txt / json）
+    pub fn export_diagnostics(&mut self, as_json: bool) {
+        use diag_log::ReportSection;
+        let mut sections = Vec::new();
+
+        // 系统 / 进程
+        let mut sec = ReportSection::new("系统");
+        sec.add("应用版本", env!("CARGO_PKG_VERSION"));
+        sec.add("操作系统", std::env::consts::OS);
+        sec.add("架构", std::env::consts::ARCH);
+        sec.add("数据目录", persist::data_dir().to_string_lossy().to_string());
+        sec.add("CPU 占用", format!("{:.1}%", self.cpu_usage));
+        sec.add("内存占用", fmt_mem(self.mem_bytes));
+        sec.add("项目数", self.data.projects.len().to_string());
+        sections.push(sec);
+
+        // 音频引擎
+        let mut sec = ReportSection::new("音频引擎");
+        if let Some(e) = &self.engine {
+            sec.add("状态", "就绪".to_string());
+            sec.add("输出设备", e.device_name.clone());
+            sec.add("采样率", format!("{} Hz", e.sample_rate));
+            sec.add("声道", e.channels.to_string());
+            sec.add("采样格式", e.sample_format.clone());
+            sec.add(
+                "缓冲",
+                e.buffer_frames
+                    .map(|n| format!("{} 帧（约 {:.1} ms）", n, n as f32 / e.sample_rate.max(1) as f32 * 1000.0))
+                    .unwrap_or_else(|| "设备默认".into()),
+            );
+        } else {
+            sec.add("状态", "不可用".to_string());
+            sec.add("错误", self.engine_error.clone().unwrap_or_else(|| "未知".to_string()));
+        }
+        sec.add("音量", format!("总 {:.0}% / 音乐 {:.0}% / 音效 {:.0}%",
+            self.data.settings.master_volume * 100.0,
+            self.data.settings.music_volume * 100.0,
+            self.data.settings.sfx_volume * 100.0));
+        sec.add("限幅器", if self.data.settings.auto_limit {
+            format!("开 · 阈值 {:.1} dB · 启动 {:.1} ms / 释放 {:.0} ms",
+                self.data.settings.limit_threshold_db,
+                self.data.settings.limiter_attack_ms,
+                self.data.settings.limiter_release_ms)
+        } else { "关".into() });
+        sec.add("闪避", format!("{} · 深度 {:.0}% · 阈值 {:.0} dB · 启动 {:.0} / 释放 {:.0} / 保持 {:.0} ms",
+            self.data.settings.duck_sidechain.label(),
+            self.data.settings.duck_amount * 100.0,
+            self.data.settings.duck_threshold_db,
+            self.data.settings.duck_attack_ms,
+            self.data.settings.duck_release_ms,
+            self.data.settings.duck_hold_ms));
+        let clip_text = if self.meter_clip_until.map(|t| Instant::now() < t).unwrap_or(false) {
+            "亮（实际削波）".to_string()
+        } else {
+            "灭".to_string()
+        };
+        sec.add("削波指示", clip_text);
+        sections.push(sec);
+
+        // 电平 / 播放状态
+        let mut sec = ReportSection::new("播放状态");
+        let mode_text = match self.mode {
+            AppMode::Home => "首页", AppMode::Project => "项目", AppMode::Player => "播放器",
+        };
+        sec.add("模式", mode_text.to_string());
+        sec.add("当前曲目", self.controller.now.as_ref().map(|n| n.title.clone()).unwrap_or_else(|| "未在播放".into()));
+        sec.add("暂停", if self.controller.paused { "是" } else { "否" }.to_string());
+        sec.add("电平", format!("音乐 {}（峰值 {}）· 音效 {}（峰值 {}）· L {} / R {}（保持峰值 {}）",
+            fmt_meter_db(self.meter_music), fmt_meter_db(self.meter_music_peak),
+            fmt_meter_db(self.meter_sfx), fmt_meter_db(self.meter_sfx_peak),
+            fmt_meter_db(self.meter_l), fmt_meter_db(self.meter_r), fmt_meter_db(self.meter_peak)));
+        sec.add("随机 / 重复", format!("{} / {}",
+            if self.data.settings.player_shuffle { "开" } else { "关" },
+            match self.data.settings.player_repeat {
+                RepeatMode::Off => "关", RepeatMode::All => "列表循环", RepeatMode::One => "单曲循环",
+            }));
+        sections.push(sec);
+
+        // 远程控制
+        let mut sec = ReportSection::new("远程控制");
+        sec.add("OSC", if self.data.settings.osc_enabled {
+            format!("监听 UDP {} · 输出 {}", self.data.settings.osc_port,
+                if self.data.settings.osc_send_host.is_empty() { "关闭".into() }
+                else { format!("{}:{}", self.data.settings.osc_send_host, self.data.settings.osc_send_port) })
+        } else { "关闭".into() });
+        sec.add("MIDI", if self.data.settings.midi_enabled {
+            format!("启用 · 设备 {}", if self.data.settings.midi_device.is_empty() { "第一个可用".into() } else { self.data.settings.midi_device.clone() })
+        } else { "关闭".into() });
+        sections.push(sec);
+
+        // 数据 / 备份
+        let mut sec = ReportSection::new("数据");
+        let backups = persist::list_backups();
+        sec.add("自动备份", backups.len().to_string());
+        sec.add("自动保存", if self.data.settings.auto_save { "开" } else { "关" }.to_string());
+        sec.add("演出锁", if self.data.settings.performance_lock { "开" } else { "关" }.to_string());
+        for p in backups.iter().take(5) {
+            sec.note(format!("备份：{}", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+        }
+        sections.push(sec);
+
+        let generated = chrono_like_now();
+        let logs = diag_log::snapshot();
+        let (content, ext, filter) = if as_json {
+            match diag_log::format_json(env!("CARGO_PKG_VERSION"), &generated, &sections, &logs) {
+                Ok(v) => (v, "json", "JSON 诊断报告"),
+                Err(e) => {
+                    self.show_toast(ToastKind::Error, format!("生成报告失败：{e}"));
+                    return;
+                }
+            }
+        } else {
+            (
+                diag_log::format_text(env!("CARGO_PKG_VERSION"), &generated, &sections, &logs),
+                "txt",
+                "文本诊断报告",
+            )
+        };
+        let path = rfd::FileDialog::new()
+            .set_title("导出诊断报告")
+            .set_file_name(&format!("musiclist-diagnostics.{ext}"))
+            .add_filter(filter, &[ext])
+            .save_file();
+        if let Some(path) = path {
+            match std::fs::write(&path, content.as_bytes()) {
+                Ok(()) => self.show_toast(ToastKind::Success,
+                    format!("已导出诊断报告：{}", path.file_name().unwrap_or_default().to_string_lossy())),
+                Err(e) => self.show_toast(ToastKind::Error, format!("写入诊断报告失败：{e}")),
+            }
+        }
     }
 
     /// 根据设置启动/停止 OSC 接收器与输出 sink（设置变更时调用）
@@ -4899,6 +5045,10 @@ impl MusicListApp {
     // ---------- 音频设备 / 系统占用 ----------
 
     pub fn switch_audio_device(&mut self, device: Option<String>) {
+        diag_log::info(format!(
+            "切换音频设备：{}",
+            device.clone().unwrap_or_else(|| "系统默认设备".into())
+        ));
         self.controller.stop(self.engine.as_ref());
         if let Some(e) = &self.engine {
             e.stop_all_sfx();
@@ -5980,9 +6130,18 @@ impl MusicListApp {
                         .size(10.5)
                         .color(p.text_tertiary),
                 );
-                if btn_small(ui, "刷新设备列表", &p).clicked() {
-                    self.audio_devices = AudioEngine::list_devices();
-                }
+                ui.horizontal(|ui| {
+                    if btn_small(ui, "刷新设备列表", &p).clicked() {
+                        self.audio_devices = AudioEngine::list_devices();
+                    }
+                    if btn_small(ui, "导出诊断报告…", &p).clicked() {
+                        self.export_diagnostics(false);
+                    }
+                    if btn_small(ui, "清空日志", &p).clicked() {
+                        diag_log::clear();
+                        self.show_toast(ToastKind::Info, "诊断日志已清空");
+                    }
+                })
             });
         self.show_device_popup = open;
         if retry_engine {
@@ -7841,4 +8000,35 @@ mod tests {
         assert_eq!(res[0].1, hit);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// 生成 ISO 风格当前时间字符串（无需 chrono 依赖）
+fn chrono_like_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+/// Howard Hinnant 的 days→civil 算法
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + if m <= 2 { 1 } else { 0 }, m, d)
 }

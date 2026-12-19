@@ -31,6 +31,8 @@ pub enum PaletteAction {
     ExportRundownCsv,
     ExportRundownCue,
     ImportRundown,
+    ExportDiagnostics,
+    ExportDiagnosticsJson,
 }
 
 #[derive(Clone, Debug)]
@@ -84,6 +86,8 @@ pub fn build_commands(mode: AppMode) -> Vec<PaletteCommand> {
         cmd("项目", "导出节目单 (CSV 表格)…", "", PaletteAction::ExportRundownCsv, "export rundown csv 节目单 导出"),
         cmd("项目", "导出可打印 cue 表 (HTML)…", "", PaletteAction::ExportRundownCue, "export cue print html 节目单 导出"),
         cmd("项目", "导入节目单 (JSON / CSV)…", "", PaletteAction::ImportRundown, "import rundown json csv 节目单 导入"),
+        cmd("设置", "导出诊断报告 (文本)…", "", PaletteAction::ExportDiagnostics, "diagnostics export log 日志 诊断 报告"),
+        cmd("设置", "导出诊断报告 (JSON)…", "", PaletteAction::ExportDiagnosticsJson, "diagnostics export json 日志 诊断 报告"),
         cmd("设置", "打开设置", "", PaletteAction::OpenSettings, "settings 设置"),
         cmd("设置", "音频输出设备…", "", PaletteAction::OpenDevices, "device audio 设备 输出"),
         cmd("设置", "切换深色 / 浅色主题", "", PaletteAction::ToggleTheme, "theme dark light 主题 外观"),

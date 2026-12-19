@@ -650,7 +650,17 @@ impl MusicListApp {
                 // 备份：保存时自动轮转（5 分钟内不重复），也可手动立即备份
                 {
                     let backups = persist::list_backups().len();
-                    setting_row(ui, &p, "备份", |ui| {
+                    setting_row(ui, &p, "诊断报告", |ui| {
+                    if btn_small(ui, "导出文本报告…", &p).clicked() {
+                        self.export_diagnostics(false);
+                    }
+                    if btn_small(ui, "导出 JSON…", &p).clicked() {
+                        self.export_diagnostics(true);
+                    }
+                    ui.label(RichText::new("包含系统/音频设备/引擎参数/播放状态/日志")
+                        .size(10.5).color(p.text_tertiary));
+                });
+                setting_row(ui, &p, "备份", |ui| {
                         ui.label(
                             RichText::new(format!("已有 {backups} 份自动备份"))
                                 .size(12.0)
