@@ -235,7 +235,7 @@ impl TrackItem {
 }
 
 /// 音乐组：播放列表中的一组曲目
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MusicGroup {
     pub id: u64,
     pub name: String,
@@ -244,7 +244,7 @@ pub struct MusicGroup {
     pub auto_next: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Program {
     pub id: u64,
     pub name: String,
@@ -379,7 +379,7 @@ pub enum ProjectStorage {
     Folder { dir: String },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub id: u64,
     pub name: String,

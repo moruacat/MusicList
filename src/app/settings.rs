@@ -442,7 +442,7 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("MusicList v0.4.0 · 音乐节目排歌软件 · Rust + egui")
+                    RichText::new("MusicList v0.5.0 · 音乐节目排歌软件 · Rust + egui")
                         .size(11.5)
                         .color(p.text_tertiary),
                 );

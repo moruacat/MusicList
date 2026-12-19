@@ -1,4 +1,6 @@
 pub mod home;
+pub mod commands;
+pub mod history;
 pub mod hotkeys;
 pub mod integration;
 pub mod player;
@@ -229,6 +231,17 @@ pub struct MusicListApp {
     sb_scroll_acc: f32,
     // 快捷键录制
     pub recording: Option<HotkeyTarget>,
+    // 撤销 / 重做与命令面板（P0）
+    pub history: history::History,
+    pub history_state: history::EditSnapshot,
+    /// 数据修订号：mark_dirty 时递增，避免每帧克隆全量数据做比较
+    data_rev: u64,
+    history_checked_rev: u64,
+    history_pending: bool,
+    pub show_palette: bool,
+    pub palette_query: String,
+    pub palette_selected: usize,
+    pub palette_focus: bool,
     // 精确区段选取器
     pub wave_editor: Option<waveform_ui::WaveEditor>,
     // 拖拽
@@ -363,6 +376,18 @@ impl MusicListApp {
             sb_page: 0,
             sb_scroll_acc: 0.0,
             recording: None,
+            history: history::History::default(),
+            history_state: history::EditSnapshot {
+                projects: Vec::new(),
+                queue: Vec::new(),
+            },
+            data_rev: 0,
+            history_checked_rev: 0,
+            history_pending: false,
+            show_palette: false,
+            palette_query: String::new(),
+            palette_selected: 0,
+            palette_focus: false,
             wave_editor: None,
             drag: None,
             drag_hover: None,
@@ -402,6 +427,7 @@ impl MusicListApp {
         };
         app.apply_debug_env();
         app.handle_startup_args();
+        app.reset_history();
         app
     }
 
@@ -480,6 +506,13 @@ impl MusicListApp {
             if let Ok(page) = v.parse::<usize>() {
                 self.sb_page = page;
             }
+        }
+        if std::env::var("MUSICLIST_SHOW_PALETTE").is_ok() {
+            self.show_palette = true;
+            self.palette_focus = false;
+        }
+        if let Ok(v) = std::env::var("MUSICLIST_PALETTE_QUERY") {
+            self.palette_query = v;
         }
         if let Ok(v) = std::env::var("MUSICLIST_PLAYLIST_SEARCH") {
             self.playlist_search = v;
@@ -577,6 +610,7 @@ impl MusicListApp {
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
         self.last_dirty = Instant::now();
+        self.data_rev = self.data_rev.wrapping_add(1);
     }
 
     pub fn show_toast(&mut self, kind: ToastKind, text: impl Into<String>) {
@@ -585,6 +619,429 @@ impl MusicListApp {
             text: text.into(),
             until: Instant::now() + Duration::from_secs(3),
         });
+    }
+
+    // ---------- 撤销 / 重做（快照事务） ----------
+
+    fn capture_snapshot(&self) -> history::EditSnapshot {
+        history::EditSnapshot {
+            projects: self.data.projects.clone(),
+            queue: self.data.player.queue.clone(),
+        }
+    }
+
+    /// 清空撤销历史，并以当前数据作为新基线（打开项目 / 初次启动时调用）
+    pub fn reset_history(&mut self) {
+        self.history.clear();
+        self.history_state = self.capture_snapshot();
+        self.history_checked_rev = self.data_rev;
+        self.history_pending = false;
+    }
+
+    /// 每帧末尾结算：交互中（拖拽 / 鼠标按下 / 文本输入）延迟提交，交互结束合并为一步撤销
+    fn poll_history(&mut self, ctx: &egui::Context) {
+        if !self.history_pending && self.data_rev == self.history_checked_rev {
+            return;
+        }
+        let interacting = self.drag.is_some()
+            || ctx.input(|i| i.pointer.any_down())
+            || ctx.wants_keyboard_input();
+        if interacting {
+            self.history_pending = true;
+            return;
+        }
+        self.history_checked_rev = self.data_rev;
+        self.history_pending = false;
+        let current = self.capture_snapshot();
+        if current == self.history_state {
+            return;
+        }
+        let prev = std::mem::replace(&mut self.history_state, current);
+        self.history.record(prev);
+    }
+
+    pub fn undo(&mut self) {
+        let current = self.capture_snapshot();
+        if current != self.history_state {
+            // 存在尚未结算的修改：先把它记入撤销栈，再立即撤销它
+            let prev = std::mem::replace(&mut self.history_state, current);
+            self.history.record(prev);
+        }
+        if !self.history.can_undo() {
+            self.history_checked_rev = self.data_rev;
+            self.history_pending = false;
+            self.show_toast(ToastKind::Info, "没有可撤销的操作");
+            return;
+        }
+        let current = self.history_state.clone();
+        if let Some(prev) = self.history.undo(current) {
+            self.history_state = prev.clone();
+            self.apply_snapshot(prev);
+            self.history_checked_rev = self.data_rev;
+            self.history_pending = false;
+            self.show_toast(ToastKind::Info, "已撤销");
+        }
+    }
+
+    pub fn redo(&mut self) {
+        let current = self.capture_snapshot();
+        if current != self.history_state {
+            let prev = std::mem::replace(&mut self.history_state, current);
+            self.history.record(prev);
+        }
+        if !self.history.can_redo() {
+            self.history_checked_rev = self.data_rev;
+            self.history_pending = false;
+            self.show_toast(ToastKind::Info, "没有可重做的操作");
+            return;
+        }
+        let current = self.history_state.clone();
+        if let Some(next) = self.history.redo(current) {
+            self.history_state = next.clone();
+            self.apply_snapshot(next);
+            self.history_checked_rev = self.data_rev;
+            self.history_pending = false;
+            self.show_toast(ToastKind::Info, "已重做");
+        }
+    }
+
+    fn apply_snapshot(&mut self, snap: history::EditSnapshot) {
+        let playing_id = self.controller.now.as_ref().map(|n| n.item_id);
+        self.data.projects = snap.projects;
+        self.data.player.queue = snap.queue;
+        // 校验当前选中项
+        if self.selected_project.map(|id| self.data.project(id).is_none()).unwrap_or(true) {
+            self.selected_project = self.data.projects.first().map(|p| p.id);
+            self.selected_program = None;
+        }
+        let program_valid = self
+            .selected_program
+            .map(|gid| {
+                self.selected_project
+                    .and_then(|pid| self.data.project(pid))
+                    .map(|p| p.programs.iter().any(|g| g.id == gid))
+                    .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        if !program_valid {
+            self.selected_program = self
+                .selected_project
+                .and_then(|pid| self.data.project(pid))
+                .and_then(|p| p.programs.first().map(|g| g.id));
+        }
+        if let Some(pid) = self.selected_project {
+            self.expanded_projects.insert(pid);
+        }
+        self.selected_set.retain(|id| self.data.find_track(*id).is_some());
+        let item_valid = self
+            .selected_item
+            .map(|id| self.data.find_track(id).is_some())
+            .unwrap_or(false);
+        if !item_valid {
+            self.selected_item = self.selected_set.iter().next().copied();
+        }
+        // 与音频引擎同步：当前播放曲目被移除则停止，否则刷新实时参数与播放索引
+        if let Some(id) = playing_id {
+            if self.data.find_track(id).is_none() {
+                self.controller.stop(self.engine.as_ref());
+            } else if let Some(item) = self.data.find_track(id).cloned() {
+                self.controller
+                    .on_item_edited(self.engine.as_ref(), &self.data, &item, false);
+                self.sync_playback_index();
+            }
+        } else {
+            self.sync_playback_index();
+        }
+        self.mark_dirty();
+    }
+
+    // ---------- 命令面板（Ctrl+K） ----------
+
+    fn ui_command_palette(&mut self, ctx: &egui::Context) {
+        let p = self.p;
+        let mut move_sel = 0i32;
+        let mut exec_key = false;
+        let mut esc_key = false;
+        ctx.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                move_sel += 1;
+            }
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                move_sel -= 1;
+            }
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::Enter) {
+                exec_key = true;
+            }
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                esc_key = true;
+            }
+        });
+        let mut chosen: Option<commands::PaletteAction> = None;
+        let mut close_after = esc_key;
+        // 背景遮罩：点击外部关闭命令面板
+        egui::Area::new(egui::Id::new("palette_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(ctx.screen_rect().min)
+            .show(ctx, |ui| {
+                let (rect, resp) =
+                    ui.allocate_exact_size(ctx.screen_rect().size(), Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    0,
+                    Color32::from_black_alpha(if p.dark { 120 } else { 50 }),
+                );
+                if resp.clicked() {
+                    close_after = true;
+                }
+            });
+        egui::Window::new("命令面板")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .movable(false)
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_TOP, [0.0, 76.0])
+            .default_width(560.0)
+            .show(ctx, |ui| {
+                ui.set_width(540.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("命令面板").size(13.0).strong().color(p.text));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new("Ctrl+K 开关 · ↑↓ 选择 · Enter 执行 · Esc 关闭")
+                                .size(10.5)
+                                .color(p.text_tertiary),
+                        );
+                    });
+                });
+                ui.add_space(4.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.palette_query)
+                        .hint_text("输入命令名称或关键词…")
+                        .desired_width(f32::INFINITY),
+                );
+                if self.palette_focus {
+                    resp.request_focus();
+                    self.palette_focus = false;
+                }
+                ui.add_space(6.0);
+                let all = commands::build_commands(self.mode);
+                let filtered = commands::filter_commands(&all, &self.palette_query);
+                if filtered.is_empty() {
+                    self.palette_selected = 0;
+                    ui.label(
+                        RichText::new("没有匹配的命令")
+                            .size(12.0)
+                            .color(p.text_tertiary),
+                    );
+                } else {
+                    let n = filtered.len();
+                    let cur = self.palette_selected.min(n - 1) as i32;
+                    let sel = (cur + move_sel).rem_euclid(n as i32) as usize;
+                    self.palette_selected = sel;
+                    if exec_key {
+                        chosen = Some(all[filtered[sel]].action.clone());
+                        close_after = true;
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("palette_scroll")
+                        .max_height(360.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for (row, &ci) in filtered.iter().enumerate() {
+                                let c = &all[ci];
+                                let selected = row == self.palette_selected;
+                                let (rect, r) = ui.allocate_exact_size(
+                                    egui::vec2(ui.available_width(), 30.0),
+                                    Sense::click(),
+                                );
+                                let bg = if selected {
+                                    p.selection
+                                } else if r.hovered() {
+                                    p.hover
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                if bg != Color32::TRANSPARENT {
+                                    ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+                                }
+                                let painter = ui.painter();
+                                let cat_color = if selected { p.accent } else { p.text_tertiary };
+                                painter.text(
+                                    egui::pos2(rect.left() + 10.0, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    c.category,
+                                    FontId::proportional(10.5),
+                                    cat_color,
+                                );
+                                let title_color = if selected { p.text } else { p.text_secondary };
+                                let clip = Rect::from_min_max(
+                                    egui::pos2(rect.left() + 62.0, rect.top()),
+                                    egui::pos2(rect.right() - 90.0, rect.bottom()),
+                                );
+                                let clipped = painter.with_clip_rect(clip);
+                                let g = clipped.layout_no_wrap(
+                                    c.title.clone(),
+                                    FontId::proportional(13.0),
+                                    title_color,
+                                );
+                                clipped.galley(
+                                    egui::pos2(rect.left() + 62.0, rect.center().y - g.size().y / 2.0),
+                                    g,
+                                    title_color,
+                                );
+                                if !c.shortcut.is_empty() {
+                                    painter.text(
+                                        egui::pos2(rect.right() - 10.0, rect.center().y),
+                                        Align2::RIGHT_CENTER,
+                                        c.shortcut,
+                                        FontId::monospace(11.0),
+                                        p.text_tertiary,
+                                    );
+                                }
+                                if r.hovered() {
+                                    self.palette_selected = row;
+                                }
+                                if r.clicked() {
+                                    chosen = Some(c.action.clone());
+                                    close_after = true;
+                                }
+                            }
+                        });
+                }
+            });
+        if close_after {
+            self.show_palette = false;
+        }
+        if let Some(action) = chosen {
+            self.execute_palette_action(ctx, action);
+        }
+    }
+
+    fn execute_palette_action(&mut self, _ctx: &egui::Context, action: commands::PaletteAction) {
+        use commands::PaletteAction as A;
+        match action {
+            A::Undo => self.undo(),
+            A::Redo => self.redo(),
+            A::Save => self.manual_save(),
+            A::PlayPause => self.play_or_pause(),
+            A::Stop => self.controller.stop(self.engine.as_ref()),
+            A::PrevTrack => self.controller.prev(self.engine.as_ref(), &self.data),
+            A::NextTrack => self.controller.next(self.engine.as_ref(), &self.data),
+            A::SwitchMode(m) => self.switch_mode(m),
+            A::ToggleTheme => {
+                self.data.settings.theme = match self.data.settings.theme {
+                    ThemeMode::Dark => ThemeMode::Light,
+                    ThemeMode::Light => ThemeMode::Dark,
+                };
+                self.mark_dirty();
+            }
+            A::OpenSettings => self.show_settings = true,
+            A::OpenDevices => {
+                self.show_device_popup = true;
+                self.audio_devices = AudioEngine::list_devices();
+            }
+            A::NewProject => {
+                self.new_project = Some(NewProjectDialog {
+                    name: String::new(),
+                    mode: NewProjectMode::File,
+                    path: String::new(),
+                    error: None,
+                });
+            }
+            A::OpenProject => {
+                self.open_project = Some(OpenProjectDialog { error: None });
+            }
+            A::AddFiles => {
+                let target = match self.mode {
+                    AppMode::Project => AddTarget::Playlist,
+                    _ => AddTarget::Queue,
+                };
+                self.pick_files(target);
+            }
+            A::AddFolder => {
+                let target = match self.mode {
+                    AppMode::Project => AddTarget::Playlist,
+                    _ => AddTarget::Queue,
+                };
+                self.pick_folder(target);
+            }
+            A::NewProgram => {
+                if let Some(pid) = self.selected_project {
+                    self.open_input_dialog(
+                        "新建节目",
+                        "为该项目创建一个新节目",
+                        "",
+                        DialogAction::NewProgram(pid),
+                    );
+                } else {
+                    self.show_toast(ToastKind::Info, "请先选择一个项目");
+                }
+            }
+            A::NewGroup => {
+                if let (Some(pid), Some(gid)) = (self.selected_project, self.selected_program) {
+                    self.open_input_dialog(
+                        "新建音乐组",
+                        "在播放列表中创建一个音乐组",
+                        "",
+                        DialogAction::NewGroup {
+                            project_id: pid,
+                            program_id: gid,
+                        },
+                    );
+                } else {
+                    self.show_toast(ToastKind::Info, "请先选择一个节目");
+                }
+            }
+            A::ClearPlaylist => {
+                if let (Some(pid), Some(gid)) = (self.selected_project, self.selected_program) {
+                    self.open_confirm(
+                        "清空播放列表",
+                        "确定要清空当前节目的播放列表吗？清空后可用 Ctrl+Z 撤销。",
+                        "清空",
+                        ConfirmAction::ClearPlaylist {
+                            project_id: pid,
+                            program_id: gid,
+                        },
+                    );
+                } else {
+                    self.show_toast(ToastKind::Info, "请先选择一个节目");
+                }
+            }
+            A::ToggleDuck => {
+                if self.data.settings.duck_mode == DuckMode::Toggle {
+                    self.manual_duck = !self.manual_duck;
+                } else {
+                    self.show_toast(ToastKind::Info, "当前为长按闪避模式，请按住闪避按钮或左右 Alt");
+                }
+            }
+            A::ToggleAutoDuck => {
+                self.data.settings.auto_duck = !self.data.settings.auto_duck;
+                self.sync_duck();
+                self.mark_dirty();
+            }
+            A::ToggleAutoLimit => {
+                self.data.settings.auto_limit = !self.data.settings.auto_limit;
+                self.sync_limiter();
+                self.mark_dirty();
+            }
+            A::ToggleMasterEq => {
+                self.data.settings.master_eq.enabled = !self.data.settings.master_eq.enabled;
+                self.sync_master_eq();
+                self.mark_dirty();
+            }
+            A::OpenWaveEditor => {
+                let id = self
+                    .selected_item
+                    .or_else(|| self.controller.now.as_ref().map(|n| n.item_id));
+                match id {
+                    Some(id) if !self.data.is_sfx(id) && self.data.find_track(id).is_some() => {
+                        self.open_wave_editor(id);
+                    }
+                    _ => self.show_toast(ToastKind::Info, "请先选中一首音乐曲目"),
+                }
+            }
+        }
     }
 
     /// 保存成功返回 true；失败时保留未保存状态并提示错误
@@ -1076,6 +1533,7 @@ impl MusicListApp {
         self.record_recent_project(pid);
         self.mark_dirty();
         self.save_now();
+        self.reset_history();
         self.show_toast(ToastKind::Success, format!("已打开项目「{name}」"));
         Ok(())
     }
@@ -2050,6 +2508,18 @@ impl MusicListApp {
             }
             self.focus_search = true;
         }
+        // Ctrl+K 命令面板（开关；打开时拦截其他全局快捷键）
+        if ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::K)) {
+            self.show_palette = !self.show_palette;
+            if self.show_palette {
+                self.palette_query.clear();
+                self.palette_selected = 0;
+                self.palette_focus = true;
+            }
+        }
+        if self.show_palette {
+            return;
+        }
         let wants_kb = ctx.wants_keyboard_input();
         let hk = self.data.settings.hotkeys.clone();
         if hotkeys::is_pressed(ctx, &hk.add_files) {
@@ -2060,6 +2530,18 @@ impl MusicListApp {
             }
         }
         if !wants_kb {
+            // 撤销 / 重做（输入框聚焦时不拦截文本编辑）
+            let ctrl = ctx.input(|i| i.modifiers.ctrl || i.modifiers.command);
+            let shift = ctx.input(|i| i.modifiers.shift);
+            if ctrl && !shift && ctx.input(|i| i.key_pressed(egui::Key::Z)) {
+                self.undo();
+            }
+            if ctrl
+                && (ctx.input(|i| i.key_pressed(egui::Key::Y))
+                    || (shift && ctx.input(|i| i.key_pressed(egui::Key::Z))))
+            {
+                self.redo();
+            }
             if hotkeys::is_pressed(ctx, &hk.play_pause) {
                 self.play_or_pause();
             }
@@ -3933,6 +4415,9 @@ impl App for MusicListApp {
             self.ui_device_popup(ctx);
         }
         self.ui_dialogs(ctx);
+        if self.show_palette {
+            self.ui_command_palette(ctx);
+        }
         if self.request_close {
             self.request_close = false;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -3949,6 +4434,9 @@ impl App for MusicListApp {
             self.ui_onboarding(ctx);
         }
         self.ui_toast(ctx);
+
+        // 撤销 / 重做：交互结束后结算一次修改
+        self.poll_history(ctx);
 
         // 自动保存（可在设置中关闭）
         if self.data.settings.auto_save

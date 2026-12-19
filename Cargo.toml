@@ -1,6 +1,6 @@
 [package]
 name = "musiclist"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 description = "音乐节目排歌软件：分项目/节目管理播放列表与音效板，同时支持普通音乐播放器模式"
 
