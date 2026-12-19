@@ -454,7 +454,7 @@ impl MusicListApp {
                                                     click_events.push((item.id, hit.modifiers));
                                                 }
                                                 if hit.double_clicked {
-                                                    row_actions.push(RowAction::OpenWave(i));
+                                                    row_actions.push(RowAction::Play(i));
                                                 }
                                                 if hit.drag_started {
                                                     drag_start = Some(item.id);
@@ -533,7 +533,7 @@ impl MusicListApp {
                                                 click_events.push((item.id, hit.modifiers));
                                             }
                                             if hit.double_clicked {
-                                                row_actions.push(RowAction::OpenWave(i));
+                                                row_actions.push(RowAction::Play(i));
                                             }
                                             if hit.drag_started {
                                                 drag_start = Some(item.id);
