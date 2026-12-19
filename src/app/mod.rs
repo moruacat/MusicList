@@ -651,6 +651,23 @@ impl MusicListApp {
                 self.group_props = Some(t);
             }
         }
+        // 调试：模拟把文件夹拖入播放列表（自动分组）或音效板（逐个添加音效）
+        if let Ok(v) = std::env::var("MUSICLIST_DROP_FOLDER") {
+            let path = PathBuf::from(v);
+            if path.is_dir() {
+                self.drop_into_playlist(Vec::new(), vec![path]);
+            }
+        }
+        if let Ok(v) = std::env::var("MUSICLIST_DROP_SFX_FOLDER") {
+            let path = PathBuf::from(v);
+            if path.is_dir() {
+                let mut all = Vec::new();
+                scan::collect_audio_files(&path, &mut all);
+                if !all.is_empty() {
+                    self.add_paths_to_soundboard(all);
+                }
+            }
+        }
     }
 
     /// 处理自动化截图请求：发送截图命令、保存 PNG 并退出
@@ -1758,6 +1775,101 @@ impl MusicListApp {
         n
     }
 
+    /// 把文件夹拖入播放列表：每个文件夹自动建一个同名音乐组，内部音频归入该组
+    /// 返回 (新增曲目数, 新建组数)；同名组已存在时复用该组
+    pub fn add_folder_groups(&mut self, folders: Vec<PathBuf>) -> (usize, usize) {
+        let (Some(pid), Some(gid)) = (self.selected_project, self.selected_program) else {
+            return (0, 0);
+        };
+        let mut total_items = 0;
+        let mut total_groups = 0;
+        for folder in folders {
+            let mut paths = Vec::new();
+            scan::collect_audio_files(&folder, &mut paths);
+            if paths.is_empty() {
+                continue;
+            }
+            let name = folder
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "未命名文件夹".to_string());
+            // 复用同名组，避免重复拖入产生重复分组
+            let existing = self
+                .data
+                .program(pid, gid)
+                .and_then(|p| p.groups.iter().find(|g| g.name == name).map(|g| g.id));
+            let group_id = match existing {
+                Some(id) => id,
+                None => {
+                    let id = self.data.new_id();
+                    if let Some(prog) = self.data.program_mut(pid, gid) {
+                        prog.groups.push(MusicGroup {
+                            id,
+                            name,
+                            auto_next: true,
+                            gain_db: 0.0,
+                        });
+                    }
+                    total_groups += 1;
+                    id
+                }
+            };
+            let mut new_items = Vec::new();
+            for path in paths {
+                if !path.is_file() || !is_audio_file(&path) {
+                    continue;
+                }
+                let Some(stored) = self.import_audio_path(pid, &path) else {
+                    continue;
+                };
+                let id = self.data.new_id();
+                let mut item = TrackItem::new(id, stored.clone());
+                item.group_id = Some(group_id);
+                new_items.push((item, stored));
+            }
+            let n = new_items.len();
+            if n == 0 {
+                continue;
+            }
+            if let Some(prog) = self.data.program_mut(pid, gid) {
+                for (item, path) in new_items {
+                    scan::spawn_probe(item.id, path, self.probe_tx.clone());
+                    prog.playlist.push(item);
+                }
+            }
+            total_items += n;
+        }
+        if total_items > 0 {
+            self.mark_dirty();
+        }
+        (total_items, total_groups)
+    }
+
+    /// 拖入播放列表：音频文件直接添加，文件夹自动分组
+    fn drop_into_playlist(&mut self, files: Vec<PathBuf>, folders: Vec<PathBuf>) {
+        let mut items = 0;
+        let mut groups = 0;
+        if !files.is_empty() {
+            items += self.add_paths_to_playlist(files);
+        }
+        if !folders.is_empty() {
+            let (i, g) = self.add_folder_groups(folders);
+            items += i;
+            groups += g;
+        }
+        if items == 0 {
+            self.show_toast(ToastKind::Info, "未发现支持的音频文件");
+            return;
+        }
+        let msg = if groups > 0 {
+            format!("已添加 {items} 首曲目，自动新建 {groups} 个音乐组")
+        } else {
+            format!("已添加 {items} 首曲目到播放列表")
+        };
+        self.show_toast(ToastKind::Success, msg);
+    }
+
     pub fn add_paths_to_soundboard(&mut self, paths: Vec<PathBuf>) -> usize {
         let (Some(pid), Some(gid)) = (self.selected_project, self.selected_program) else {
             return 0;
@@ -2432,14 +2544,15 @@ impl MusicListApp {
             return;
         }
         let mut files = Vec::new();
+        let mut folders = Vec::new();
         for path in dropped {
             if path.is_dir() {
-                scan::collect_audio_files(&path, &mut files);
+                folders.push(path);
             } else if is_audio_file(&path) {
                 files.push(path);
             }
         }
-        if files.is_empty() {
+        if files.is_empty() && folders.is_empty() {
             self.show_toast(ToastKind::Info, "未发现支持的音频文件");
             return;
         }
@@ -2454,19 +2567,42 @@ impl MusicListApp {
                 let into_soundboard = self.soundboard_rect.contains(pos);
                 let into_playlist = self.playlist_rect.contains(pos);
                 if into_soundboard && !into_playlist {
-                    self.add_paths_to_soundboard(files);
+                    // 文件夹作为音效来源时展开为其中的音频，逐个添加为音效
+                    let mut all = files;
+                    for f in &folders {
+                        scan::collect_audio_files(f, &mut all);
+                    }
+                    if all.is_empty() {
+                        self.show_toast(ToastKind::Info, "未发现支持的音频文件");
+                        return;
+                    }
+                    self.add_paths_to_soundboard(all);
                 } else if into_playlist && !into_soundboard {
-                    self.add_paths_to_playlist(files);
+                    self.drop_into_playlist(files, folders);
                 } else {
-                    self.add_paths_to_playlist(files);
+                    self.drop_into_playlist(files, folders);
                 }
             }
             AppMode::Player => {
-                self.add_paths_to_queue(files);
+                let mut all = files;
+                for f in &folders {
+                    scan::collect_audio_files(f, &mut all);
+                }
+                if all.is_empty() {
+                    self.show_toast(ToastKind::Info, "未发现支持的音频文件");
+                    return;
+                }
+                self.add_paths_to_queue(all);
             }
             AppMode::Home => {
                 self.switch_mode(AppMode::Player);
-                self.add_paths_to_queue(files);
+                let mut all = files;
+                for f in &folders {
+                    scan::collect_audio_files(f, &mut all);
+                }
+                if !all.is_empty() {
+                    self.add_paths_to_queue(all);
+                }
             }
         }
     }
@@ -2480,9 +2616,15 @@ impl MusicListApp {
                 let into_soundboard = self.soundboard_rect.contains(pos);
                 let into_playlist = self.playlist_rect.contains(pos);
                 if into_soundboard && !into_playlist {
-                    (self.soundboard_rect, "松手后添加到音效板（音效）")
+                    (
+                        self.soundboard_rect,
+                        "松手后添加到音效板（文件夹内音频逐个添加为音效）",
+                    )
                 } else {
-                    (self.playlist_rect, "松手后添加到播放列表（音乐）")
+                    (
+                        self.playlist_rect,
+                        "松手后添加到播放列表（拖入文件夹会自动按文件夹分组）",
+                    )
                 }
             }
             AppMode::Player => (self.queue_rect, "松手后添加到播放队列"),
