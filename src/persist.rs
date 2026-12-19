@@ -136,6 +136,7 @@ pub fn save(data: &AppData) -> Result<(), String> {
     let dir = data_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建数据目录 {}：{e}", dir.display()))?;
     let json = serde_json::to_string_pretty(data).map_err(|e| format!("序列化失败：{e}"))?;
+    rotate_backup(&dir);
     write_json_atomic(&dir.join("data.json"), &json)?;
     for project in &data.projects {
         if let Err(e) = save_project_to_storage(project) {
@@ -143,4 +144,139 @@ pub fn save(data: &AppData) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+// ---------- 备份与崩溃恢复（M4） ----------
+
+/// 备份目录：数据目录下的 backups
+pub fn backups_dir() -> PathBuf {
+    data_dir().join("backups")
+}
+
+/// 备份节流间隔：同一时间段内不重复备份，避免自动保存刷屏
+const BACKUP_INTERVAL_SECS: u64 = 300;
+/// 备份保留份数
+const BACKUP_KEEP: usize = 20;
+
+fn file_mtime(p: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(p).ok().and_then(|m| m.modified().ok())
+}
+
+/// 最近的备份（按修改时间倒序）
+pub fn list_backups() -> Vec<PathBuf> {
+    let dir = backups_dir();
+    let mut items: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.extension().map(|e| e == "json").unwrap_or(false)
+                        && p.file_name()
+                            .map(|n| n.to_string_lossy().starts_with("data-"))
+                            .unwrap_or(false)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    items.sort_by_key(|p| std::cmp::Reverse(file_mtime(p)));
+    items
+}
+
+/// 立即创建一份备份（手动备份或保存前轮转），返回备份文件路径
+pub fn backup_now() -> Result<PathBuf, String> {
+    let dir = data_dir();
+    let current = dir.join("data.json");
+    if !current.is_file() {
+        return Err("当前还没有可备份的数据文件".into());
+    }
+    let bdir = backups_dir();
+    std::fs::create_dir_all(&bdir).map_err(|e| format!("无法创建备份目录：{e}"))?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let target = bdir.join(format!("data-{secs}.json"));
+    std::fs::copy(&current, &target).map_err(|e| format!("备份失败：{e}"))?;
+    Ok(target)
+}
+
+/// 保存前轮转备份：5 分钟内已有备份则跳过，并清理超出保留份数的旧备份
+fn rotate_backup(dir: &Path) {
+    let current = dir.join("data.json");
+    if !current.is_file() {
+        return;
+    }
+    let bdir = backups_dir();
+    if std::fs::create_dir_all(&bdir).is_err() {
+        return;
+    }
+    let list = list_backups();
+    let fresh = list.first().and_then(|p| file_mtime(p)).and_then(|t| {
+        std::time::SystemTime::now()
+            .duration_since(t)
+            .ok()
+            .map(|d| d.as_secs())
+    });
+    if fresh.map(|s| s < BACKUP_INTERVAL_SECS).unwrap_or(false) {
+        return;
+    }
+    let _ = backup_now();
+    // 清理超出保留份数的旧备份
+    for old in list_backups().into_iter().skip(BACKUP_KEEP) {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+/// 从备份文件恢复数据：校验并写回 data.json，返回解析后的数据
+pub fn restore_from(backup: &Path) -> Result<AppData, String> {
+    let text = std::fs::read_to_string(backup).map_err(|e| format!("读取备份失败：{e}"))?;
+    let text = text.trim_start_matches('\u{feff}').to_string();
+    let mut data: AppData =
+        serde_json::from_str(&text).map_err(|e| format!("备份文件格式不正确：{e}"))?;
+    for project in &mut data.projects {
+        for program in &mut project.programs {
+            program.normalize_soundboard_slots();
+        }
+    }
+    let dir = data_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建数据目录：{e}"))?;
+    // 覆盖前先备份当前数据，保证恢复操作本身可回退
+    let current = dir.join("data.json");
+    if current.is_file() {
+        let _ = backup_now();
+    }
+    let json = serde_json::to_string_pretty(&data).map_err(|e| format!("序列化失败：{e}"))?;
+    write_json_atomic(&dir.join("data.json"), &json)?;
+    Ok(data)
+}
+
+/// 会话锁文件：正常退出时删除，启动时若仍存在说明上次异常退出
+pub fn session_lock_path() -> PathBuf {
+    data_dir().join("session.lock")
+}
+
+/// 是否残留上次未正常退出的会话锁
+pub fn has_stale_session() -> bool {
+    session_lock_path().is_file()
+}
+
+/// 写入本次会话锁
+pub fn write_session_lock() {
+    let path = session_lock_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let _ = std::fs::write(&path, format!("{}\n{}\n", std::process::id(), secs));
+}
+
+/// 正常退出时清理会话锁
+pub fn clear_session_lock() {
+    let path = session_lock_path();
+    if path.is_file() {
+        let _ = std::fs::remove_file(path);
+    }
 }

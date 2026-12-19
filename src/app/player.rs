@@ -813,6 +813,10 @@ impl MusicListApp {
     }
 
     fn apply_queue_head_action(&mut self, action: QueueHeadAction) {
+        // 演出锁定：队列结构编辑全部拦截
+        if self.block_edit("播放队列编辑") {
+            return;
+        }
         match action {
             QueueHeadAction::Clear => {
                 if self.data.player.queue.is_empty() {
@@ -855,6 +859,19 @@ impl MusicListApp {
     }
 
     fn apply_queue_row_actions(&mut self, actions: Vec<RowAction>) {
+        // 演出锁定：仅允许播放与跳转标记
+        let actions: Vec<RowAction> = if self.is_locked() {
+            let filtered: Vec<RowAction> = actions
+                .into_iter()
+                .filter(|a| matches!(a, RowAction::Play(_) | RowAction::JumpMarker { .. }))
+                .collect();
+            if filtered.is_empty() {
+                self.block_edit("播放队列编辑");
+            }
+            filtered
+        } else {
+            actions
+        };
         for action in actions {
             match action {
                 RowAction::Play(i) => {
@@ -915,6 +932,24 @@ impl MusicListApp {
     }
 
     fn apply_lib_actions(&mut self, actions: Vec<LibAction>, head: Vec<&'static str>) {
+        // 演出锁定：音乐库仅允许选择与播放，其余编辑动作拦截
+        let (actions, head) = if self.is_locked() {
+            let head_kept: Vec<&'static str> = head
+                .iter()
+                .copied()
+                .filter(|h| *h == "play_selected")
+                .collect();
+            if head_kept.len() != head.len() {
+                self.block_edit("音乐库编辑");
+            }
+            let kept: Vec<LibAction> = actions
+                .into_iter()
+                .filter(|a| matches!(a, LibAction::Play(_) | LibAction::Select(_)))
+                .collect();
+            (kept, head_kept)
+        } else {
+            (actions, head)
+        };
         for a in actions {
             match a {
                 LibAction::Select(path) => {

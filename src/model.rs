@@ -600,6 +600,9 @@ pub struct AppSettings {
     /// 音乐库表格隐藏列位掩码（1 艺术家 / 2 专辑 / 4 时长 / 8 文件夹）
     #[serde(default)]
     pub lib_hidden_cols: u16,
+    /// 演出锁：锁定后禁止编辑（仅允许播放 / 音效 / 闪避 / GO）
+    #[serde(default)]
+    pub performance_lock: bool,
 }
 
 fn default_duck_amount() -> f32 {
@@ -658,6 +661,7 @@ impl Default for AppSettings {
             sfx_solo: false,
             queue_hidden_cols: 0,
             lib_hidden_cols: 0,
+            performance_lock: false,
         }
     }
 }

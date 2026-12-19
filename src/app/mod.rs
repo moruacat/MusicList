@@ -74,6 +74,7 @@ pub enum ConfirmAction {
     ClearQueue,
     RemoveFolder(String),
     ExitApp,
+    UnlockPerformance,
 }
 
 pub struct ConfirmDialog {
@@ -186,6 +187,13 @@ pub struct GroupProps {
     pub project_id: u64,
     pub program_id: u64,
     pub group_id: u64,
+}
+
+/// 崩溃恢复对话框：上次未正常退出时列出可恢复的备份
+#[derive(Clone, Debug)]
+pub struct RecoveryDialog {
+    pub backups: Vec<(PathBuf, String)>,
+    pub error: Option<String>,
 }
 
 /// 自动化截图（由环境变量 MUSICLIST_SCREENSHOT 等触发，普通使用不会启用）
@@ -317,6 +325,8 @@ pub struct MusicListApp {
     pub marker_popup: Option<MarkerPopup>,
     /// 音乐组属性编辑弹窗
     pub group_props: Option<GroupProps>,
+    /// 崩溃恢复对话框（上次未正常退出）
+    pub recovery: Option<RecoveryDialog>,
     /// 内嵌波形图缓存（标记与选区选项卡右侧）
     pub inline_wave: Option<props::InlineWave>,
     /// 播放器表格视图排序：列索引 + 是否升序（不修改数据）
@@ -486,6 +496,7 @@ impl MusicListApp {
             props_tab: 0,
             marker_popup: None,
             group_props: None,
+            recovery: None,
             inline_wave: None,
             queue_sort: None,
             library_sort: None,
@@ -668,6 +679,44 @@ impl MusicListApp {
                 }
             }
         }
+        // 崩溃恢复：上次未正常退出且存在备份时提示
+        if persist::has_stale_session() {
+            let backups: Vec<(PathBuf, String)> = persist::list_backups()
+                .into_iter()
+                .take(5)
+                .map(|p| {
+                    let label = p
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().replace("data-", ""))
+                        .unwrap_or_default();
+                    let ts = label.parse::<u64>().unwrap_or(0);
+                    let text = if ts > 0 {
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs())
+                            .unwrap_or(ts);
+                        let ago = now.saturating_sub(ts);
+                        if ago < 60 {
+                            format!("{ago} 秒前")
+                        } else if ago < 3600 {
+                            format!("{} 分钟前", ago / 60)
+                        } else if ago < 86400 {
+                            format!("{} 小时前", ago / 3600)
+                        } else {
+                            format!("{} 天前", ago / 86400)
+                        }
+                    } else {
+                        label
+                    };
+                    (p, text)
+                })
+                .collect();
+            self.recovery = Some(RecoveryDialog {
+                backups,
+                error: None,
+            });
+        }
+        persist::write_session_lock();
     }
 
     /// 处理自动化截图请求：发送截图命令、保存 PNG 并退出
@@ -737,6 +786,24 @@ impl MusicListApp {
             text: text.into(),
             until: Instant::now() + Duration::from_secs(3),
         });
+    }
+
+    /// 演出锁是否开启（锁定后禁止一切编辑，仅保留播放 / 音效 / 闪避 / GO）
+    pub fn is_locked(&self) -> bool {
+        self.data.settings.performance_lock
+    }
+
+    /// 锁定状态下的编辑拦截提示；返回 true 表示被拦截
+    pub fn block_edit(&mut self, what: &str) -> bool {
+        if self.is_locked() {
+            self.show_toast(
+                ToastKind::Info,
+                format!("演出锁定中：{what}已禁用，请先解锁"),
+            );
+            true
+        } else {
+            false
+        }
     }
 
     // ---------- 撤销 / 重做（快照事务） ----------
@@ -2422,6 +2489,11 @@ impl MusicListApp {
                 self.save_now();
                 self.request_close = true;
             }
+            ConfirmAction::UnlockPerformance => {
+                self.data.settings.performance_lock = false;
+                self.mark_dirty();
+                self.show_toast(ToastKind::Success, "演出锁已解除：可以继续编辑");
+            }
         }
     }
 
@@ -2541,6 +2613,9 @@ impl MusicListApp {
             self.paint_file_drop_feedback(ctx, pointer);
         }
         if dropped.is_empty() {
+            return;
+        }
+        if self.block_edit("拖入文件") {
             return;
         }
         let mut files = Vec::new();
@@ -3025,6 +3100,33 @@ impl MusicListApp {
                         ThemeMode::Dark
                     };
                     self.mark_dirty();
+                }
+                // 演出锁：一键锁定编辑，仅保留播放 / 音效 / 闪避
+                let locked = self.data.settings.performance_lock;
+                if btn_small(ui, if locked { "已锁定" } else { "演出锁" }, &p)
+                    .on_hover_text(if locked {
+                        "演出锁已开启：曲目、节目与音效的编辑已禁用，点击可解锁"
+                    } else {
+                        "开启演出锁：禁止一切编辑，仅保留播放 / 音效 / 闪避 / GO"
+                    })
+                    .clicked()
+                {
+                    if locked {
+                        self.confirm = Some(ConfirmDialog {
+                            title: "解除演出锁".to_string(),
+                            message: "解除后可以继续编辑曲目、节目与音效。确认要解除演出锁吗？"
+                                .to_string(),
+                            confirm_label: "解除锁定".to_string(),
+                            action: ConfirmAction::UnlockPerformance,
+                        });
+                    } else {
+                        self.data.settings.performance_lock = true;
+                        self.mark_dirty();
+                        self.show_toast(
+                            ToastKind::Success,
+                            "演出锁已开启：编辑已禁用，播放与音效不受影响",
+                        );
+                    }
                 }
             });
         });
@@ -3726,6 +3828,116 @@ impl MusicListApp {
         }
         if !open {
             self.group_props = None;
+        }
+    }
+
+    /// 崩溃恢复：采用恢复的数据并重置选择与音频状态
+    fn adopt_recovered_data(&mut self, ctx: &egui::Context, data: AppData) {
+        self.data = data;
+        self.p = crate::app::theme::apply(ctx, self.data.settings.theme);
+        self.applied_theme = self.data.settings.theme;
+        self.selected_item = None;
+        self.selected_set.clear();
+        self.select_anchor = None;
+        self.selected_project = self.data.projects.first().map(|p| p.id);
+        self.selected_program = self.selected_project.and_then(|pid| {
+            self.data
+                .project(pid)
+                .and_then(|p| p.programs.first().map(|g| g.id))
+        });
+        self.selected_folder = None;
+        self.library_selected = None;
+        self.marker_popup = None;
+        self.group_props = None;
+        self.sync_volumes();
+        self.mark_dirty();
+    }
+
+    /// 崩溃恢复提示：上次未正常退出时列出可恢复的备份
+    fn ui_recovery(&mut self, ctx: &egui::Context) {
+        let Some(dlg) = self.recovery.clone() else {
+            return;
+        };
+        let p = self.p;
+        let mut open = true;
+        let mut close = false;
+        let mut restore: Option<PathBuf> = None;
+        egui::Window::new("检测到上次未正常退出")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(440.0)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.label(
+                    RichText::new(
+                        "程序上次可能异常退出（未正常关闭）。你可以从自动备份恢复数据，或继续使用当前数据。",
+                    )
+                    .size(12.0)
+                    .color(p.text_secondary),
+                );
+                ui.add_space(8.0);
+                if dlg.backups.is_empty() {
+                    ui.label(
+                        RichText::new("暂无可恢复的备份，将继续使用当前数据。")
+                            .size(11.5)
+                            .color(p.text_tertiary),
+                    );
+                } else {
+                    ui.label(RichText::new("可用备份").size(11.5).strong().color(p.text));
+                    for (path, when) in &dlg.backups {
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                egui::vec2(150.0, 20.0),
+                                egui::Label::new(
+                                    RichText::new(format!("备份 · {when}"))
+                                        .size(11.5)
+                                        .color(p.text_secondary),
+                                ),
+                            );
+                            if btn_small(ui, "恢复", &p).clicked() {
+                                restore = Some(path.clone());
+                            }
+                        });
+                    }
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new("恢复前会自动备份当前数据，可再次回退。")
+                            .size(11.0)
+                            .color(p.text_tertiary),
+                    );
+                }
+                if let Some(err) = &dlg.error {
+                    ui.add_space(4.0);
+                    ui.colored_label(p.danger, RichText::new(err).size(11.5));
+                }
+                ui.add_space(10.0);
+                hline(ui, &p);
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if btn_primary(ui, "继续使用当前数据", &p).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if let Some(path) = restore {
+            match persist::restore_from(&path) {
+                Ok(data) => {
+                    self.adopt_recovered_data(ctx, data);
+                    self.recovery = None;
+                    self.show_toast(ToastKind::Success, "已从备份恢复数据");
+                }
+                Err(e) => {
+                    if let Some(r) = &mut self.recovery {
+                        r.error = Some(e);
+                    }
+                }
+            }
+            return;
+        }
+        if !open || close {
+            self.recovery = None;
         }
     }
 
@@ -4629,6 +4841,14 @@ impl MusicListApp {
             self.drag_hover = None;
             return;
         };
+        if self.is_locked() {
+            // 演出锁定：取消内部拖拽（排序 / 跨列表移动）
+            if ctx.input(|i| i.pointer.any_released()) {
+                self.drag = None;
+                self.drag_hover = None;
+            }
+            return;
+        }
         let (pointer, released, down) = ctx.input(|i| {
             (
                 i.pointer
@@ -5411,6 +5631,7 @@ impl App for MusicListApp {
         self.ui_dialogs(ctx);
         self.ui_marker_popup(ctx);
         self.ui_group_props(ctx);
+        self.ui_recovery(ctx);
         if self.show_palette {
             self.ui_command_palette(ctx);
         }
@@ -5457,5 +5678,7 @@ impl App for MusicListApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_now();
+        // 正常退出：清理会话锁（残留锁表示异常退出，下次启动提示恢复）
+        persist::clear_session_lock();
     }
 }

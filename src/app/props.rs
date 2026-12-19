@@ -340,6 +340,62 @@ impl MusicListApp {
         true
     }
 
+    /// 演出锁定时的属性只读提示
+    fn ui_locked_notice(&mut self, ui: &mut Ui, p: &Palette) {
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            ui.vertical(|ui| {
+                ui.set_width((ui.available_width() - 14.0).max(200.0));
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("演出锁定中")
+                        .size(13.0)
+                        .strong()
+                        .color(p.warning),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "属性编辑已禁用；播放、下一首、音效触发与闪避仍可正常使用。点击顶栏「已锁定」按钮可解除锁定。",
+                    )
+                    .size(11.5)
+                    .color(p.text_secondary),
+                );
+                if let Some(item) = self
+                    .selected_item
+                    .and_then(|id| self.data.find_track(id))
+                    .cloned()
+                {
+                    ui.add_space(10.0);
+                    let kind = if self.data.is_sfx(item.id) { "音效" } else { "音乐" };
+                    ui.label(
+                        RichText::new(format!("{}：{}", kind, item.title))
+                            .size(12.0)
+                            .color(p.text),
+                    );
+                    let range = if item.has_trim() {
+                        format!(
+                            "{} ‒ {}",
+                            fmt_time(item.start_time),
+                            fmt_time(item.effective_end().unwrap_or(item.start_time))
+                        )
+                    } else {
+                        "完整".to_string()
+                    };
+                    ui.label(
+                        RichText::new(format!(
+                            "音量 {} · 区间 {}",
+                            fmt_db(item.gain_db),
+                            range
+                        ))
+                        .size(11.5)
+                        .color(p.text_tertiary),
+                    );
+                }
+            });
+        });
+    }
+
     pub fn ui_props_panel(&mut self, ui: &mut Ui) {
         let p = self.p;
         ui.add_space(8.0);
@@ -367,6 +423,10 @@ impl MusicListApp {
             if let Some(path) = self.data.find_track(id).map(|t| t.path.clone()) {
                 self.ensure_inline_wave(id, &path);
             }
+        }
+        if self.is_locked() {
+            self.ui_locked_notice(ui, &p);
+            return;
         }
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("props_scroll")
@@ -1169,6 +1229,10 @@ impl MusicListApp {
         }
         hline(ui, &p);
         ui.add_space(6.0);
+        if self.is_locked() {
+            self.ui_locked_notice(ui, &p);
+            return;
+        }
 
         // 多选批量编辑（M3）
         if self.selected_set.len() > 1 {

@@ -663,6 +663,16 @@ impl MusicListApp {
     }
 
     fn apply_list_head_action(&mut self, pid: u64, gid: u64, action: ListHeadAction) {
+        // 演出锁定：只允许播放级设置（自动下一组 / 自动下一首），其余编辑动作拦截
+        if self.is_locked() {
+            match action {
+                ListHeadAction::SetAutoNext(_) | ListHeadAction::SetAutoNextTracks(_) => {}
+                _ => {
+                    self.block_edit("播放列表编辑");
+                    return;
+                }
+            }
+        }
         match action {
             ListHeadAction::AddFiles => self.pick_files(AddTarget::Playlist),
             ListHeadAction::AddFolder => self.pick_folder(AddTarget::Playlist),
@@ -791,6 +801,11 @@ impl MusicListApp {
 
     fn apply_group_actions(&mut self, pid: u64, gid: u64, actions: Vec<GroupAction>) {
         for a in actions {
+            // 演出锁定：仅允许折叠（纯视图操作）
+            if self.is_locked() && !matches!(a, GroupAction::ToggleCollapse(_)) {
+                self.block_edit("音乐组编辑");
+                continue;
+            }
             match a {
                 GroupAction::NewGroup => {
                     self.open_input_dialog(
@@ -865,6 +880,13 @@ impl MusicListApp {
 
     fn apply_playlist_row_actions(&mut self, pid: u64, gid: u64, actions: Vec<RowAction>) {
         for action in actions {
+            // 演出锁定：仅允许播放与跳转标记
+            if self.is_locked()
+                && !matches!(action, RowAction::Play(_) | RowAction::JumpMarker { .. })
+            {
+                self.block_edit("曲目编辑");
+                continue;
+            }
             match action {
                 RowAction::Play(i) => {
                     if let Some(id) = self

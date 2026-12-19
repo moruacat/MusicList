@@ -350,6 +350,20 @@ impl MusicListApp {
         );
 
         for a in actions {
+            // 演出锁定：仅允许播放 / 停止与翻页，其余编辑动作拦截
+            if self.is_locked()
+                && !matches!(
+                    a,
+                    SbPanelAction::Toggle(_)
+                        | SbPanelAction::StopAll
+                        | SbPanelAction::Select(_)
+                        | SbPanelAction::PrevPage
+                        | SbPanelAction::NextPage
+                )
+            {
+                self.block_edit("音效编辑");
+                continue;
+            }
             match a {
                 SbPanelAction::AddFiles => self.pick_files(AddTarget::Soundboard),
                 SbPanelAction::AddFolder => self.pick_folder(AddTarget::Soundboard),

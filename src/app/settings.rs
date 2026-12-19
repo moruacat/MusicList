@@ -69,6 +69,7 @@ impl MusicListApp {
         let mut volume_changed = false;
         let mut open_dir = false;
         let mut save_clicked = false;
+        let mut backup_clicked = false;
         let mut toggle_portable = false;
         let mut register_assoc = false;
         let mut unregister_assoc = false;
@@ -329,6 +330,26 @@ impl MusicListApp {
                     }
                 });
                 ui.add_space(6.0);
+                // 备份：保存时自动轮转（5 分钟内不重复），也可手动立即备份
+                {
+                    let backups = persist::list_backups().len();
+                    setting_row(ui, &p, "备份", |ui| {
+                        ui.label(
+                            RichText::new(format!("已有 {backups} 份自动备份"))
+                                .size(12.0)
+                                .color(p.text_secondary),
+                        );
+                        if btn_small(ui, "立即备份", &p).clicked() {
+                            backup_clicked = true;
+                        }
+                    });
+                    ui.label(
+                        RichText::new("保存时自动备份到配置目录的 backups 文件夹（保留最近 20 份）；异常退出后启动时可选择恢复备份。")
+                            .size(11.5)
+                            .color(p.text_tertiary),
+                    );
+                }
+                ui.add_space(6.0);
                 setting_row(ui, &p, "自动保存", |ui| {
                     if toggle(ui, &mut self.data.settings.auto_save, "修改后自动保存", &p).changed() {
                         self.mark_dirty();
@@ -521,6 +542,17 @@ impl MusicListApp {
         if save_clicked {
             self.save_now();
             self.show_toast(ToastKind::Success, "已保存配置");
+        }
+        if backup_clicked {
+            // 先落盘当前数据，再生成备份，避免备份落后于最新修改
+            self.save_now();
+            match persist::backup_now() {
+                Ok(path) => self.show_toast(
+                    ToastKind::Success,
+                    format!("已备份到 {}", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+                ),
+                Err(e) => self.show_toast(ToastKind::Error, e),
+            }
         }
         if toggle_portable {
             let enable = !persist::is_portable_enabled();
