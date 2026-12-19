@@ -1,7 +1,7 @@
 //! 播放器模式主区域：播放队列 + 音乐库
 
 use crate::app::table::{
-    inline_empty, track_row_player, track_table_header_player, RowAction,
+    inline_empty, track_matches_search, track_row_player, track_table_header_player, RowAction,
 };
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
@@ -229,6 +229,7 @@ impl MusicListApp {
         let mut drag_start: Option<u64> = None;
         let mut queue_area = Rect::NOTHING;
         let mut queue_row_rects: Vec<(u64, Rect)> = Vec::new();
+        let mut queue_visible_indices: Vec<usize> = Vec::new();
 
         // ---------- 播放队列卡片 ----------
         ui.horizontal(|ui| {
@@ -282,7 +283,34 @@ impl MusicListApp {
                             }
                         });
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
+                    // 队列搜索（Ctrl+F 在播放器模式聚焦音乐库搜索，此处提供队列内过滤）
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        let _ = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.queue_search)
+                                    .hint_text("搜索队列：标题 / 艺术家 / 专辑")
+                                    .desired_width(230.0),
+                            )
+                            .on_hover_text("搜索队列中的标题 / 艺术家 / 专辑 / 文件名 / 标记名");
+                        let q = self.queue_search.trim().to_lowercase();
+                        if !q.is_empty() {
+                            let matched = queue
+                                .iter()
+                                .filter(|t| track_matches_search(t, &q))
+                                .count();
+                            ui.label(
+                                RichText::new(format!("匹配 {} / {} 首", matched, queue.len()))
+                                    .size(11.5)
+                                    .color(p.accent),
+                            );
+                            if btn_small(ui, "清除", &p).clicked() {
+                                self.queue_search.clear();
+                            }
+                        }
+                    });
+                    ui.add_space(4.0);
                     hline(ui, &p);
                     let inner_w = (avail_w - 20.0).max(300.0);
                     ui.horizontal(|ui| {
@@ -291,6 +319,8 @@ impl MusicListApp {
                     });
                     hline(ui, &p);
                     let scroll_h = (ui.available_height() - 32.0).max(50.0);
+                    let queue_query = self.queue_search.trim().to_lowercase();
+                    let queue_filtering = !queue_query.is_empty();
                     egui::ScrollArea::vertical()
                         .id_salt("queue_scroll")
                         .max_height(scroll_h)
@@ -306,33 +336,54 @@ impl MusicListApp {
                                     &p,
                                 );
                             } else {
-                                for (i, item) in queue.iter().enumerate() {
-                                    let is_playing = playing_item == Some(item.id);
-                                    let selected = self.is_selected(item.id);
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(10.0);
-                                        let hit = track_row_player(
-                                            ui,
-                                            &p,
-                                            inner_w,
-                                            item,
-                                            i,
-                                            is_playing,
-                                            paused,
-                                            selected,
-                                            &mut row_actions,
-                                        );
-                                        queue_row_rects.push((item.id, hit.rect));
-                                        if hit.clicked {
-                                            click_events.push((item.id, hit.modifiers));
-                                        }
-                                        if hit.double_clicked {
-                                            row_actions.push(RowAction::Play(i));
-                                        }
-                                        if hit.drag_started {
-                                            drag_start = Some(item.id);
-                                        }
-                                    });
+                                let matched: Vec<usize> = queue
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, t)| {
+                                        !queue_filtering
+                                            || track_matches_search(t, &queue_query)
+                                    })
+                                    .map(|(i, _)| i)
+                                    .collect();
+                                if matched.is_empty() {
+                                    inline_empty(
+                                        ui,
+                                        Icon::Search,
+                                        "没有匹配的曲目",
+                                        "换个关键词，或点击「清除」恢复完整队列",
+                                        &p,
+                                    );
+                                } else {
+                                    for i in matched {
+                                        let item = &queue[i];
+                                        queue_visible_indices.push(i);
+                                        let is_playing = playing_item == Some(item.id);
+                                        let selected = self.is_selected(item.id);
+                                        ui.horizontal(|ui| {
+                                            ui.add_space(10.0);
+                                            let hit = track_row_player(
+                                                ui,
+                                                &p,
+                                                inner_w,
+                                                item,
+                                                i,
+                                                is_playing,
+                                                paused,
+                                                selected,
+                                                &mut row_actions,
+                                            );
+                                            queue_row_rects.push((item.id, hit.rect));
+                                            if hit.clicked {
+                                                click_events.push((item.id, hit.modifiers));
+                                            }
+                                            if hit.double_clicked {
+                                                row_actions.push(RowAction::Play(i));
+                                            }
+                                            if hit.drag_started {
+                                                drag_start = Some(item.id);
+                                            }
+                                        });
+                                    }
                                 }
                             }
                         });
@@ -426,12 +477,17 @@ impl MusicListApp {
                                 .color(p.text_tertiary),
                         );
                         ui.add_space(8.0);
-                        let search_resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.search)
-                                .hint_text("搜索标题 / 艺术家 / 专辑")
-                                .desired_width(170.0),
-                        );
-                        let _ = search_resp;
+                        let search_resp = ui
+                            .add(
+                                egui::TextEdit::singleline(&mut self.search)
+                                    .hint_text("搜索音乐（Ctrl+F）")
+                                    .desired_width(190.0),
+                            )
+                            .on_hover_text("搜索标题 / 艺术家 / 专辑 / 文件夹");
+                        if self.focus_search {
+                            search_resp.request_focus();
+                            self.focus_search = false;
+                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(12.0);
                             if btn(ui, "立即播放", &p).clicked() {
@@ -527,10 +583,16 @@ impl MusicListApp {
         // 应用队列交互
         self.queue_rect = queue_area;
         self.queue_rows = queue_row_rects;
+        self.queue_visible_indices = queue_visible_indices;
         if let Some(id) = drag_start {
             self.start_drag_track(DragSource::Queue, id);
         }
-        let order: Vec<u64> = self.data.player.queue.iter().map(|t| t.id).collect();
+        let order: Vec<u64> = self
+            .queue_visible_indices
+            .iter()
+            .filter_map(|i| self.data.player.queue.get(*i))
+            .map(|t| t.id)
+            .collect();
         for (id, modifiers) in click_events {
             self.handle_row_select(id, modifiers, &order);
         }

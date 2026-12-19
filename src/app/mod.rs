@@ -192,6 +192,12 @@ pub struct MusicListApp {
     pub selected_folder: Option<String>,
     pub search: String,
     pub library_selected: Option<String>,
+    /// 搜索（Ctrl+F）：项目播放列表 / 播放队列，以及搜索框聚焦请求
+    pub playlist_search: String,
+    pub queue_search: String,
+    pub focus_search: bool,
+    pub playlist_visible_indices: Vec<usize>,
+    pub queue_visible_indices: Vec<usize>,
     // 后台任务
     pub scan: ScanState,
     probe_tx: Sender<ProbeMsg>,
@@ -331,6 +337,11 @@ impl MusicListApp {
             selected_folder: None,
             search: String::new(),
             library_selected: None,
+            playlist_search: String::new(),
+            queue_search: String::new(),
+            focus_search: false,
+            playlist_visible_indices: Vec::new(),
+            queue_visible_indices: Vec::new(),
             scan: ScanState::new(),
             probe_tx,
             probe_rx,
@@ -470,9 +481,28 @@ impl MusicListApp {
                 self.sb_page = page;
             }
         }
+        if let Ok(v) = std::env::var("MUSICLIST_PLAYLIST_SEARCH") {
+            self.playlist_search = v;
+        }
+        if let Ok(v) = std::env::var("MUSICLIST_QUEUE_SEARCH") {
+            self.queue_search = v;
+        }
         if let Ok(id) = std::env::var("MUSICLIST_OPEN_WAVE") {
             if let Ok(id) = id.parse::<u64>() {
                 self.open_wave_editor(id);
+            }
+        }
+        if let Ok(v) = std::env::var("MUSICLIST_WAVE_VIEW") {
+            let parts: Vec<&str> = v.split(',').collect();
+            if parts.len() == 2 {
+                if let (Ok(s), Ok(e)) = (parts[0].parse::<f64>(), parts[1].parse::<f64>()) {
+                    if let Some(ed) = &mut self.wave_editor {
+                        if s >= 0.0 && e > s && e <= ed.duration {
+                            ed.view_start = s;
+                            ed.view_end = e;
+                        }
+                    }
+                }
             }
         }
         if std::env::var("MUSICLIST_SHOW_NEW_PROJECT").is_ok() {
@@ -830,6 +860,7 @@ impl MusicListApp {
             .data
             .project(pid)
             .and_then(|p| p.programs.first().map(|g| g.id));
+        self.playlist_search.clear();
         self.clear_selection();
         self.sb_page = 0;
         self.stop_if_not_in_program();
@@ -848,6 +879,7 @@ impl MusicListApp {
         }
         self.selected_project = Some(pid);
         self.selected_program = Some(gid);
+        self.playlist_search.clear();
         self.clear_selection();
         self.sb_page = 0;
         self.expanded_projects.insert(pid);
@@ -2011,6 +2043,13 @@ impl MusicListApp {
         if ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::S)) {
             self.manual_save();
         }
+        // Ctrl+F 搜索音乐（项目：播放列表；播放器：播放队列；首页：切到播放器并聚焦搜索）
+        if ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::F)) {
+            if self.mode == AppMode::Home {
+                self.switch_mode(AppMode::Player);
+            }
+            self.focus_search = true;
+        }
         let wants_kb = ctx.wants_keyboard_input();
         let hk = self.data.settings.hotkeys.clone();
         if hotkeys::is_pressed(ctx, &hk.add_files) {
@@ -3098,13 +3137,19 @@ impl MusicListApp {
                         group_hint: Some(GroupDropHint::Join(*group_id)),
                     });
                 }
-                let index = list_insert_index(&self.playlist_rows, pos);
+                let visible_pos = list_insert_index(&self.playlist_rows, pos);
+                // 搜索过滤时可见行索引映射回完整播放列表索引
+                let index = self
+                    .playlist_visible_indices
+                    .get(visible_pos)
+                    .copied()
+                    .unwrap_or(prog.playlist.len());
                 // 根据悬停的曲目行判断音乐组归属
                 let hovered_row = self
                     .playlist_rows
                     .iter()
                     .find(|(_, r)| pos.y >= r.top() && pos.y <= r.bottom())
-                    .or_else(|| self.playlist_rows.get(index))
+                    .or_else(|| self.playlist_rows.get(visible_pos))
                     .or_else(|| self.playlist_rows.last());
                 let group_hint = hovered_row.and_then(|(row_id, _)| {
                     prog.playlist
@@ -3124,7 +3169,12 @@ impl MusicListApp {
             }
             None
         } else if self.mode != AppMode::Home && self.queue_rect.contains(pos) {
-            let index = list_insert_index(&self.queue_rows, pos);
+            let visible_pos = list_insert_index(&self.queue_rows, pos);
+            let index = self
+                .queue_visible_indices
+                .get(visible_pos)
+                .copied()
+                .unwrap_or(self.data.player.queue.len());
             Some(DropTarget::Queue { index })
         } else {
             None

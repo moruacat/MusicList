@@ -1,6 +1,6 @@
 //! 项目模式主区域：播放列表（支持音乐组）+ 下方属性面板（音效板在右侧面板）
 
-use crate::app::table::{inline_empty, track_row, track_table_header, RowAction};
+use crate::app::table::{inline_empty, track_matches_search, track_row, track_table_header, RowAction};
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::{
@@ -169,6 +169,7 @@ impl MusicListApp {
         let mut playlist_area = Rect::NOTHING;
         let mut row_rects: Vec<(u64, Rect)> = Vec::new();
         let mut group_rects: Vec<(u64, Rect)> = Vec::new();
+        let mut visible_indices: Vec<usize> = Vec::new();
 
         ui.add_space(8.0);
         // ---------- 播放列表卡片 ----------
@@ -234,7 +235,43 @@ impl MusicListApp {
                                 }
                             });
                         });
-                        ui.add_space(6.0);
+                        ui.add_space(4.0);
+                        // 搜索栏（Ctrl+F 聚焦）
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            let search_resp = ui
+                                .add(
+                                    egui::TextEdit::singleline(&mut self.playlist_search)
+                                        .hint_text("搜索音乐（Ctrl+F）")
+                                        .desired_width(250.0),
+                                )
+                                .on_hover_text("搜索标题 / 文件名 / 艺术家 / 专辑 / 标记名");
+                            if self.focus_search {
+                                search_resp.request_focus();
+                                self.focus_search = false;
+                            }
+                            let q = self.playlist_search.trim().to_lowercase();
+                            if !q.is_empty() {
+                                let matched = program
+                                    .playlist
+                                    .iter()
+                                    .filter(|t| track_matches_search(t, &q))
+                                    .count();
+                                ui.label(
+                                    RichText::new(format!(
+                                        "匹配 {} / {} 首",
+                                        matched,
+                                        program.playlist.len()
+                                    ))
+                                    .size(11.5)
+                                    .color(p.accent),
+                                );
+                                if btn_small(ui, "清除", &p).clicked() {
+                                    self.playlist_search.clear();
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
                         hline(ui, &p);
                         let inner_w = (avail_w - 20.0).max(300.0);
                         ui.horizontal(|ui| {
@@ -248,13 +285,64 @@ impl MusicListApp {
                             .iter()
                             .map(|g| (g.id, g.name.clone()))
                             .collect();
+                        let search_query = self.playlist_search.trim().to_lowercase();
+                        let filtering = !search_query.is_empty();
                         egui::ScrollArea::vertical()
                             .id_salt("playlist_scroll")
                             .max_height(scroll_h)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 playlist_area = ui.max_rect();
-                                if program.playlist.is_empty() && program.groups.is_empty() {
+                                if filtering {
+                                    let matched: Vec<usize> = program
+                                        .playlist
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, t)| track_matches_search(t, &search_query))
+                                        .map(|(i, _)| i)
+                                        .collect();
+                                    if matched.is_empty() {
+                                        inline_empty(
+                                            ui,
+                                            Icon::Search,
+                                            "没有匹配的曲目",
+                                            "换个关键词，或点击「清除」恢复完整列表",
+                                            &p,
+                                        );
+                                    } else {
+                                        for i in matched {
+                                            let item = &program.playlist[i];
+                                            visible_indices.push(i);
+                                            let is_playing = playing_item == Some(item.id);
+                                            let selected = self.is_selected(item.id);
+                                            ui.horizontal(|ui| {
+                                                ui.add_space(10.0);
+                                                let hit = track_row(
+                                                    ui,
+                                                    &p,
+                                                    inner_w,
+                                                    item,
+                                                    i,
+                                                    is_playing,
+                                                    paused,
+                                                    selected,
+                                                    &groups_list,
+                                                    &mut row_actions,
+                                                );
+                                                row_rects.push((item.id, hit.rect));
+                                                if hit.clicked {
+                                                    click_events.push((item.id, hit.modifiers));
+                                                }
+                                                if hit.double_clicked {
+                                                    row_actions.push(RowAction::Play(i));
+                                                }
+                                                if hit.drag_started {
+                                                    drag_start = Some(item.id);
+                                                }
+                                            });
+                                        }
+                                    }
+                                } else if program.playlist.is_empty() && program.groups.is_empty() {
                                     inline_empty(
                                         ui,
                                         Icon::Music,
@@ -266,6 +354,7 @@ impl MusicListApp {
                                     let mut rendered_groups: HashSet<u64> = HashSet::new();
                                     let mut last_group: Option<u64> = None;
                                     for (i, item) in program.playlist.iter().enumerate() {
+                                        visible_indices.push(i);
                                         if item.group_id != last_group {
                                             if let Some(g) = item
                                                 .group_id
@@ -453,7 +542,13 @@ impl MusicListApp {
         self.playlist_rect = playlist_area;
         self.playlist_rows = row_rects;
         self.playlist_group_rects = group_rects;
-        let order: Vec<u64> = program.playlist.iter().map(|t| t.id).collect();
+        self.playlist_visible_indices = visible_indices;
+        let order: Vec<u64> = self
+            .playlist_visible_indices
+            .iter()
+            .filter_map(|i| program.playlist.get(*i))
+            .map(|t| t.id)
+            .collect();
         for (id, modifiers) in click_events {
             self.handle_row_select(id, modifiers, &order);
         }

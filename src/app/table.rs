@@ -5,6 +5,22 @@ use crate::app::widgets::*;
 use crate::model::TrackItem;
 use egui::{pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, Sense, Ui};
 
+/// 曲目是否匹配搜索关键词（标题 / 文件名 / 路径 / 艺术家 / 专辑 / 标记名）
+pub fn track_matches_search(item: &TrackItem, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    item.title.to_lowercase().contains(&q)
+        || item.artist.to_lowercase().contains(&q)
+        || item.album.to_lowercase().contains(&q)
+        || item.path.to_string_lossy().to_lowercase().contains(&q)
+        || item
+            .markers
+            .iter()
+            .any(|m| m.name.to_lowercase().contains(&q))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowAction {
     Play(usize),

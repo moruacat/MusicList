@@ -30,6 +30,9 @@ pub struct WaveEditor {
     pub error: Option<String>,
     pub dragging: Option<WaveDrag>,
     pub markers: Vec<TrackMarker>,
+    /// 当前波形视图范围（秒），支持 Ctrl+滚轮缩放与滚轮平移
+    pub view_start: f64,
+    pub view_end: f64,
 }
 
 fn fmt_precise(sec: f64) -> String {
@@ -89,6 +92,8 @@ impl MusicListApp {
             error: None,
             dragging: None,
             markers: item.markers.clone(),
+            view_start: 0.0,
+            view_end: duration,
         });
         let playing_this =
             self.controller.now.as_ref().map(|n| n.item_id) == Some(item_id) && self.music_status.is_some();
@@ -273,21 +278,75 @@ impl MusicListApp {
                     StrokeKind::Inside,
                 );
                 let dur = ed.duration.max(0.001);
+                // Ctrl+滚轮缩放视图范围（以鼠标位置为锚点），普通滚轮 / 横向滚轮平移
+                if ui.rect_contains_pointer(rect) {
+                    let (scroll_x, scroll_y, ctrl, pointer) = ui.input(|i| {
+                        (
+                            i.raw_scroll_delta.x,
+                            i.raw_scroll_delta.y,
+                            i.modifiers.ctrl || i.modifiers.command,
+                            i.pointer.latest_pos(),
+                        )
+                    });
+                    if scroll_y.abs() > 0.01 || scroll_x.abs() > 0.01 {
+                        let old_start = ed.view_start.clamp(0.0, (dur - 0.05).max(0.0));
+                        let old_end = ed.view_end.clamp(old_start + 0.05, dur);
+                        let old_range = (old_end - old_start).max(0.001);
+                        if ctrl {
+                            if let Some(pos) = pointer {
+                                let rel_x = ((pos.x - rect.left()) / rect.width())
+                                    .clamp(0.0, 1.0) as f64;
+                                let anchor = old_start + rel_x * old_range;
+                                let factor = if scroll_y > 0.0 { 0.8 } else { 1.25 };
+                                let new_range = (old_range * factor).clamp(0.2, dur);
+                                let mut ns = anchor - rel_x * new_range;
+                                if ns < 0.0 {
+                                    ns = 0.0;
+                                }
+                                let max_ns = (dur - new_range).max(0.0);
+                                if ns > max_ns {
+                                    ns = max_ns;
+                                }
+                                ed.view_start = ns;
+                                ed.view_end = (ns + new_range).min(dur);
+                            }
+                        } else {
+                            let delta = if scroll_x.abs() > 0.01 {
+                                scroll_x
+                            } else {
+                                -scroll_y
+                            };
+                            let pan = delta as f64 * old_range / 400.0;
+                            let ns = (old_start + pan).clamp(0.0, (dur - old_range).max(0.0));
+                            ed.view_start = ns;
+                            ed.view_end = (ns + old_range).min(dur);
+                        }
+                    }
+                }
+                let view_start = ed.view_start.clamp(0.0, (dur - 0.05).max(0.0));
+                let view_end = ed.view_end.clamp(view_start + 0.05, dur);
+                ed.view_start = view_start;
+                ed.view_end = view_end;
+                let view_range = (view_end - view_start).max(0.001);
                 let x_of = |t: f64| -> f32 {
-                    rect.left() + (t / dur).clamp(0.0, 1.0) as f32 * rect.width()
+                    rect.left()
+                        + ((t - view_start) / view_range).clamp(0.0, 1.0) as f32 * rect.width()
                 };
                 let t_of = |x: f32| -> f64 {
-                    (((x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64) * dur
+                    view_start
+                        + (((x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64) * view_range
                 };
 
                 // 交互：拖动选择器 / 点击移动播放头
-                let start_x = x_of(ed.start);
-                let end_x = x_of(ed.end);
+                let start_visible = ed.start >= view_start - 1e-6 && ed.start <= view_end + 1e-6;
+                let end_visible = ed.end >= view_start - 1e-6 && ed.end <= view_end + 1e-6;
+                let start_x_drag = if start_visible { x_of(ed.start) } else { -1.0e9 };
+                let end_x_drag = if end_visible { x_of(ed.end) } else { -1.0e9 };
                 if resp.drag_started() {
                     if let Some(pos) = resp.interact_pointer_pos() {
                         let near = 9.0;
-                        let ds = (pos.x - start_x).abs();
-                        let de = (pos.x - end_x).abs();
+                        let ds = (pos.x - start_x_drag).abs();
+                        let de = (pos.x - end_x_drag).abs();
                         ed.dragging = if ds <= near && ds <= de {
                             Some(WaveDrag::Start)
                         } else if de <= near {
@@ -326,16 +385,16 @@ impl MusicListApp {
                 let start_x = x_of(ed.start);
                 let end_x = x_of(ed.end);
 
-                // 选区外变暗
+                // 选区外变暗（仅对当前视图范围内可见的部分）
                 let dim = Color32::from_black_alpha(if p.dark { 70 } else { 26 });
-                if start_x > rect.left() + 0.5 {
+                if ed.start > view_start && start_x > rect.left() + 0.5 {
                     painter.rect_filled(
                         Rect::from_min_max(rect.min, pos2(start_x, rect.bottom())),
                         0,
                         dim,
                     );
                 }
-                if end_x < rect.right() - 0.5 {
+                if ed.end < view_end && end_x < rect.right() - 0.5 {
                     painter.rect_filled(
                         Rect::from_min_max(pos2(end_x, rect.top()), rect.max),
                         0,
@@ -355,8 +414,8 @@ impl MusicListApp {
                     if n > 0 {
                         let mut x = 0.0f32;
                         while x < rect.width() {
-                            let t0 = (x / rect.width()) as f64 * dur;
-                            let t1 = ((x + 1.0) / rect.width()) as f64 * dur;
+                            let t0 = view_start + (x / rect.width()) as f64 * view_range;
+                            let t1 = view_start + ((x + 1.0) / rect.width()) as f64 * view_range;
                             let b0 = ((t0 * BUCKETS_PER_SEC as f64) as usize).min(n - 1);
                             let b1 = (((t1 * BUCKETS_PER_SEC as f64).ceil() as usize).max(b0 + 1)).min(n);
                             let mut lo = 0.0f32;
@@ -393,22 +452,24 @@ impl MusicListApp {
                     );
                 }
 
-                // 时间刻度
-                let step = nice_step(dur);
-                let mut t = 0.0;
-                while t <= dur + 1e-9 {
-                    let x = x_of(t);
-                    painter.line_segment(
-                        [pos2(x, rect.bottom() - 6.0), pos2(x, rect.bottom())],
-                        Stroke::new(1.0_f32, p.border),
-                    );
-                    painter.text(
-                        pos2(x + 3.0, rect.bottom() - 4.0),
-                        Align2::LEFT_BOTTOM,
-                        if t < 60.0 { format!("{t:.1}s") } else { fmt_time(t) },
-                        FontId::proportional(9.5),
-                        p.text_tertiary,
-                    );
+                // 时间刻度（按当前视图范围计算）
+                let step = nice_step(view_range);
+                let mut t = (view_start / step).floor() * step;
+                while t <= view_end + 1e-9 {
+                    if t >= view_start - 1e-9 {
+                        let x = x_of(t);
+                        painter.line_segment(
+                            [pos2(x, rect.bottom() - 6.0), pos2(x, rect.bottom())],
+                            Stroke::new(1.0_f32, p.border),
+                        );
+                        painter.text(
+                            pos2(x + 3.0, rect.bottom() - 4.0),
+                            Align2::LEFT_BOTTOM,
+                            if t < 60.0 { format!("{t:.1}s") } else { fmt_time(t) },
+                            FontId::proportional(9.5),
+                            p.text_tertiary,
+                        );
+                    }
                     t += step;
                 }
 
@@ -439,12 +500,16 @@ impl MusicListApp {
                         Stroke::NONE,
                     ));
                 };
-                draw_selector(start_x, p.success, "起", painter);
-                draw_selector(end_x, p.danger, "止", painter);
+                if start_visible {
+                    draw_selector(start_x, p.success, "起", painter);
+                }
+                if end_visible {
+                    draw_selector(end_x, p.danger, "止", painter);
+                }
 
                 // 音乐标记（快速跳转点）
                 for m in &ed.markers {
-                    if m.time < 0.0 || m.time > dur {
+                    if m.time < view_start || m.time > view_end {
                         continue;
                     }
                     let mx = x_of(m.time);
@@ -468,7 +533,7 @@ impl MusicListApp {
                 }
 
                 // 播放指示器
-                if let Some(ph) = playhead {
+                if let Some(ph) = playhead.filter(|p| *p >= view_start && *p <= view_end) {
                     let px = x_of(ph);
                     painter.line_segment(
                         [pos2(px, rect.top() + 4.0), pos2(px, rect.bottom() - 4.0)],
@@ -501,6 +566,13 @@ impl MusicListApp {
                     if btn(ui, "重置选区", &p).clicked() {
                         reset_region = true;
                     }
+                    if btn(ui, "适应窗口", &p)
+                        .on_hover_text("恢复完整波形视图（Ctrl+滚轮可缩放范围，滚轮可平移）")
+                        .clicked()
+                    {
+                        ed.view_start = 0.0;
+                        ed.view_end = dur;
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if btn_primary(ui, "应用选区", &p).clicked() {
                             apply = true;
@@ -512,7 +584,7 @@ impl MusicListApp {
                 });
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("拖动绿色「起」/ 红色「止」选择器，或点击波形移动播放指示器；快捷键：[ 起点到播放头，] 终点到播放头，空格 播放/暂停，Enter 应用，Esc 取消")
+                    RichText::new("Ctrl+滚轮缩放范围，滚轮平移；拖动绿色「起」/ 红色「止」选择器，或点击波形移动播放指示器；快捷键：[ 起点到播放头，] 终点到播放头，空格 播放/暂停，Enter 应用，Esc 取消")
                         .size(11.0)
                         .color(p.text_tertiary),
                 );
