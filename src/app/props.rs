@@ -1128,7 +1128,7 @@ impl MusicListApp {
                 section_title(ui, &p, "按钮绑定");
                 self.ui_binding_control(ui, &p, id, &mut item.hotkey, &mut dirty);
                 ui.label(
-                    RichText::new("点击后按下按键绑定；Esc 取消、Backspace 清除。主键盘 1-9、Ctrl+数字与设置中的快捷键不可绑定。")
+                    RichText::new("点击后按下按键绑定；Esc 取消、Backspace 清除。主键盘 1-9、Shift+数字与设置中的快捷键不可绑定。")
                         .size(10.5)
                         .color(p.text_tertiary),
                 );
@@ -1433,7 +1433,7 @@ impl MusicListApp {
                         );
                         self.ui_binding_control(ui, &p, id, &mut item.hotkey, &mut dirty);
                         ui.label(
-                            RichText::new("主键盘 1-9 / Ctrl+数字 / 设置快捷键不可用")
+                            RichText::new("主键盘 1-9 / Shift+数字 / 设置快捷键不可用")
                                 .size(10.5)
                                 .color(p.text_tertiary),
                         );

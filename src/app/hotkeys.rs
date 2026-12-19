@@ -287,7 +287,7 @@ pub fn same_binding(a: &str, b: &str) -> bool {
     }
 }
 
-/// 单曲按钮绑定的保留键检查（主键盘 1-9、Ctrl+数字快速播放、基础导航键、内置 Ctrl 组合）
+/// 单曲按钮绑定的保留键检查（主键盘 1-9、Shift+数字快速播放、基础导航键、内置 Ctrl 组合）
 pub fn reserved_track_binding_reason(binding: &str) -> Option<&'static str> {
     let (key, ctrl, alt, shift) = parse_binding(binding)?;
     let bare = !ctrl && !alt && !shift;
@@ -307,9 +307,9 @@ pub fn reserved_track_binding_reason(binding: &str) -> Option<&'static str> {
     {
         return Some("主键盘区 1-9 保留给音效板触发");
     }
-    if ctrl
+    if shift
+        && !ctrl
         && !alt
-        && !shift
         && matches!(
             key,
             Key::Num0
@@ -324,7 +324,7 @@ pub fn reserved_track_binding_reason(binding: &str) -> Option<&'static str> {
                 | Key::Num9
         )
     {
-        return Some("Ctrl+数字保留给快速序号播放（Ctrl 输入序号）");
+        return Some("Shift+数字保留给快速序号播放（按住 Shift 输入序号）");
     }
     if bare
         && matches!(
@@ -520,9 +520,10 @@ mod tests {
             let e = validate_track_binding(&data, b, 10).unwrap_err();
             assert!(e.contains("1-9"), "{e}");
         }
-        // Ctrl+数字 保留给快速序号播放
-        let e = validate_track_binding(&data, "Ctrl+2", 10).unwrap_err();
+        // Shift+数字 保留给快速序号播放（Ctrl+数字 不再保留，可绑定）
+        let e = validate_track_binding(&data, "Shift+2", 10).unwrap_err();
         assert!(e.contains("快速序号"), "{e}");
+        assert!(validate_track_binding(&data, "Ctrl+2", 10).is_ok());
         // 基础操作保留键
         for b in ["Space", "Escape", "Enter", "Tab", ",", "PageDown"] {
             assert!(validate_track_binding(&data, b, 10).is_err(), "{b}");

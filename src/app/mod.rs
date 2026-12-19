@@ -348,9 +348,9 @@ pub struct MusicListApp {
     pub duck_button_held: bool,
     /// 闪避试听截止时间（设置页「试听闪避」）
     pub duck_preview_until: Option<Instant>,
-    /// 快速序号播放：按住 Ctrl 输入数字，Enter 或松开 Ctrl 播放，Shift/Esc 取消
+    /// 快速序号播放：按住 Shift 输入数字，Enter 或松开 Shift 播放，Esc 取消
     quick_index_input: String,
-    quick_index_ctrl_was_down: bool,
+    quick_index_shift_was_down: bool,
     quick_index_cancelled: bool,
     /// 设备列表自动刷新节流
     audio_devices_checked: Instant,
@@ -567,7 +567,7 @@ impl MusicListApp {
             duck_button_held: false,
             duck_preview_until: None,
             quick_index_input: String::new(),
-            quick_index_ctrl_was_down: false,
+            quick_index_shift_was_down: false,
             quick_index_cancelled: false,
             audio_devices_checked: Instant::now(),
             window_pos: None,
@@ -3552,47 +3552,47 @@ impl MusicListApp {
         self.show_toast(ToastKind::Success, format!("▶ 第 {n} 首：{title}"));
     }
 
-    /// 按住 Ctrl 输入序号：Enter 或松开 Ctrl 播放，Shift / Esc 取消（直到松开 Ctrl）
+    /// 按住 Shift 输入序号：Enter 或松开 Shift 播放，Esc 取消（直到松开 Shift）
     /// 返回 true 表示本帧由快速序号输入占用，应跳过其他全局快捷键
     fn handle_quick_index(&mut self, ctx: &egui::Context) -> bool {
-        let (ctrl_down, shift_down, alt_down, esc, enter, backspace, focused, digits) =
+        let (shift_down, alt_down, esc, enter, backspace, focused, digits) =
             ctx.input(|i| {
-            let ctrl = i.modifiers.ctrl || i.modifiers.command;
-            let shift = i.modifiers.shift;
-            let alt = i.modifiers.alt;
-            let esc = i.key_pressed(egui::Key::Escape);
-            let enter = i.key_pressed(egui::Key::Enter);
-            let backspace = i.key_pressed(egui::Key::Backspace);
-            let focused = i.focused;
-            let mut digits: Vec<char> = Vec::new();
-            if ctrl && !alt && !shift {
-                let keys = [
-                    (egui::Key::Num0, '0'),
-                    (egui::Key::Num1, '1'),
-                    (egui::Key::Num2, '2'),
-                    (egui::Key::Num3, '3'),
-                    (egui::Key::Num4, '4'),
-                    (egui::Key::Num5, '5'),
-                    (egui::Key::Num6, '6'),
-                    (egui::Key::Num7, '7'),
-                    (egui::Key::Num8, '8'),
-                    (egui::Key::Num9, '9'),
-                ];
-                for (k, ch) in keys {
-                    if i.key_pressed(k) {
-                        digits.push(ch);
+                let shift = i.modifiers.shift;
+                let ctrl = i.modifiers.ctrl || i.modifiers.command;
+                let alt = i.modifiers.alt;
+                let esc = i.key_pressed(egui::Key::Escape);
+                let enter = i.key_pressed(egui::Key::Enter);
+                let backspace = i.key_pressed(egui::Key::Backspace);
+                let focused = i.focused;
+                let mut digits: Vec<char> = Vec::new();
+                // Shift+数字 输入序号（Ctrl/Alt 同时按下时视为普通组合键，不输入）
+                if shift && !ctrl && !alt {
+                    let keys = [
+                        (egui::Key::Num0, '0'),
+                        (egui::Key::Num1, '1'),
+                        (egui::Key::Num2, '2'),
+                        (egui::Key::Num3, '3'),
+                        (egui::Key::Num4, '4'),
+                        (egui::Key::Num5, '5'),
+                        (egui::Key::Num6, '6'),
+                        (egui::Key::Num7, '7'),
+                        (egui::Key::Num8, '8'),
+                        (egui::Key::Num9, '9'),
+                    ];
+                    for (k, ch) in keys {
+                        if i.key_pressed(k) {
+                            digits.push(ch);
+                        }
                     }
                 }
-            }
-            (ctrl, shift, alt, esc, enter, backspace, focused, digits)
-        });
-        // 窗口失去焦点（例如 Windows 的 Ctrl+Esc 会弹出开始菜单）：
-        // 立即取消并清空输入，绝不把修饰键丢失误判成「松开 Ctrl」而提交播放
+                (shift, alt, esc, enter, backspace, focused, digits)
+            });
+        // 窗口失焦：立即取消并清空，绝不把修饰键丢失误判成「松开 Shift」而提交播放
         if !focused {
-            let was_active = self.quick_index_ctrl_was_down
+            let was_active = self.quick_index_shift_was_down
                 && (!self.quick_index_input.is_empty() || self.quick_index_cancelled);
             self.quick_index_input.clear();
-            self.quick_index_ctrl_was_down = false;
+            self.quick_index_shift_was_down = false;
             self.quick_index_cancelled = false;
             return was_active;
         }
@@ -3608,38 +3608,36 @@ impl MusicListApp {
             || ctx.wants_keyboard_input();
         if blocked {
             self.quick_index_input.clear();
-            self.quick_index_ctrl_was_down = ctrl_down;
+            self.quick_index_shift_was_down = shift_down;
             self.quick_index_cancelled = false;
             return false;
         }
-        // Shift / Backspace 优先取消（即使同一帧修饰键状态异常丢失 Ctrl，也不得误提交）。
-        // 说明：Windows 的 Ctrl+Esc 是系统保留组合键（会弹出开始菜单），因此提供 Backspace 作为替代，
-        // Esc 仍作为兼容判断（非 Windows 或系统未拦截时生效）。
-        if self.quick_index_ctrl_was_down
+        // Esc 取消输入（Shift+Esc 不是系统保留组合）；Backspace 仅用于退格
+        if self.quick_index_shift_was_down
             && !self.quick_index_cancelled
+            && esc
             && !self.quick_index_input.is_empty()
-            && (shift_down || backspace || esc)
         {
             self.quick_index_input.clear();
             self.quick_index_cancelled = true;
             return true;
         }
-        if self.quick_index_ctrl_was_down && self.quick_index_cancelled {
-            // 已取消：等待 Ctrl 松开后复位，期间不提交
-            if !ctrl_down {
-                self.quick_index_ctrl_was_down = false;
+        if self.quick_index_shift_was_down && self.quick_index_cancelled {
+            // 已取消：等待 Shift 松开后复位，期间不提交
+            if !shift_down {
+                self.quick_index_shift_was_down = false;
                 self.quick_index_cancelled = false;
             }
             return true;
         }
-        if !ctrl_down || alt_down {
-            let commit = self.quick_index_ctrl_was_down
+        if !shift_down || alt_down {
+            let commit = self.quick_index_shift_was_down
                 && !self.quick_index_cancelled
                 && !self.quick_index_input.is_empty()
                 && !alt_down;
-            let was_active = self.quick_index_ctrl_was_down
+            let was_active = self.quick_index_shift_was_down
                 && (!self.quick_index_input.is_empty() || self.quick_index_cancelled);
-            self.quick_index_ctrl_was_down = false;
+            self.quick_index_shift_was_down = false;
             self.quick_index_cancelled = false;
             if commit {
                 self.commit_quick_index();
@@ -3650,19 +3648,18 @@ impl MusicListApp {
             }
             return was_active;
         }
-        // Ctrl 按下中
-        if !self.quick_index_ctrl_was_down {
+        // Shift 按下中
+        if !self.quick_index_shift_was_down {
             self.quick_index_input.clear();
             self.quick_index_cancelled = false;
-            self.quick_index_ctrl_was_down = true;
+            self.quick_index_shift_was_down = true;
         }
         if self.quick_index_cancelled {
             return true;
         }
-        // Shift / Esc 取消输入（仅在有输入时取消，避免误伤普通 Ctrl 组合键）
-        if (shift_down || esc) && !self.quick_index_input.is_empty() {
-            self.quick_index_input.clear();
-            self.quick_index_cancelled = true;
+        // Backspace：退格（删除最后一位序号），不做取消
+        if backspace && !self.quick_index_input.is_empty() {
+            self.quick_index_input.pop();
             return true;
         }
         let mut active = !self.quick_index_input.is_empty();
@@ -3681,7 +3678,7 @@ impl MusicListApp {
 
     /// 快速序号输入浮层（顶部居中）
     fn ui_quick_index_overlay(&mut self, ctx: &egui::Context) {
-        let show = self.quick_index_ctrl_was_down
+        let show = self.quick_index_shift_was_down
             && (!self.quick_index_input.is_empty() || self.quick_index_cancelled);
         if !show {
             return;
@@ -3724,7 +3721,7 @@ impl MusicListApp {
                         ui.vertical_centered(|ui| {
                             if cancelled {
                                 ui.label(
-                                    RichText::new("已取消输入 · 松开 Ctrl 后重新按住可再次输入")
+                                    RichText::new("已取消输入 · 松开 Shift 后重新按住可再次输入")
                                         .size(13.0)
                                         .color(p.warning),
                                 );
@@ -3747,7 +3744,7 @@ impl MusicListApp {
                                         .color(preview.1),
                                 );
                                 ui.label(
-                                    RichText::new("Enter 或松开 Ctrl 播放 · Shift / Backspace 取消")
+                                    RichText::new("Enter 或松开 Shift 播放 · Esc 取消 · Backspace 退格")
                                         .size(10.5)
                                         .color(p.text_tertiary),
                                 );
@@ -7280,7 +7277,7 @@ impl App for MusicListApp {
             || self.scan.running
             || !self.sfx_states.is_empty()
             || self.controller.now.is_some()
-            || self.quick_index_ctrl_was_down
+            || self.quick_index_shift_was_down
             || self.duck_preview_until.is_some()
             || self.wave_editor.is_some()
             || self

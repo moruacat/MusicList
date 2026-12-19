@@ -201,9 +201,9 @@
   - 限幅参数化与计量：`limiter_attack_ms`（默认 0 = 瞬时压制）/ `limiter_release_ms`（默认 50 ms）；`set_limiter_shape`；`MeterLevels.limiter_gr` 输出当前增益衰减 dB；削波指示改为按限幅之后输出判定（限幅正常时不误亮，真实削波才点亮）；电平表峰值保持（音乐/音效/总输出各自保持线，`meter_peak_hold_ms` 可调）。
   - 设备与诊断：`AudioEngine.sample_format`；诊断弹窗显示采样格式/通道映射/缓冲与估算延迟/CPU 内存/削波状态/三路电平与峰值/限幅器阈值·启动·释放·GR/闪避全部参数与手动触发状态；设备弹窗打开时每 2 秒自动刷新设备列表（热插拔），引擎失败时提供「重试启动音频引擎」。
   - 播放器 ReplayGain：`TrackItem.replay_gain_db` / `replay_peak`（`probe_meta` 解析 Track/Album ReplayGain 标签，`ProbeMsg` 回填）；设置页「启用 ReplayGain（播放器模式）」开关；控制器 `apply_replay_gain` 仅对播放器队列生效并做峰值保护（peak 限制最大放大增益），`TrackParams` 增益范围放宽到 -48..24 dB；项目模式不受影响。
-  - 快速序号播放（新增）：按住 Ctrl 输入数字（含小键盘、最多 6 位），顶部浮层实时显示序号/当前列表/解析到的曲名或越界提示；Enter 或松开 Ctrl 播放当前项目播放列表 / 播放器队列对应序号曲目；Shift 或 Backspace 取消（Esc 兼容判断；Windows 的 Ctrl+Esc 为系统保留会弹开始菜单，因此窗口失去焦点时立即取消且绝不误提交）；取消后需松开 Ctrl 再重新输入。
-  - 单曲按钮绑定（新增）：`TrackItem.hotkey`（serde default）；属性面板「按钮绑定」录制按钮 + 清除（顶部与底部属性面板同步）；`hotkeys::validate_track_binding` 拒绝主键盘区 1-9、Ctrl+数字（快速序号保留）、基础导航/内置 Ctrl 组合，并检查与设置全局快捷键、节目快捷键、其他曲目（播放列表/音效板/队列）绑定的冲突；`HotkeyTarget::Track(u64)` 录制流程带校验错误 Toast 并保留旧绑定；`handle_track_hotkeys` 在当前节目播放列表 / 播放器队列内响应绑定按键并直接播放对应曲目（演出锁下仍可触发播放）。
-  - 验证：42 项测试通过（新增绑定校验、ReplayGain 应用/峰值保护、标签解析、模型默认值/序列化测试）；真机截图核对属性面板按钮绑定 F5、设置页闪避/限幅/ReplayGain 区、诊断弹窗（格式/延迟/GR/峰值/闪避参数）、Ctrl+2 浮层（第 2 首·嘉宾登场）、松开 Ctrl 播放、F6 单曲绑定播放；Backspace 取消后不播放。
+  - 快速序号播放（新增）：按住 Shift 输入数字（最多 6 位），顶部浮层实时显示序号/当前列表/解析到的曲名或越界提示；Enter 或松开 Shift 播放当前项目播放列表 / 播放器队列对应序号曲目；Esc 取消（Shift+Esc 非系统保留组合，不会弹出开始菜单）；Backspace 退格；窗口失焦立即取消且绝不误提交；取消后需松开 Shift 再重新输入。
+  - 单曲按钮绑定（新增）：`TrackItem.hotkey`（serde default）；属性面板「按钮绑定」录制按钮 + 清除（顶部与底部属性面板同步）；`hotkeys::validate_track_binding` 拒绝主键盘区 1-9、Shift+数字（快速序号保留）、基础导航/内置 Ctrl 组合，并检查与设置全局快捷键、节目快捷键、其他曲目（播放列表/音效板/队列）绑定的冲突；`HotkeyTarget::Track(u64)` 录制流程带校验错误 Toast 并保留旧绑定；`handle_track_hotkeys` 在当前节目播放列表 / 播放器队列内响应绑定按键并直接播放对应曲目（演出锁下仍可触发播放）。
+  - 验证：42 项测试通过（新增绑定校验、ReplayGain 应用/峰值保护、标签解析、模型默认值/序列化测试）；真机截图核对属性面板按钮绑定 F5、设置页闪避/限幅/ReplayGain 区、诊断弹窗（格式/延迟/GR/峰值/闪避参数）、Shift+2 浮层（第 2 首·嘉宾登场）、松开 Shift 播放、F6 单曲绑定播放；Shift+Esc 取消后不播放且不弹开始菜单。
   - **未完成（留待后续）**：播放器无缝播放（gapless）与交叉淡入淡出（需双音乐通道预载/交叉混音架构）。
 
 ### 3.5 节目单导入导出与演出锁
