@@ -188,6 +188,7 @@ impl MusicListApp {
         }
 
         ui.add_space(8.0);
+        // 标题 + 翻页 + 停止全部合并为一行，给下方项目总控留出空间
         ui.horizontal(|ui| {
             ui.add_space(14.0);
             ui.label(RichText::new("音效板").size(15.0).strong().color(p.text));
@@ -196,29 +197,24 @@ impl MusicListApp {
                     .size(11.5)
                     .color(p.text_tertiary),
             );
-        });
-        ui.add_space(6.0);
-        // 翻页控件 + 停止全部
-        ui.horizontal(|ui| {
-            ui.add_space(14.0);
-            let prev = icon_button(ui, Icon::ChevronUp, 24.0, &p, false, "上一页（↑ / 滚轮上）");
-            ui.label(
-                RichText::new(format!("{}/{}", page + 1, pages))
-                    .size(12.0)
-                    .color(p.text_secondary)
-                    .monospace(),
-            );
-            let next = icon_button(ui, Icon::ChevronDown, 24.0, &p, false, "下一页（↓ / 滚轮下）");
-            if prev.clicked() {
-                actions.push(SbPanelAction::PrevPage);
-            }
-            if next.clicked() {
-                actions.push(SbPanelAction::NextPage);
-            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(10.0);
                 if btn_small(ui, "停止全部", &p).clicked() {
                     actions.push(SbPanelAction::StopAll);
+                }
+                let next = icon_button(ui, Icon::ChevronDown, 24.0, &p, false, "下一页（↓ / 滚轮下）");
+                ui.label(
+                    RichText::new(format!("{}/{}", page + 1, pages))
+                        .size(12.0)
+                        .color(p.text_secondary)
+                        .monospace(),
+                );
+                let prev = icon_button(ui, Icon::ChevronUp, 24.0, &p, false, "上一页（↑ / 滚轮上）");
+                if prev.clicked() {
+                    actions.push(SbPanelAction::PrevPage);
+                }
+                if next.clicked() {
+                    actions.push(SbPanelAction::NextPage);
                 }
             });
         });
@@ -234,7 +230,7 @@ impl MusicListApp {
         });
         ui.add_space(8.0);
         hline(ui, &p);
-        ui.add_space(10.0);
+        ui.add_space(8.0);
 
         let mut slot_rects: Vec<(usize, Rect)> = Vec::new();
         ui.horizontal(|ui| {
@@ -459,7 +455,7 @@ impl MusicListApp {
                         });
                         // 音效压低音乐（闪避）
                         if toggle(ui, &mut duck_enabled, "播放音效时压低音乐", &p)
-                            .on_hover_text("音效响起时自动降低音乐通道音量，音效结束后恢复")
+                            .on_hover_text("音效响起时自动降低音乐通道音量，音效结束后恢复；手动闪避可使用底栏「闪避」按钮或按住左/右 Alt")
                             .changed()
                         {
                             duck_changed = true;

@@ -67,6 +67,8 @@ struct EngineInner {
     master_eq_gain: AtomicU32,
     /// 音效播放时自动压低音乐音量
     auto_duck: AtomicBool,
+    /// 手动闪避（底栏按钮或按住左/右 Alt），与音效闪避使用同一幅度但独立触发
+    manual_duck: AtomicBool,
     duck_gain: AtomicU32,
     /// 自动音量压制（限幅器）
     limiter_enabled: AtomicBool,
@@ -127,9 +129,10 @@ impl CallbackCtx {
         let rate = inner.sample_rate as f32;
         let t = &mut self.tmp;
 
-        // 音效播放时自动压低音乐音量（ducking）
+        // 音效播放时自动压低音乐音量（ducking）；手动闪避按钮/Alt 使用同一幅度独立触发
         let sfx_active = mixer.sfx.iter().any(|t| !t.is_finished());
-        if inner.auto_duck.load(Ordering::Relaxed) && sfx_active {
+        let manual_duck = inner.manual_duck.load(Ordering::Relaxed);
+        if manual_duck || (inner.auto_duck.load(Ordering::Relaxed) && sfx_active) {
             music_target *= load_f32(&inner.duck_gain);
         }
 
@@ -322,6 +325,7 @@ impl AudioEngine {
             master_eq_active: AtomicBool::new(false),
             master_eq_gain: AtomicU32::new(1.0f32.to_bits()),
             auto_duck: AtomicBool::new(true),
+            manual_duck: AtomicBool::new(false),
             duck_gain: AtomicU32::new(0.4f32.to_bits()),
             limiter_enabled: AtomicBool::new(true),
             limiter_threshold: AtomicU32::new(db_to_lin(-1.0).to_bits()),
@@ -392,6 +396,11 @@ impl AudioEngine {
         self.inner.limiter_enabled.store(enabled, Ordering::Relaxed);
         let threshold = db_to_lin(threshold_db.clamp(-24.0, 0.0));
         store_f32(&self.inner.limiter_threshold, threshold);
+    }
+
+    /// 设置手动闪避（独立于音效触发的闪避，使用相同的闪避幅度）
+    pub fn set_manual_duck(&self, active: bool) {
+        self.inner.manual_duck.store(active, Ordering::Relaxed);
     }
 
     /// 开始播放音乐（替换当前音乐通道，旧曲目短暂淡出）

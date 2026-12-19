@@ -247,6 +247,9 @@ pub struct MusicListApp {
     /// 退出确认状态
     pub allow_close: bool,
     pub request_close: bool,
+    /// 手动闪避（底栏按钮切换 / 按住左·右 Alt 临时触发）
+    pub manual_duck: bool,
+    pub duck_held_alt: bool,
     /// 上次捕获的窗口位置与大小（用于记忆）
     pub window_pos: Option<[f32; 2]>,
     pub window_size: Option<[f32; 2]>,
@@ -367,6 +370,8 @@ impl MusicListApp {
             mem_bytes,
             allow_close: false,
             request_close: false,
+            manual_duck: false,
+            duck_held_alt: false,
             window_pos: None,
             window_size: None,
             debug_shot: DebugShot {
@@ -1645,6 +1650,7 @@ impl MusicListApp {
 
     fn poll_engine(&mut self) {
         if let Some(engine) = &self.engine {
+            engine.set_manual_duck(self.manual_duck || self.duck_held_alt);
             self.controller.poll(Some(engine), &self.data);
             self.music_status = engine.music_status();
             self.sfx_playing = engine.sfx_playing();
@@ -2239,6 +2245,13 @@ impl MusicListApp {
                         if next.clicked() {
                             self.controller.next(self.engine.as_ref(), &self.data);
                         }
+                        let duck_active = self.manual_duck || self.duck_held_alt;
+                        if duck_button(ui, &p, duck_active)
+                            .on_hover_text("手动闪避：压低音乐音量（快捷键：按住左 / 右 Alt）")
+                            .clicked()
+                        {
+                            self.manual_duck = !self.manual_duck;
+                        }
                         ui.add_space(8.0);
                         let title = if let Some(now) = &self.controller.now {
                             let mut t = now.title.clone();
@@ -2554,6 +2567,7 @@ impl MusicListApp {
                 engine.set_sfx_volume(self.data.settings.sfx_volume);
                 engine.set_master_eq(&self.data.settings.master_eq);
                 engine.set_auto_duck(self.data.settings.auto_duck, self.data.settings.duck_amount);
+                engine.set_manual_duck(self.manual_duck || self.duck_held_alt);
                 engine.set_limiter(
                     self.data.settings.auto_limit,
                     self.data.settings.limit_threshold_db,
@@ -3680,6 +3694,41 @@ fn mode_card(
     resp.clicked()
 }
 
+/// 底栏手动闪避按钮（激活时高亮；按住左/右 Alt 也会同步高亮）
+fn duck_button(ui: &mut Ui, p: &Palette, active: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(58.0, 28.0), Sense::click());
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let painter = ui.painter();
+    let bg = if active {
+        p.selection
+    } else if pressed {
+        p.pressed
+    } else if hovered {
+        p.tile_hover
+    } else {
+        p.tile_bg
+    };
+    painter.rect_filled(rect, CornerRadius::same(6), bg);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(
+            if active { 1.5_f32 } else { 1.0_f32 },
+            if active { p.accent } else { p.border },
+        ),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "闪避",
+        FontId::proportional(12.5),
+        if active { p.accent } else { p.text },
+    );
+    resp
+}
+
 fn fmt_mem(bytes: u64) -> String {
     if bytes >= 1024 * 1024 * 1024 {
         format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
@@ -3704,6 +3753,9 @@ impl App for MusicListApp {
                 }
             }
         }
+
+        // 按住左 / 右 Alt 时临时闪避（与音效闪避同幅度）
+        self.duck_held_alt = ctx.input(|i| i.modifiers.alt);
 
         // 项目模式下关闭窗口时给出退出确认
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
