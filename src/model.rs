@@ -317,6 +317,51 @@ impl CueColor {
     }
 }
 
+/// 闪避侧链源（P1-M7）：由音效电平触发、手动触发，或两者都可用
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DuckSidechain {
+    /// 音效自动触发 + 手动（底栏按钮 / Alt）
+    #[default]
+    Both,
+    /// 仅音效自动触发
+    Sfx,
+    /// 仅手动
+    Manual,
+}
+
+impl DuckSidechain {
+    pub const ALL: [DuckSidechain; 3] = [
+        DuckSidechain::Both,
+        DuckSidechain::Sfx,
+        DuckSidechain::Manual,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DuckSidechain::Both => "音效 + 手动",
+            DuckSidechain::Sfx => "仅音效侧链",
+            DuckSidechain::Manual => "仅手动",
+        }
+    }
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            DuckSidechain::Both => 0,
+            DuckSidechain::Sfx => 1,
+            DuckSidechain::Manual => 2,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => DuckSidechain::Sfx,
+            2 => DuckSidechain::Manual,
+            _ => DuckSidechain::Both,
+        }
+    }
+}
+
 /// 自动下一首三态模式（P1-M6）
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -459,6 +504,15 @@ pub struct TrackItem {
     /// Cue 备注（主持提示等）
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub cue_notes: String,
+    /// 单曲按钮绑定（如 "F1"、"Ctrl+Shift+K"；None 未绑定）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<String>,
+    /// ReplayGain 曲目标签增益（dB，探测元数据时解析）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_gain_db: Option<f32>,
+    /// ReplayGain 峰值（线性 0..1，用于放大时的峰值保护）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_peak: Option<f32>,
 }
 
 impl TrackItem {
@@ -493,6 +547,9 @@ impl TrackItem {
             sfx_route: SfxRoute::Sfx,
             cue_color: CueColor::None,
             cue_notes: String::new(),
+            hotkey: None,
+            replay_gain_db: None,
+            replay_peak: None,
         }
     }
 
@@ -949,6 +1006,33 @@ pub struct AppSettings {
     /// 手动闪避触发方式（长按 / 短按切换）
     #[serde(default)]
     pub duck_mode: DuckMode,
+    /// 闪避侧链触发阈值（dB，音效电平超过该值才自动闪避）
+    #[serde(default = "default_duck_threshold_db")]
+    pub duck_threshold_db: f32,
+    /// 闪避进入时间（ms）
+    #[serde(default = "default_duck_attack_ms")]
+    pub duck_attack_ms: f32,
+    /// 闪避恢复时间（ms）
+    #[serde(default = "default_duck_release_ms")]
+    pub duck_release_ms: f32,
+    /// 闪避保持时间（ms，触发消失后继续保持压低）
+    #[serde(default)]
+    pub duck_hold_ms: f32,
+    /// 闪避侧链源（音效 / 手动 / 两者）
+    #[serde(default)]
+    pub duck_sidechain: DuckSidechain,
+    /// 限幅器启动时间（ms，0 = 瞬时压制）
+    #[serde(default)]
+    pub limiter_attack_ms: f32,
+    /// 限幅器释放时间（ms）
+    #[serde(default = "default_limiter_release_ms")]
+    pub limiter_release_ms: f32,
+    /// 电平表峰值保持时间（ms）
+    #[serde(default = "default_peak_hold_ms")]
+    pub meter_peak_hold_ms: f32,
+    /// 播放器模式启用 ReplayGain（读取曲目增益标签并做峰值保护）
+    #[serde(default)]
+    pub replay_gain_enabled: bool,
     /// 上次关闭时的窗口位置（外框左上角，逻辑点）
     #[serde(default)]
     pub window_pos: Option<[f32; 2]>,
@@ -1011,6 +1095,26 @@ fn default_duck_amount() -> f32 {
     0.6
 }
 
+fn default_duck_threshold_db() -> f32 {
+    -60.0
+}
+
+fn default_duck_attack_ms() -> f32 {
+    80.0
+}
+
+fn default_duck_release_ms() -> f32 {
+    350.0
+}
+
+fn default_limiter_release_ms() -> f32 {
+    50.0
+}
+
+fn default_peak_hold_ms() -> f32 {
+    1200.0
+}
+
 fn default_limit_db() -> f32 {
     -1.0
 }
@@ -1053,6 +1157,15 @@ impl Default for AppSettings {
             auto_limit: true,
             limit_threshold_db: default_limit_db(),
             duck_mode: DuckMode::Toggle,
+            duck_threshold_db: default_duck_threshold_db(),
+            duck_attack_ms: default_duck_attack_ms(),
+            duck_release_ms: default_duck_release_ms(),
+            duck_hold_ms: 0.0,
+            duck_sidechain: DuckSidechain::Both,
+            limiter_attack_ms: 0.0,
+            limiter_release_ms: default_limiter_release_ms(),
+            meter_peak_hold_ms: default_peak_hold_ms(),
+            replay_gain_enabled: false,
             window_pos: None,
             window_size: None,
             window_maximized: false,
@@ -1276,6 +1389,46 @@ mod tests {
             data.projects[0].programs[0].resolve_auto_next(0),
             Some((true, AutoNextSource::List))
         );
+        // 单曲按钮绑定 / ReplayGain 字段默认
+        assert_eq!(t.hotkey, None);
+        assert_eq!(t.replay_gain_db, None);
+        assert_eq!(t.replay_peak, None);
+        assert!(!data.settings.replay_gain_enabled);
+        // P1-M7 音频参数默认值
+        assert!((data.settings.duck_threshold_db + 60.0).abs() < 1e-6);
+        assert!((data.settings.duck_attack_ms - 80.0).abs() < 1e-6);
+        assert!((data.settings.duck_release_ms - 350.0).abs() < 1e-6);
+        assert!((data.settings.duck_hold_ms - 0.0).abs() < 1e-6);
+        assert_eq!(data.settings.duck_sidechain, DuckSidechain::Both);
+        assert!((data.settings.limiter_attack_ms - 0.0).abs() < 1e-6);
+        assert!((data.settings.limiter_release_ms - 50.0).abs() < 1e-6);
+        assert!((data.settings.meter_peak_hold_ms - 1200.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn track_hotkey_and_replay_gain_serde_roundtrip() {
+        let mut t = TrackItem::new(7, PathBuf::from("song.flac"));
+        t.hotkey = Some("F6".into());
+        t.replay_gain_db = Some(-6.25);
+        t.replay_peak = Some(0.987);
+        let json = serde_json::to_string(&t).unwrap();
+        assert!(json.contains("\"hotkey\":\"F6\""));
+        assert!(json.contains("\"replay_gain_db\":-6.25"));
+        let back: TrackItem = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, t);
+        // 旧数据缺字段时 None
+        let old: TrackItem =
+            serde_json::from_str(r#"{"id":1,"title":"a","path":"a.wav"}"#).unwrap();
+        assert_eq!(old.hotkey, None);
+        assert_eq!(old.replay_gain_db, None);
+        // 侧链源序列化名称
+        let mut d = AppData::default();
+        d.settings.duck_sidechain = DuckSidechain::Sfx;
+        let s = serde_json::to_string(&d).unwrap();
+        assert!(s.contains("\"duck_sidechain\":\"sfx\""));
+        let d2: AppData = serde_json::from_str(&s).unwrap();
+        assert_eq!(d2.settings.duck_sidechain, DuckSidechain::Sfx);
+        assert_eq!(DuckSidechain::from_u8(2), DuckSidechain::Manual);
     }
 
     #[test]

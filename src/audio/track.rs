@@ -41,7 +41,7 @@ impl TrackParams {
         } else {
             0.0
         };
-        let gain = db_to_lin(item.gain_db.clamp(-24.0, 12.0) + preamp);
+        let gain = db_to_lin(item.gain_db.clamp(-48.0, 24.0) + preamp);
         let eq = if item.eq.enabled {
             EqCoeffs::design(&item.eq.bands_db, sample_rate)
         } else {

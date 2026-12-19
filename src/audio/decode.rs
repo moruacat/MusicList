@@ -30,6 +30,32 @@ pub struct FileMeta {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    /// ReplayGain 曲目增益（dB，优先 Track 标签，回退 Album 标签）
+    pub replay_gain_db: Option<f32>,
+    /// ReplayGain 峰值（线性 0..1，用于峰值保护）
+    pub replay_peak: Option<f32>,
+}
+
+/// 解析 ReplayGain 标签值：字符串如 "-6.3 dB" / "0.985"，或数值标签
+fn tag_f32(v: &Value) -> Option<f32> {
+    match v {
+        Value::String(s) => {
+            let t = s.trim();
+            let t = t
+                .strip_suffix("dB")
+                .or_else(|| t.strip_suffix("db"))
+                .unwrap_or(t)
+                .trim();
+            t.split(|c: char| c.is_whitespace() || c == ',')
+                .next()?
+                .parse::<f32>()
+                .ok()
+        }
+        Value::Float(f) => Some(*f as f32),
+        Value::SignedInt(i) => Some(*i as f32),
+        Value::UnsignedInt(u) => Some(*u as f32),
+        _ => None,
+    }
 }
 
 fn hint_for(path: &Path) -> Hint {
@@ -80,8 +106,27 @@ pub fn probe_meta(path: &Path) -> Result<FileMeta, String> {
     let mut title = None;
     let mut artist = None;
     let mut album = None;
+    let mut rg_track: Option<f32> = None;
+    let mut rg_album: Option<f32> = None;
+    let mut rg_peak: Option<f32> = None;
     if let Some(rev) = format.metadata().current() {
         for tag in rev.tags() {
+            // ReplayGain 数值标签先处理（可能以字符串或数值形式保存）
+            match tag.std_key {
+                Some(StandardTagKey::ReplayGainTrackGain) if rg_track.is_none() => {
+                    rg_track = tag_f32(&tag.value);
+                }
+                Some(StandardTagKey::ReplayGainAlbumGain) if rg_album.is_none() => {
+                    rg_album = tag_f32(&tag.value);
+                }
+                Some(StandardTagKey::ReplayGainTrackPeak) if rg_peak.is_none() => {
+                    rg_peak = tag_f32(&tag.value);
+                }
+                Some(StandardTagKey::ReplayGainAlbumPeak) if rg_peak.is_none() => {
+                    rg_peak = tag_f32(&tag.value);
+                }
+                _ => {}
+            }
             let text = match &tag.value {
                 Value::String(s) => s.trim().to_string(),
                 _ => continue,
@@ -102,6 +147,8 @@ pub fn probe_meta(path: &Path) -> Result<FileMeta, String> {
         title: title.filter(|s| !s.is_empty()),
         artist: artist.filter(|s| !s.is_empty()),
         album: album.filter(|s| !s.is_empty()),
+        replay_gain_db: rg_track.or(rg_album),
+        replay_peak: rg_peak.filter(|p| *p > 0.0),
     })
 }
 
@@ -252,6 +299,23 @@ pub fn to_stereo(samples: &[f32], channels: u16, out: &mut Vec<[f32; 2]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replay_gain_tag_parsing() {
+        assert_eq!(
+            tag_f32(&Value::String("-6.3 dB".into())),
+            Some(-6.3)
+        );
+        assert_eq!(
+            tag_f32(&Value::String(" 2.5dB ".into())),
+            Some(2.5)
+        );
+        assert_eq!(tag_f32(&Value::String("0.985".into())), Some(0.985));
+        assert_eq!(tag_f32(&Value::Float(-4.5)), Some(-4.5));
+        assert_eq!(tag_f32(&Value::SignedInt(3)), Some(3.0));
+        assert_eq!(tag_f32(&Value::String("N/A".into())), None);
+        assert_eq!(tag_f32(&Value::Flag), None);
+    }
 
     #[test]
     fn extension_check() {

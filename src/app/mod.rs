@@ -108,6 +108,8 @@ pub enum HotkeyTarget {
     RegionStart,
     RegionEnd,
     Program { project_id: u64, program_id: u64 },
+    /// 单曲按钮绑定（属性面板）
+    Track(u64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -344,6 +346,14 @@ pub struct MusicListApp {
     pub manual_duck: bool,
     pub duck_held_alt: bool,
     pub duck_button_held: bool,
+    /// 闪避试听截止时间（设置页「试听闪避」）
+    pub duck_preview_until: Option<Instant>,
+    /// 快速序号播放：按住 Ctrl 输入数字，Enter 或松开 Ctrl 播放，Shift/Esc 取消
+    quick_index_input: String,
+    quick_index_ctrl_was_down: bool,
+    quick_index_cancelled: bool,
+    /// 设备列表自动刷新节流
+    audio_devices_checked: Instant,
     /// 上次捕获的窗口位置与大小（用于记忆）
     pub window_pos: Option<[f32; 2]>,
     pub window_size: Option<[f32; 2]>,
@@ -354,6 +364,13 @@ pub struct MusicListApp {
     pub meter_music: f32,
     pub meter_sfx: f32,
     pub meter_peak: f32,
+    pub meter_music_peak: f32,
+    pub meter_sfx_peak: f32,
+    meter_peak_at: Instant,
+    meter_music_peak_at: Instant,
+    meter_sfx_peak_at: Instant,
+    /// 限幅器当前增益衰减（dB，诊断面板 GR 显示）
+    pub limiter_gr: f32,
     pub meter_clip_until: Option<Instant>,
     last_clip_seq: u64,
     pub time_display_mode: u8,
@@ -421,7 +438,18 @@ impl MusicListApp {
             );
             e.set_master_eq(&data.settings.master_eq);
             e.set_auto_duck(data.settings.auto_duck, data.settings.duck_amount);
+            e.set_duck_shape(
+                data.settings.duck_threshold_db,
+                data.settings.duck_attack_ms,
+                data.settings.duck_release_ms,
+                data.settings.duck_hold_ms,
+                data.settings.duck_sidechain,
+            );
             e.set_limiter(data.settings.auto_limit, data.settings.limit_threshold_db);
+            e.set_limiter_shape(
+                data.settings.limiter_attack_ms,
+                data.settings.limiter_release_ms,
+            );
         }
         let selected_project = data
             .settings
@@ -537,6 +565,11 @@ impl MusicListApp {
             manual_duck: false,
             duck_held_alt: false,
             duck_button_held: false,
+            duck_preview_until: None,
+            quick_index_input: String::new(),
+            quick_index_ctrl_was_down: false,
+            quick_index_cancelled: false,
+            audio_devices_checked: Instant::now(),
             window_pos: None,
             window_size: None,
             window_maximized: false,
@@ -545,6 +578,12 @@ impl MusicListApp {
             meter_music: 0.0,
             meter_sfx: 0.0,
             meter_peak: 0.0,
+            meter_music_peak: 0.0,
+            meter_sfx_peak: 0.0,
+            meter_peak_at: Instant::now(),
+            meter_music_peak_at: Instant::now(),
+            meter_sfx_peak_at: Instant::now(),
+            limiter_gr: 0.0,
             meter_clip_until: None,
             last_clip_seq: 0,
             time_display_mode: 0,
@@ -1497,21 +1536,40 @@ impl MusicListApp {
 
     pub fn sync_duck(&self) {
         if let Some(e) = &self.engine {
-            e.set_auto_duck(self.data.settings.auto_duck, self.data.settings.duck_amount);
+            let s = &self.data.settings;
+            e.set_auto_duck(s.auto_duck, s.duck_amount);
+            e.set_duck_shape(
+                s.duck_threshold_db,
+                s.duck_attack_ms,
+                s.duck_release_ms,
+                s.duck_hold_ms,
+                s.duck_sidechain,
+            );
         }
     }
 
     pub fn sync_limiter(&self) {
         if let Some(e) = &self.engine {
-            e.set_limiter(
-                self.data.settings.auto_limit,
-                self.data.settings.limit_threshold_db,
-            );
+            let s = &self.data.settings;
+            e.set_limiter(s.auto_limit, s.limit_threshold_db);
+            e.set_limiter_shape(s.limiter_attack_ms, s.limiter_release_ms);
         }
     }
 
-    /// 当前手动闪避是否生效
+    /// 触发闪避试听（约 1.2 秒）
+    pub fn trigger_duck_preview(&mut self) {
+        self.duck_preview_until = Some(Instant::now() + Duration::from_millis(1200));
+    }
+
+    /// 当前手动闪避是否生效（含设置页试听）
     pub fn duck_active(&self) -> bool {
+        if self
+            .duck_preview_until
+            .map(|t| Instant::now() < t)
+            .unwrap_or(false)
+        {
+            return true;
+        }
         match self.data.settings.duck_mode {
             DuckMode::Hold => self.duck_button_held || self.duck_held_alt,
             DuckMode::Toggle => self.manual_duck,
@@ -2775,10 +2833,33 @@ impl MusicListApp {
             self.meter_r += (m.right - self.meter_r) * 0.35;
             self.meter_music += (m.music - self.meter_music) * 0.35;
             self.meter_sfx += (m.sfx - self.meter_sfx) * 0.35;
-            self.meter_peak = (self.meter_peak * 0.985).max(m.left).max(m.right);
+            self.limiter_gr = m.limiter_gr;
+            let now = Instant::now();
+            let hold = self.data.settings.meter_peak_hold_ms;
+            update_meter_peak(
+                &mut self.meter_peak,
+                &mut self.meter_peak_at,
+                m.left.max(m.right),
+                now,
+                hold,
+            );
+            update_meter_peak(
+                &mut self.meter_music_peak,
+                &mut self.meter_music_peak_at,
+                m.music,
+                now,
+                hold,
+            );
+            update_meter_peak(
+                &mut self.meter_sfx_peak,
+                &mut self.meter_sfx_peak_at,
+                m.sfx,
+                now,
+                hold,
+            );
             if m.clip_seq != self.last_clip_seq {
                 self.last_clip_seq = m.clip_seq;
-                self.meter_clip_until = Some(Instant::now() + Duration::from_millis(1500));
+                self.meter_clip_until = Some(now + Duration::from_millis(1500));
             }
         } else {
             self.music_status = None;
@@ -2788,6 +2869,9 @@ impl MusicListApp {
             self.meter_music = 0.0;
             self.meter_sfx = 0.0;
             self.meter_peak = 0.0;
+            self.meter_music_peak = 0.0;
+            self.meter_sfx_peak = 0.0;
+            self.limiter_gr = 0.0;
         }
         if let Some(err) = self.controller.last_error.take() {
             self.show_toast(ToastKind::Error, err);
@@ -2795,6 +2879,16 @@ impl MusicListApp {
     }
 
     fn poll_background(&mut self) {
+        // 设备热插拔：诊断/设备弹窗打开时每 2 秒刷新一次设备列表
+        if self.show_device_popup
+            && self.audio_devices_checked.elapsed() > Duration::from_secs(2)
+        {
+            self.audio_devices_checked = Instant::now();
+            let list = AudioEngine::list_devices();
+            if list != self.audio_devices {
+                self.audio_devices = list;
+            }
+        }
         // 音乐库扫描消息
         let mut scan_msgs = Vec::new();
         if let Some(rx) = &self.scan.rx {
@@ -2851,6 +2945,12 @@ impl MusicListApp {
                         if let Some(album) = msg.album {
                             t.album = album;
                         }
+                    }
+                    if msg.replay_gain_db.is_some() {
+                        t.replay_gain_db = msg.replay_gain_db;
+                    }
+                    if msg.replay_peak.is_some() {
+                        t.replay_peak = msg.replay_peak;
                     }
                 }
             }
@@ -3086,6 +3186,37 @@ impl MusicListApp {
     }
 
     pub fn apply_hotkey_binding(&mut self, target: &HotkeyTarget, binding: String) {
+        if let HotkeyTarget::Track(track_id) = target {
+            let id = *track_id;
+            if !binding.trim().is_empty() {
+                if let Err(e) = hotkeys::validate_track_binding(&self.data, &binding, id) {
+                    self.show_toast(ToastKind::Error, e);
+                    return;
+                }
+            }
+            let title = self
+                .data
+                .find_track(id)
+                .map(|t| t.title.clone())
+                .unwrap_or_default();
+            if let Some(t) = self.data.find_track_mut(id) {
+                t.hotkey = if binding.trim().is_empty() {
+                    None
+                } else {
+                    Some(binding.clone())
+                };
+            }
+            self.mark_dirty();
+            if binding.trim().is_empty() {
+                self.show_toast(ToastKind::Info, format!("已清除「{title}」的按钮绑定"));
+            } else {
+                self.show_toast(
+                    ToastKind::Success,
+                    format!("已为「{title}」绑定 {binding}"),
+                );
+            }
+            return;
+        }
         match target {
             HotkeyTarget::PlayPause => self.data.settings.hotkeys.play_pause = binding,
             HotkeyTarget::Stop => self.data.settings.hotkeys.stop = binding,
@@ -3112,6 +3243,7 @@ impl MusicListApp {
                     };
                 }
             }
+            HotkeyTarget::Track(_) => {}
         }
         self.mark_dirty();
     }
@@ -3315,6 +3447,8 @@ impl MusicListApp {
                     self.handle_sfx_number_keys(ctx);
                 }
             }
+            // 单曲按钮绑定（属性面板配置；不与设置快捷键冲突）
+            self.handle_track_hotkeys(ctx);
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.show_settings {
@@ -3330,6 +3464,356 @@ impl MusicListApp {
                 self.open_project = None;
             } else {
                 self.clear_selection();
+            }
+        }
+    }
+
+    // ---------- 快速序号播放 / 单曲按钮绑定 ----------
+
+    /// 当前列表（项目播放列表 / 播放器队列）的序列表述：(总长度, 第 n 首 (从 1 起) 的索引与标题)
+    fn quick_index_lookup(&self, n: usize) -> (usize, Option<(usize, String)>) {
+        match self.mode {
+            AppMode::Project => {
+                let prog = self.current_program();
+                let len = prog.map(|g| g.playlist.len()).unwrap_or(0);
+                let hit = if n >= 1 && n <= len {
+                    prog.and_then(|g| g.playlist.get(n - 1))
+                        .map(|t| (n - 1, t.title.clone()))
+                } else {
+                    None
+                };
+                (len, hit)
+            }
+            AppMode::Player => {
+                let len = self.data.player.queue.len();
+                let hit = if n >= 1 && n <= len {
+                    self.data
+                        .player
+                        .queue
+                        .get(n - 1)
+                        .map(|t| (n - 1, t.title.clone()))
+                } else {
+                    None
+                };
+                (len, hit)
+            }
+            AppMode::Home => (0, None),
+        }
+    }
+
+    /// 提交快速序号输入：按当前模式播放对应曲目
+    fn commit_quick_index(&mut self) {
+        let text = std::mem::take(&mut self.quick_index_input);
+        let Ok(n) = text.parse::<usize>() else {
+            self.show_toast(ToastKind::Info, "请输入有效的序号");
+            return;
+        };
+        if n == 0 {
+            self.show_toast(ToastKind::Info, "序号从 1 开始");
+            return;
+        }
+        let (len, hit) = self.quick_index_lookup(n);
+        let Some((idx, title)) = hit else {
+            self.show_toast(
+                ToastKind::Error,
+                format!("序号 {n} 超出范围（当前共 {len} 首）"),
+            );
+            return;
+        };
+        match self.mode {
+            AppMode::Project => {
+                if let (Some(pid), Some(gid)) = (self.selected_project, self.selected_program) {
+                    if let Some(id) = self
+                        .data
+                        .program(pid, gid)
+                        .and_then(|g| g.playlist.get(idx))
+                        .map(|t| t.id)
+                    {
+                        self.select_single(id);
+                    }
+                    self.controller.play_project(
+                        self.engine.as_ref(),
+                        &self.data,
+                        pid,
+                        gid,
+                        idx,
+                    );
+                }
+            }
+            AppMode::Player => {
+                if let Some(id) = self.data.player.queue.get(idx).map(|t| t.id) {
+                    self.select_single(id);
+                }
+                self.controller
+                    .play_player(self.engine.as_ref(), &self.data, idx);
+            }
+            AppMode::Home => {}
+        }
+        self.show_toast(ToastKind::Success, format!("▶ 第 {n} 首：{title}"));
+    }
+
+    /// 按住 Ctrl 输入序号：Enter 或松开 Ctrl 播放，Shift / Esc 取消（直到松开 Ctrl）
+    /// 返回 true 表示本帧由快速序号输入占用，应跳过其他全局快捷键
+    fn handle_quick_index(&mut self, ctx: &egui::Context) -> bool {
+        let (ctrl_down, shift_down, alt_down, esc, enter, backspace, focused, digits) =
+            ctx.input(|i| {
+            let ctrl = i.modifiers.ctrl || i.modifiers.command;
+            let shift = i.modifiers.shift;
+            let alt = i.modifiers.alt;
+            let esc = i.key_pressed(egui::Key::Escape);
+            let enter = i.key_pressed(egui::Key::Enter);
+            let backspace = i.key_pressed(egui::Key::Backspace);
+            let focused = i.focused;
+            let mut digits: Vec<char> = Vec::new();
+            if ctrl && !alt && !shift {
+                let keys = [
+                    (egui::Key::Num0, '0'),
+                    (egui::Key::Num1, '1'),
+                    (egui::Key::Num2, '2'),
+                    (egui::Key::Num3, '3'),
+                    (egui::Key::Num4, '4'),
+                    (egui::Key::Num5, '5'),
+                    (egui::Key::Num6, '6'),
+                    (egui::Key::Num7, '7'),
+                    (egui::Key::Num8, '8'),
+                    (egui::Key::Num9, '9'),
+                ];
+                for (k, ch) in keys {
+                    if i.key_pressed(k) {
+                        digits.push(ch);
+                    }
+                }
+            }
+            (ctrl, shift, alt, esc, enter, backspace, focused, digits)
+        });
+        // 窗口失去焦点（例如 Windows 的 Ctrl+Esc 会弹出开始菜单）：
+        // 立即取消并清空输入，绝不把修饰键丢失误判成「松开 Ctrl」而提交播放
+        if !focused {
+            let was_active = self.quick_index_ctrl_was_down
+                && (!self.quick_index_input.is_empty() || self.quick_index_cancelled);
+            self.quick_index_input.clear();
+            self.quick_index_ctrl_was_down = false;
+            self.quick_index_cancelled = false;
+            return was_active;
+        }
+        let blocked = !matches!(self.mode, AppMode::Project | AppMode::Player)
+            || self.dialog.is_some()
+            || self.confirm.is_some()
+            || self.new_project.is_some()
+            || self.open_project.is_some()
+            || self.recording.is_some()
+            || self.show_palette
+            || self.show_settings
+            || self.wave_editor.is_some()
+            || ctx.wants_keyboard_input();
+        if blocked {
+            self.quick_index_input.clear();
+            self.quick_index_ctrl_was_down = ctrl_down;
+            self.quick_index_cancelled = false;
+            return false;
+        }
+        // Shift / Backspace 优先取消（即使同一帧修饰键状态异常丢失 Ctrl，也不得误提交）。
+        // 说明：Windows 的 Ctrl+Esc 是系统保留组合键（会弹出开始菜单），因此提供 Backspace 作为替代，
+        // Esc 仍作为兼容判断（非 Windows 或系统未拦截时生效）。
+        if self.quick_index_ctrl_was_down
+            && !self.quick_index_cancelled
+            && !self.quick_index_input.is_empty()
+            && (shift_down || backspace || esc)
+        {
+            self.quick_index_input.clear();
+            self.quick_index_cancelled = true;
+            return true;
+        }
+        if self.quick_index_ctrl_was_down && self.quick_index_cancelled {
+            // 已取消：等待 Ctrl 松开后复位，期间不提交
+            if !ctrl_down {
+                self.quick_index_ctrl_was_down = false;
+                self.quick_index_cancelled = false;
+            }
+            return true;
+        }
+        if !ctrl_down || alt_down {
+            let commit = self.quick_index_ctrl_was_down
+                && !self.quick_index_cancelled
+                && !self.quick_index_input.is_empty()
+                && !alt_down;
+            let was_active = self.quick_index_ctrl_was_down
+                && (!self.quick_index_input.is_empty() || self.quick_index_cancelled);
+            self.quick_index_ctrl_was_down = false;
+            self.quick_index_cancelled = false;
+            if commit {
+                self.commit_quick_index();
+                return true;
+            }
+            if alt_down {
+                self.quick_index_input.clear();
+            }
+            return was_active;
+        }
+        // Ctrl 按下中
+        if !self.quick_index_ctrl_was_down {
+            self.quick_index_input.clear();
+            self.quick_index_cancelled = false;
+            self.quick_index_ctrl_was_down = true;
+        }
+        if self.quick_index_cancelled {
+            return true;
+        }
+        // Shift / Esc 取消输入（仅在有输入时取消，避免误伤普通 Ctrl 组合键）
+        if (shift_down || esc) && !self.quick_index_input.is_empty() {
+            self.quick_index_input.clear();
+            self.quick_index_cancelled = true;
+            return true;
+        }
+        let mut active = !self.quick_index_input.is_empty();
+        for ch in digits {
+            if self.quick_index_input.len() < 6 {
+                self.quick_index_input.push(ch);
+                active = true;
+            }
+        }
+        if enter && !self.quick_index_input.is_empty() {
+            self.commit_quick_index();
+            return true;
+        }
+        active
+    }
+
+    /// 快速序号输入浮层（顶部居中）
+    fn ui_quick_index_overlay(&mut self, ctx: &egui::Context) {
+        let show = self.quick_index_ctrl_was_down
+            && (!self.quick_index_input.is_empty() || self.quick_index_cancelled);
+        if !show {
+            return;
+        }
+        let p = self.p;
+        let cancelled = self.quick_index_cancelled;
+        let input = self.quick_index_input.clone();
+        let parsed = input.parse::<usize>().ok();
+        let mode_label = match self.mode {
+            AppMode::Project => "项目播放列表",
+            AppMode::Player => "播放队列",
+            AppMode::Home => "当前列表",
+        };
+        let preview = match parsed {
+            Some(n) if n >= 1 => {
+                let (len, hit) = self.quick_index_lookup(n);
+                match hit {
+                    Some((_, title)) => (format!("第 {n} 首 · {title}"), p.success),
+                    None => (format!("序号 {n} 超出范围（共 {len} 首）"), p.danger),
+                }
+            }
+            Some(_) => ("序号从 1 开始".to_string(), p.danger),
+            None => (format!("在「{mode_label}」中输入要播放的序号"), p.text_tertiary),
+        };
+        egui::Area::new(egui::Id::new("quick-index-overlay"))
+            .anchor(Align2::CENTER_TOP, [0.0, 64.0])
+            .order(egui::Order::Foreground)
+            .interactable(false)
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(p.card_bg)
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if cancelled { p.warning } else { p.accent },
+                    ))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(18, 12))
+                    .show(ui, |ui| {
+                        ui.set_min_width(300.0);
+                        ui.vertical_centered(|ui| {
+                            if cancelled {
+                                ui.label(
+                                    RichText::new("已取消输入 · 松开 Ctrl 后重新按住可再次输入")
+                                        .size(13.0)
+                                        .color(p.warning),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new(format!("快速播放 · {}", mode_label))
+                                        .size(11.0)
+                                        .color(p.text_tertiary),
+                                );
+                                ui.label(
+                                    RichText::new(format!("{input}▌"))
+                                        .size(26.0)
+                                        .strong()
+                                        .monospace()
+                                        .color(p.accent),
+                                );
+                                ui.label(
+                                    RichText::new(&preview.0)
+                                        .size(13.0)
+                                        .color(preview.1),
+                                );
+                                ui.label(
+                                    RichText::new("Enter 或松开 Ctrl 播放 · Shift / Backspace 取消")
+                                        .size(10.5)
+                                        .color(p.text_tertiary),
+                                );
+                            }
+                        });
+                    });
+            });
+    }
+
+    /// 处理属性面板配置的单曲按钮绑定（当前节目播放列表 / 播放器队列）
+    fn handle_track_hotkeys(&mut self, ctx: &egui::Context) {
+        if self.show_settings
+            || self.show_palette
+            || self.wave_editor.is_some()
+            || self.recording.is_some()
+            || self.dialog.is_some()
+            || self.confirm.is_some()
+            || self.new_project.is_some()
+            || self.open_project.is_some()
+        {
+            return;
+        }
+        if self.mode == AppMode::Project {
+            let (Some(pid), Some(gid)) = (self.selected_project, self.selected_program) else {
+                return;
+            };
+            let hit = self.data.program(pid, gid).and_then(|prog| {
+                prog.playlist.iter().enumerate().find_map(|(i, t)| {
+                    t.hotkey.as_deref().and_then(|b| {
+                        if hotkeys::is_pressed(ctx, b) {
+                            Some((i, t.id, t.title.clone()))
+                        } else {
+                            None
+                        }
+                    })
+                })
+            });
+            if let Some((idx, id, title)) = hit {
+                self.select_single(id);
+                self.controller
+                    .play_project(self.engine.as_ref(), &self.data, pid, gid, idx);
+                self.show_toast(ToastKind::Success, format!("快捷键播放：{title}"));
+            }
+            return;
+        }
+        if self.mode == AppMode::Player {
+            let hit = self
+                .data
+                .player
+                .queue
+                .iter()
+                .enumerate()
+                .find_map(|(i, t)| {
+                    t.hotkey.as_deref().and_then(|b| {
+                        if hotkeys::is_pressed(ctx, b) {
+                            Some((i, t.id, t.title.clone()))
+                        } else {
+                            None
+                        }
+                    })
+                });
+            if let Some((idx, id, title)) = hit {
+                self.select_single(id);
+                self.controller
+                    .play_player(self.engine.as_ref(), &self.data, idx);
+                self.show_toast(ToastKind::Success, format!("快捷键播放：{title}"));
             }
         }
     }
@@ -3872,7 +4356,7 @@ impl MusicListApp {
                         "音乐",
                         &mut music,
                         self.meter_music,
-                        0.0,
+                        self.meter_music_peak,
                         &mut music_muted,
                         Some(&mut music_solo),
                         None,
@@ -3892,7 +4376,7 @@ impl MusicListApp {
                         "音效",
                         &mut sfx,
                         self.meter_sfx,
-                        0.0,
+                        self.meter_sfx_peak,
                         &mut sfx_muted,
                         Some(&mut sfx_solo),
                         None,
@@ -4090,10 +4574,21 @@ impl MusicListApp {
                 );
                 engine.set_master_eq(&self.data.settings.master_eq);
                 engine.set_auto_duck(self.data.settings.auto_duck, self.data.settings.duck_amount);
+                engine.set_duck_shape(
+                    self.data.settings.duck_threshold_db,
+                    self.data.settings.duck_attack_ms,
+                    self.data.settings.duck_release_ms,
+                    self.data.settings.duck_hold_ms,
+                    self.data.settings.duck_sidechain,
+                );
                 engine.set_manual_duck(self.duck_active());
                 engine.set_limiter(
                     self.data.settings.auto_limit,
                     self.data.settings.limit_threshold_db,
+                );
+                engine.set_limiter_shape(
+                    self.data.settings.limiter_attack_ms,
+                    self.data.settings.limiter_release_ms,
                 );
                 let name = engine.device_name.clone();
                 self.engine = Some(engine);
@@ -4845,6 +5340,7 @@ impl MusicListApp {
         let p = self.p;
         let mut open = self.show_device_popup;
         let mut pick: Option<Option<String>> = None;
+        let mut retry_engine = false;
         let current = self.data.settings.audio_device.clone();
         let active_name = self.engine.as_ref().map(|e| e.device_name.clone());
         egui::Window::new("音频输出与诊断")
@@ -4894,20 +5390,40 @@ impl MusicListApp {
                         .size(11.5)
                         .color(p.text_secondary),
                     );
+                    let ch_text = match e.channels {
+                        1 => "单声道",
+                        2 => "立体声（左 / 右）",
+                        _ => "仅前 2 声道输出，其余声道静音",
+                    };
+                    ui.label(
+                        RichText::new(format!(
+                            "格式：{} · 通道映射：{} · 设备 {}",
+                            e.sample_format, ch_text, e.device_name
+                        ))
+                        .size(11.0)
+                        .color(p.text_tertiary),
+                    );
                     let buf_text = match e.buffer_frames {
                         Some(n) => {
                             let ms = n as f32 / e.sample_rate.max(1) as f32 * 1000.0;
-                            format!("缓冲：{} 帧（约 {:.1} ms）", n, ms)
+                            format!(
+                                "缓冲：{} 帧（约 {:.1} ms 单程输出缓冲，延迟随设备而定）",
+                                n, ms
+                            )
                         }
-                        None => "缓冲：设备默认".to_string(),
+                        None => "缓冲：设备默认（无法精确估算延迟；如出现爆音可在系统音频设置减小缓冲）"
+                            .to_string(),
                     };
-                    ui.label(RichText::new(buf_text).size(11.5).color(p.text_secondary));
+                    ui.label(RichText::new(buf_text).size(11.0).color(p.text_secondary));
                 } else if let Some(err) = &self.engine_error {
                     ui.label(
                         RichText::new(format!("音频引擎不可用：{err}"))
                             .size(11.5)
                             .color(p.danger),
                     );
+                    if btn_small(ui, "重试启动音频引擎", &p).clicked() {
+                        retry_engine = true;
+                    }
                 }
                 ui.add_space(4.0);
                 hline(ui, &p);
@@ -4915,39 +5431,81 @@ impl MusicListApp {
                 ui.label(RichText::new("诊断").size(12.0).strong().color(p.text_secondary));
                 ui.label(
                     RichText::new(format!(
-                        "CPU {:.1}% · 内存 {}",
+                        "CPU {:.1}% · 内存 {} · 削波指示 {}",
                         self.cpu_usage,
-                        fmt_mem(self.mem_bytes)
+                        fmt_mem(self.mem_bytes),
+                        if self
+                            .meter_clip_until
+                            .map(|t| Instant::now() < t)
+                            .unwrap_or(false)
+                        {
+                            "亮（实际削波）"
+                        } else {
+                            "灭"
+                        }
                     ))
-                    .size(11.5)
+                    .size(11.0)
                     .color(p.text_tertiary),
                 );
                 ui.label(
                     RichText::new(format!(
-                        "电平  音乐 {} · 音效 {} · 输出 L {} / R {}",
+                        "电平  音乐 {}（峰值 {}）· 音效 {}（峰值 {}）· 输出 L {} / R {}（保持峰值 {}）",
                         fmt_meter_db(self.meter_music),
+                        fmt_meter_db(self.meter_music_peak),
                         fmt_meter_db(self.meter_sfx),
+                        fmt_meter_db(self.meter_sfx_peak),
                         fmt_meter_db(self.meter_l),
-                        fmt_meter_db(self.meter_r)
+                        fmt_meter_db(self.meter_r),
+                        fmt_meter_db(self.meter_peak),
                     ))
-                    .size(11.5)
+                    .size(11.0)
                     .color(p.text_tertiary),
                 );
-                if self.data.settings.auto_limit {
-                    ui.label(
-                        RichText::new(format!(
-                            "自动压制（限幅）：开启 · 阈值 {:.1} dB",
-                            self.data.settings.limit_threshold_db
-                        ))
-                        .size(11.5)
+                let lim_txt = if self.data.settings.auto_limit {
+                    format!(
+                        "限幅器：开启 · 阈值 {:.1} dB · 启动 {:.1} ms / 释放 {:.0} ms · GR -{:.1} dB",
+                        self.data.settings.limit_threshold_db,
+                        self.data.settings.limiter_attack_ms,
+                        self.data.settings.limiter_release_ms,
+                        self.limiter_gr
+                    )
+                } else {
+                    "限幅器：关闭".to_string()
+                };
+                ui.label(RichText::new(lim_txt).size(11.0).color(p.text_tertiary));
+                ui.label(
+                    RichText::new(format!(
+                        "闪避：{} · 深度 {:.0}% · 阈值 {:.0} dB · 启动 {:.0} / 释放 {:.0} / 保持 {:.0} ms · {}",
+                        self.data.settings.duck_sidechain.label(),
+                        self.data.settings.duck_amount * 100.0,
+                        self.data.settings.duck_threshold_db,
+                        self.data.settings.duck_attack_ms,
+                        self.data.settings.duck_release_ms,
+                        self.data.settings.duck_hold_ms,
+                        if self.duck_active() {
+                            "手动压低中"
+                        } else {
+                            "手动未触发"
+                        }
+                    ))
+                    .size(11.0)
+                    .color(p.text_tertiary),
+                );
+                ui.label(
+                    RichText::new("设备列表每 2 秒自动刷新，支持热插拔；切换设备会停止当前播放。")
+                        .size(10.5)
                         .color(p.text_tertiary),
-                    );
-                }
+                );
                 if btn_small(ui, "刷新设备列表", &p).clicked() {
                     self.audio_devices = AudioEngine::list_devices();
                 }
             });
         self.show_device_popup = open;
+        if retry_engine {
+            let dev = self.data.settings.audio_device.clone();
+            self.switch_audio_device(dev);
+            self.show_device_popup = true;
+        }
         if let Some(dev) = pick {
             self.switch_audio_device(dev);
         }
@@ -5318,11 +5876,20 @@ impl MusicListApp {
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::symmetric(16, 10))
                     .show(ui, |ui| {
-                        ui.label(
-                            RichText::new("请按下要绑定的快捷键…（Esc 取消，Backspace 清除绑定）")
-                                .size(13.0)
-                                .color(p.accent),
-                        );
+                        let text = match &self.recording {
+                            Some(HotkeyTarget::Track(id)) => {
+                                let title = self
+                                    .data
+                                    .find_track(*id)
+                                    .map(|t| t.title.clone())
+                                    .unwrap_or_else(|| "曲目".into());
+                                format!(
+                                    "请为「{title}」按下绑定按键…（Esc 取消，Backspace 清除；主键盘 1-9 与已用快捷键不可用）"
+                                )
+                            }
+                            _ => "请按下要绑定的快捷键…（Esc 取消，Backspace 清除绑定）".to_string(),
+                        };
+                        ui.label(RichText::new(text).size(13.0).color(p.accent));
                     });
             });
     }
@@ -5933,6 +6500,21 @@ fn grid_slot_at(slots: &[(usize, Rect)], pos: egui::Pos2) -> usize {
     best.map(|(s, _)| s).unwrap_or(0)
 }
 
+/// 峰值保持：输入创新高立即刷新，否则保持 hold_ms 后按帧衰减
+fn update_meter_peak(peak: &mut f32, at: &mut Instant, input: f32, now: Instant, hold_ms: f32) {
+    if input >= *peak {
+        if input > *peak + 0.0001 || *peak <= 0.0001 {
+            *at = now;
+        }
+        *peak = input;
+    } else if now.duration_since(*at).as_secs_f32() * 1000.0 > hold_ms.clamp(50.0, 10000.0) {
+        *peak = (*peak * 0.96).max(input);
+        if *peak <= 0.0002 {
+            *peak = 0.0;
+        }
+    }
+}
+
 fn device_row(
     ui: &mut Ui,
     p: &Palette,
@@ -6482,7 +7064,12 @@ impl App for MusicListApp {
 
         // 快捷键录制优先处理
         let recording = self.handle_hotkey_recording(ctx);
-        if !recording {
+        let quick_active = if recording {
+            false
+        } else {
+            self.handle_quick_index(ctx)
+        };
+        if !recording && !quick_active {
             self.handle_shortcuts(ctx);
         }
         self.poll_engine();
@@ -6671,6 +7258,7 @@ impl App for MusicListApp {
         if self.recording.is_some() {
             self.ui_recording_overlay(ctx);
         }
+        self.ui_quick_index_overlay(ctx);
         if !self.data.settings.onboarded {
             self.ui_onboarding(ctx);
         }
@@ -6692,6 +7280,8 @@ impl App for MusicListApp {
             || self.scan.running
             || !self.sfx_states.is_empty()
             || self.controller.now.is_some()
+            || self.quick_index_ctrl_was_down
+            || self.duck_preview_until.is_some()
             || self.wave_editor.is_some()
             || self
                 .missing_dialog

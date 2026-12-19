@@ -5,7 +5,7 @@ use crate::app::integration;
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::{HotkeyTarget, MusicListApp, ToastKind};
-use crate::model::{DuckMode, ThemeMode};
+use crate::model::{DuckMode, DuckSidechain, ThemeMode};
 use crate::persist;
 use egui::{vec2, Align2, CornerRadius, RichText, Sense, Stroke, StrokeKind, Ui};
 
@@ -74,6 +74,10 @@ impl MusicListApp {
         let mut register_assoc = false;
         let mut unregister_assoc = false;
         let mut duck_mode_changed = false;
+        let mut duck_shape_changed = false;
+        let mut limiter_param_changed = false;
+        let mut replay_gain_changed = false;
+        let mut preview_duck = false;
         let mut pick_device: Option<Option<String>> = None;
         let mut new_recording: Option<HotkeyTarget> = None;
         let recording = self.recording.clone();
@@ -299,6 +303,216 @@ impl MusicListApp {
                 ui.label(
                     RichText::new("作用于底栏「闪避」按钮与左 / 右 Alt 快捷键；闪避幅度与音效压低音乐共用（项目属性 → 总控）。")
                         .size(11.5)
+                        .color(p.text_tertiary),
+                );
+                ui.add_space(12.0);
+                hline(ui, &p);
+                ui.add_space(10.0);
+
+                // 闪避参数化（P1-M7）
+                ui.label(RichText::new("闪避参数").size(13.0).strong().color(p.text));
+                ui.add_space(6.0);
+                setting_row(ui, &p, "侧链源", |ui| {
+                    let cur = self.data.settings.duck_sidechain;
+                    egui::ComboBox::from_id_salt("settings_duck_sidechain")
+                        .selected_text(RichText::new(cur.label()).size(12.0))
+                        .width(180.0)
+                        .show_ui(ui, |ui| {
+                            for sc in DuckSidechain::ALL {
+                                if ui.selectable_label(cur == sc, sc.label()).clicked() {
+                                    self.data.settings.duck_sidechain = sc;
+                                    duck_shape_changed = true;
+                                    ui.close_menu();
+                                }
+                            }
+                        });
+                });
+                ui.label(
+                    RichText::new("侧链源决定谁触发闪避：音效电平超过阈值自动压低，或手动按钮 / Alt 触发，或两者都可用。")
+                        .size(11.0)
+                        .color(p.text_tertiary),
+                );
+                setting_row(ui, &p, "侧链阈值", |ui| {
+                    if h_slider(
+                        ui,
+                        &mut self.data.settings.duck_threshold_db,
+                        -60.0,
+                        0.0,
+                        150.0,
+                        &p,
+                        p.accent,
+                    )
+                    .changed()
+                    {
+                        self.data.settings.duck_threshold_db =
+                            (self.data.settings.duck_threshold_db * 2.0).round() / 2.0;
+                        duck_shape_changed = true;
+                    }
+                    ui.add(
+                        egui::DragValue::new(&mut self.data.settings.duck_threshold_db)
+                            .range(-60.0..=0.0)
+                            .speed(0.5)
+                            .suffix(" dB")
+                            .fixed_decimals(1),
+                    )
+                    .on_hover_text("音效通道峰值超过该阈值才触发自动闪避（-60 dB 近似任何可闻音效）");
+                });
+                setting_row(ui, &p, "启动 / 释放", |ui| {
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut self.data.settings.duck_attack_ms)
+                                .range(5.0..=1000.0)
+                                .speed(2.0)
+                                .suffix(" ms")
+                                .fixed_decimals(0),
+                        )
+                        .on_hover_text("进入闪避的过渡时间（越短越果断，越长越柔和）")
+                        .changed()
+                    {
+                        duck_shape_changed = true;
+                    }
+                    ui.label(RichText::new("/").size(11.0).color(p.text_tertiary));
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut self.data.settings.duck_release_ms)
+                                .range(20.0..=3000.0)
+                                .speed(5.0)
+                                .suffix(" ms")
+                                .fixed_decimals(0),
+                        )
+                        .on_hover_text("音乐恢复音量的过渡时间")
+                        .changed()
+                    {
+                        duck_shape_changed = true;
+                    }
+                });
+                setting_row(ui, &p, "保持时间", |ui| {
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut self.data.settings.duck_hold_ms)
+                                .range(0.0..=2000.0)
+                                .speed(5.0)
+                                .suffix(" ms")
+                                .fixed_decimals(0),
+                        )
+                        .on_hover_text("触发消失后继续保持压低的时长（0 = 立即进入恢复）")
+                        .changed()
+                    {
+                        duck_shape_changed = true;
+                    }
+                    if btn_small(ui, "试听闪避 1.2s", &p)
+                        .on_hover_text("播放音乐时点击，立即压低音乐 1.2 秒以试听深度与启动/恢复时间")
+                        .clicked()
+                    {
+                        preview_duck = true;
+                    }
+                });
+                ui.add_space(10.0);
+                hline(ui, &p);
+                ui.add_space(10.0);
+
+                // 限幅器与电平表参数（P1-M7）
+                ui.label(RichText::new("限幅器 / 电平表").size(13.0).strong().color(p.text));
+                ui.add_space(6.0);
+                setting_row(ui, &p, "限幅阈值", |ui| {
+                    if h_slider(
+                        ui,
+                        &mut self.data.settings.limit_threshold_db,
+                        -12.0,
+                        0.0,
+                        150.0,
+                        &p,
+                        p.accent,
+                    )
+                    .changed()
+                    {
+                        self.data.settings.limit_threshold_db =
+                            (self.data.settings.limit_threshold_db * 2.0).round() / 2.0;
+                        limiter_param_changed = true;
+                    }
+                    ui.add(
+                        egui::DragValue::new(&mut self.data.settings.limit_threshold_db)
+                            .range(-12.0..=0.0)
+                            .speed(0.5)
+                            .suffix(" dB")
+                            .fixed_decimals(1),
+                    );
+                });
+                setting_row(ui, &p, "启动 / 释放", |ui| {
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut self.data.settings.limiter_attack_ms)
+                                .range(0.0..=100.0)
+                                .speed(0.5)
+                                .suffix(" ms")
+                                .fixed_decimals(1),
+                        )
+                        .on_hover_text("超阈值后压到阈值的时间；0 ms 为瞬时压制（推荐，可完全避免削波）")
+                        .changed()
+                    {
+                        limiter_param_changed = true;
+                    }
+                    ui.label(RichText::new("/").size(11.0).color(p.text_tertiary));
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut self.data.settings.limiter_release_ms)
+                                .range(10.0..=1000.0)
+                                .speed(5.0)
+                                .suffix(" ms")
+                                .fixed_decimals(0),
+                        )
+                        .on_hover_text("峰值回落后增益恢复到 1.0 的时间")
+                        .changed()
+                    {
+                        limiter_param_changed = true;
+                    }
+                });
+                setting_row(ui, &p, "峰值保持", |ui| {
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut self.data.settings.meter_peak_hold_ms)
+                                .range(200.0..=5000.0)
+                                .speed(50.0)
+                                .suffix(" ms")
+                                .fixed_decimals(0),
+                        )
+                        .on_hover_text("电平表峰值线保持时间，之后回落")
+                        .changed()
+                    {
+                        limiter_param_changed = true;
+                    }
+                    let gr = self.limiter_gr;
+                    let (txt, col) = if gr > 0.05 {
+                        (format!("限幅器工作中 · GR -{gr:.1} dB"), p.warning)
+                    } else if self.data.settings.auto_limit {
+                        ("限幅器待命（无衰减）".to_string(), p.text_tertiary)
+                    } else {
+                        ("限幅器已关闭".to_string(), p.text_tertiary)
+                    };
+                    ui.label(RichText::new(txt).size(11.5).color(col));
+                });
+                ui.label(
+                    RichText::new("削波指示按限幅之后的输出判定：限幅器正常工作时不会误亮；实际削波事件仍会点亮底栏红点。")
+                        .size(11.0)
+                        .color(p.text_tertiary),
+                );
+                ui.add_space(8.0);
+                setting_row(ui, &p, "ReplayGain", |ui| {
+                    if toggle(
+                        ui,
+                        &mut self.data.settings.replay_gain_enabled,
+                        "启用 ReplayGain（播放器模式）",
+                        &p,
+                    )
+                    .on_hover_text("读取曲目 ReplayGain 标签增益并按峰值保护应用到播放器队列；项目模式不受影响")
+                    .changed()
+                    {
+                        replay_gain_changed = true;
+                    }
+                });
+                ui.label(
+                    RichText::new("添加/扫描曲目时解析 ReplayGain 标签；开启后播放器队列按标签响度播放（项目模式保持原始增益）。")
+                        .size(11.0)
                         .color(p.text_tertiary),
                 );
                 ui.add_space(12.0);
@@ -539,6 +753,22 @@ impl MusicListApp {
         }
         if duck_mode_changed {
             self.mark_dirty();
+        }
+        if duck_shape_changed {
+            self.sync_duck();
+            self.mark_dirty();
+        }
+        if limiter_param_changed {
+            self.sync_limiter();
+            self.mark_dirty();
+        }
+        if replay_gain_changed {
+            self.controller
+                .refresh_params(self.engine.as_ref(), &self.data);
+            self.mark_dirty();
+        }
+        if preview_duck {
+            self.trigger_duck_preview();
         }
         if save_clicked {
             self.save_now();

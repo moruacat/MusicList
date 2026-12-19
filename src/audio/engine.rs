@@ -2,11 +2,11 @@
 
 use crate::audio::eq::EqCoeffs;
 use crate::audio::track::{db_to_lin, render_track, TrackRuntime};
-use crate::model::{EqSettings, SfxRoute, TrackItem};
+use crate::model::{DuckSidechain, EqSettings, SfxRoute, TrackItem};
 use arc_swap::ArcSwap;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 fn store_f32(a: &AtomicU32, v: f32) {
@@ -47,8 +47,10 @@ pub struct MeterLevels {
     pub right: f32,
     pub music: f32,
     pub sfx: f32,
-    /// 削波事件计数（增加表示触发过削波/限幅保护）
+    /// 削波事件计数（增加表示限幅后输出仍超过阈值，即真实削波）
     pub clip_seq: u64,
+    /// 限幅器当前增益衰减量（dB，>= 0，0 表示未动作）
+    pub limiter_gr: f32,
 }
 
 struct Mixer {
@@ -103,6 +105,16 @@ struct EngineInner {
     /// 自动音量压制（限幅器）
     limiter_enabled: AtomicBool,
     limiter_threshold: AtomicU32,
+    /// 限幅器启动 / 释放时间（ms）与当前增益衰减（dB）
+    limiter_attack_ms: AtomicU32,
+    limiter_release_ms: AtomicU32,
+    meter_limiter_gr: AtomicU32,
+    /// 闪避参数：侧链阈值（线性）、启动/释放/保持（ms）与侧链源
+    duck_threshold: AtomicU32,
+    duck_attack_ms: AtomicU32,
+    duck_release_ms: AtomicU32,
+    duck_hold_ms: AtomicU32,
+    duck_source: AtomicU8,
     /// 电平表（线性峰值）与削波事件计数
     meter_left: AtomicU32,
     meter_right: AtomicU32,
@@ -118,6 +130,8 @@ struct CallbackCtx {
     tmp: TmpBuffers,
     /// 限幅器当前增益（1.0 表示不衰减）
     limit_gain: f32,
+    /// 闪避保持剩余秒数（触发消失后继续保持压低）
+    duck_hold_left: f32,
 }
 
 struct TmpBuffers {
@@ -151,6 +165,7 @@ impl CallbackCtx {
             inner,
             tmp: TmpBuffers::new(),
             limit_gain: 1.0,
+            duck_hold_left: 0.0,
         }
     }
 
@@ -178,20 +193,32 @@ impl CallbackCtx {
             master_target = 0.0;
         }
 
-        // 音效播放时自动压低音乐音量（ducking）；手动闪避按钮/Alt 使用同一幅度独立触发
-        // 闪避音量过渡：进入闪避约 80ms、恢复约 350ms，避免音量突变
-        let sfx_active = mixer.sfx.iter().any(|t| {
-            !t.is_finished() && SfxRoute::from_u8(t.route.load(Ordering::Relaxed)) == SfxRoute::Sfx
-        });
-        let manual_duck = inner.manual_duck.load(Ordering::Relaxed);
-        let ducking = manual_duck || (inner.auto_duck.load(Ordering::Relaxed) && sfx_active);
+        // 闪避（ducking）：侧链阈值 + 启动/释放/保持 + 侧链源（音效 / 手动 / 两者）
+        // 音效侧链使用上一块的音效总线峰值（阈值直接判断），避免读取未完成的当前块
+        let dt = frames as f32 / rate.max(1.0);
+        let sidechain = DuckSidechain::from_u8(inner.duck_source.load(Ordering::Relaxed));
+        let sfx_peak_prev = load_f32(&inner.meter_sfx);
+        let auto_want = matches!(sidechain, DuckSidechain::Both | DuckSidechain::Sfx)
+            && inner.auto_duck.load(Ordering::Relaxed)
+            && sfx_peak_prev > load_f32(&inner.duck_threshold);
+        let manual_want = matches!(sidechain, DuckSidechain::Both | DuckSidechain::Manual)
+            && inner.manual_duck.load(Ordering::Relaxed);
+        let want_duck = auto_want || manual_want;
+        let hold_sec = (load_f32(&inner.duck_hold_ms) / 1000.0).max(0.0);
+        if want_duck {
+            self.duck_hold_left = hold_sec;
+        } else {
+            self.duck_hold_left = (self.duck_hold_left - dt).max(0.0);
+        }
+        let ducking = want_duck || self.duck_hold_left > 0.0;
         let duck_target = if ducking {
             load_f32(&inner.duck_gain)
         } else {
             1.0
         };
-        let dt = frames as f32 / rate.max(1.0);
-        let tau = if duck_target < mixer.duck_cur { 0.08 } else { 0.35 };
+        let attack = (load_f32(&inner.duck_attack_ms) / 1000.0).max(0.001);
+        let release = (load_f32(&inner.duck_release_ms) / 1000.0).max(0.005);
+        let tau = if duck_target < mixer.duck_cur { attack } else { release };
         let k = (1.0 - (-dt / tau).exp()).clamp(0.0, 1.0);
         mixer.duck_cur += (duck_target - mixer.duck_cur) * k;
         music_target *= mixer.duck_cur;
@@ -274,34 +301,47 @@ impl CallbackCtx {
         let master_cur = self.render(frames);
         let limiter_on = self.inner.limiter_enabled.load(Ordering::Relaxed);
         let threshold = load_f32(&self.inner.limiter_threshold).max(0.01);
+        let rate = self.inner.sample_rate.max(1) as f32;
+        // 启动/释放时间换算为每样本平滑系数；启动 0ms 表示瞬时压制（保证默认状态不产生削波）
+        let att_ms = load_f32(&self.inner.limiter_attack_ms).max(0.0);
+        let rel_ms = load_f32(&self.inner.limiter_release_ms).max(1.0);
+        let k_att = if att_ms <= 0.05 {
+            1.0
+        } else {
+            (1.0 - (-1.0 / (att_ms / 1000.0 * rate)).exp()).clamp(0.0, 1.0)
+        };
+        let k_rel = (1.0 - (-1.0 / (rel_ms / 1000.0 * rate)).exp()).clamp(0.0, 1.0);
         let mut lg = self.limit_gain;
+        let mut gr_min_gain = 1.0f32;
         let mut peak_l = 0.0f32;
         let mut peak_r = 0.0f32;
-        let mut raw_over = false;
+        // 削波指示按「限幅之后」的输出判定：限幅器生效时不再点亮削波
+        let mut clipped = false;
         let tmp = &self.tmp;
         for i in 0..frames {
             let mut l = tmp.mus_l[i] * master_cur;
             let mut r = tmp.mus_r[i] * master_cur;
-            if l.abs() > 0.999 || r.abs() > 0.999 {
-                raw_over = true;
-            }
             if limiter_on {
-                // 峰值限幅：超过阈值时立即衰减，低于阈值后平滑恢复
+                // 峰值限幅：超过阈值时按启动时间压到阈值；低于阈值后按释放时间恢复
                 let peak = l.abs().max(r.abs());
-                if peak > threshold {
-                    let target = threshold / peak;
-                    if target < lg {
-                        lg = target;
-                    } else {
-                        lg += (target - lg) * 0.001;
-                    }
+                let target_gain = if peak > threshold {
+                    threshold / peak
                 } else {
-                    lg += (1.0 - lg) * 0.0004;
+                    1.0
+                };
+                if target_gain < lg {
+                    lg += (target_gain - lg) * k_att;
+                } else {
+                    lg += (target_gain - lg) * k_rel;
                 }
+                gr_min_gain = gr_min_gain.min(lg);
                 l *= lg;
                 r *= lg;
             } else {
                 lg += (1.0 - lg) * 0.05;
+            }
+            if l.abs() > 0.999 || r.abs() > 0.999 {
+                clipped = true;
             }
             let l = l.clamp(-1.0, 1.0);
             let r = r.clamp(-1.0, 1.0);
@@ -325,7 +365,13 @@ impl CallbackCtx {
         self.limit_gain = lg;
         store_f32(&self.inner.meter_left, peak_l);
         store_f32(&self.inner.meter_right, peak_r);
-        if raw_over {
+        let gr_db = if limiter_on && gr_min_gain < 0.9999 && gr_min_gain > 0.0 {
+            (-20.0 * gr_min_gain.log10()).max(0.0)
+        } else {
+            0.0
+        };
+        store_f32(&self.inner.meter_limiter_gr, gr_db);
+        if clipped {
             self.inner.clip_seq.fetch_add(1, Ordering::Relaxed);
         }
     }
@@ -363,6 +409,8 @@ pub struct AudioEngine {
     pub device_name: String,
     /// 输出通道数
     pub channels: u16,
+    /// 输出采样格式（如 F32 / I16）
+    pub sample_format: String,
     /// 固定缓冲帧数（设备默认时为 None）
     pub buffer_frames: Option<u32>,
 }
@@ -410,6 +458,7 @@ impl AudioEngine {
             .map_err(|e| format!("无法获取输出设备配置：{e}"))?;
         let sample_rate = supported.sample_rate().0;
         let sample_format = supported.sample_format();
+        let sample_format_name = format!("{sample_format:?}");
         let config: cpal::StreamConfig = supported.into();
         let channels = config.channels;
         let buffer_frames = match config.buffer_size {
@@ -435,6 +484,14 @@ impl AudioEngine {
             sfx_solo: AtomicBool::new(false),
             limiter_enabled: AtomicBool::new(true),
             limiter_threshold: AtomicU32::new(db_to_lin(-1.0).to_bits()),
+            limiter_attack_ms: AtomicU32::new(0.0f32.to_bits()),
+            limiter_release_ms: AtomicU32::new(50.0f32.to_bits()),
+            meter_limiter_gr: AtomicU32::new(0.0f32.to_bits()),
+            duck_threshold: AtomicU32::new(db_to_lin(-60.0).to_bits()),
+            duck_attack_ms: AtomicU32::new(80.0f32.to_bits()),
+            duck_release_ms: AtomicU32::new(350.0f32.to_bits()),
+            duck_hold_ms: AtomicU32::new(0.0f32.to_bits()),
+            duck_source: AtomicU8::new(DuckSidechain::Both.as_u8()),
             meter_left: AtomicU32::new(0),
             meter_right: AtomicU32::new(0),
             meter_music: AtomicU32::new(0),
@@ -461,6 +518,7 @@ impl AudioEngine {
             sample_rate,
             device_name,
             channels,
+            sample_format: sample_format_name,
             buffer_frames,
         })
     }
@@ -473,6 +531,7 @@ impl AudioEngine {
             music: load_f32(&self.inner.meter_music),
             sfx: load_f32(&self.inner.meter_sfx),
             clip_seq: self.inner.clip_seq.load(Ordering::Relaxed),
+            limiter_gr: load_f32(&self.inner.meter_limiter_gr),
         }
     }
 
@@ -520,6 +579,33 @@ impl AudioEngine {
         self.inner.limiter_enabled.store(enabled, Ordering::Relaxed);
         let threshold = db_to_lin(threshold_db.clamp(-24.0, 0.0));
         store_f32(&self.inner.limiter_threshold, threshold);
+    }
+
+    /// 设置限幅器启动/释放时间（ms；启动 0 表示瞬时压制）
+    pub fn set_limiter_shape(&self, attack_ms: f32, release_ms: f32) {
+        store_f32(&self.inner.limiter_attack_ms, attack_ms.clamp(0.0, 200.0));
+        store_f32(&self.inner.limiter_release_ms, release_ms.clamp(1.0, 3000.0));
+    }
+
+    /// 设置闪避形状参数：侧链阈值（dB）、启动/释放/保持（ms）与侧链源
+    pub fn set_duck_shape(
+        &self,
+        threshold_db: f32,
+        attack_ms: f32,
+        release_ms: f32,
+        hold_ms: f32,
+        source: DuckSidechain,
+    ) {
+        store_f32(
+            &self.inner.duck_threshold,
+            db_to_lin(threshold_db.clamp(-96.0, 0.0)),
+        );
+        store_f32(&self.inner.duck_attack_ms, attack_ms.clamp(1.0, 2000.0));
+        store_f32(&self.inner.duck_release_ms, release_ms.clamp(5.0, 5000.0));
+        store_f32(&self.inner.duck_hold_ms, hold_ms.clamp(0.0, 5000.0));
+        self.inner
+            .duck_source
+            .store(source.as_u8(), Ordering::Relaxed);
     }
 
     /// 设置手动闪避（独立于音效触发的闪避，使用相同的闪避幅度）

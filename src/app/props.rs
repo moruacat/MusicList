@@ -2,7 +2,7 @@
 
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
-use crate::app::MusicListApp;
+use crate::app::{hotkeys, HotkeyTarget, MusicListApp};
 use crate::audio::waveform::{waveform_or_compute, Waveform, BUCKETS_PER_SEC};
 use crate::model::*;
 use egui::{
@@ -77,6 +77,30 @@ fn type_badge(ui: &mut Ui, p: &Palette, text: &str) {
 }
 
 impl MusicListApp {
+    /// 单曲按钮绑定控件：录制按钮 + 清除（主键盘 1-9 与设置快捷键由校验拦截）
+    fn ui_binding_control(
+        &mut self,
+        ui: &mut Ui,
+        p: &Palette,
+        item_id: u64,
+        binding: &mut Option<String>,
+        dirty: &mut bool,
+    ) {
+        let target = HotkeyTarget::Track(item_id);
+        let is_rec = self.recording.as_ref() == Some(&target);
+        let cur = binding.clone().unwrap_or_default();
+        if hotkeys::recorder_button(ui, p, &cur, is_rec) {
+            self.recording = if is_rec { None } else { Some(target) };
+        }
+        if binding.is_some() && btn_small(ui, "清除", p).clicked() {
+            *binding = None;
+            *dirty = true;
+            if is_rec {
+                self.recording = None;
+            }
+        }
+    }
+
     /// 自动下一首 UI 信息：当前三态模式、生效值与来源标签（继承自组 / 继承自列表 / 手动覆盖）
     fn auto_next_badge(&self, item_id: u64) -> (AutoNextMode, bool, &'static str) {
         let Some(item) = self.data.find_track(item_id) else {
@@ -1098,6 +1122,18 @@ impl MusicListApp {
             )
             .on_hover_text("自动下一首：本曲播完后是否进入下一首（组外曲目继承列表设置）；\n自动下一组：音乐组最后一首播完后是否进入下一组；\n循环：无限重播直到手动停止（优先级最高）；\n重复次数：连续播放 N 遍，播满后仍按自动下一首规则决定是否继续。");
             ui.add_space(14.0);
+            if !is_sfx {
+                hline(ui, &p);
+                ui.add_space(10.0);
+                section_title(ui, &p, "按钮绑定");
+                self.ui_binding_control(ui, &p, id, &mut item.hotkey, &mut dirty);
+                ui.label(
+                    RichText::new("点击后按下按键绑定；Esc 取消、Backspace 清除。主键盘 1-9、Ctrl+数字与设置中的快捷键不可绑定。")
+                        .size(10.5)
+                        .color(p.text_tertiary),
+                );
+                ui.add_space(14.0);
+            }
             } // end tab 0 自动下一首
 
             // 操作按钮
@@ -1386,6 +1422,26 @@ impl MusicListApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 scroll_pad_top(ui);
+                if !is_sfx && tab == 0 {
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new("按钮绑定")
+                                .size(11.5)
+                                .strong()
+                                .color(p.text_secondary),
+                        );
+                        self.ui_binding_control(ui, &p, id, &mut item.hotkey, &mut dirty);
+                        ui.label(
+                            RichText::new("主键盘 1-9 / Ctrl+数字 / 设置快捷键不可用")
+                                .size(10.5)
+                                .color(p.text_tertiary),
+                        );
+                    });
+                    ui.add_space(4.0);
+                    hline(ui, &p);
+                    ui.add_space(4.0);
+                }
                 if is_sfx && tab == 0 {
                     ui.horizontal(|ui| {
                         ui.add_space(10.0);

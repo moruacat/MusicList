@@ -93,6 +93,8 @@ pub struct ProbeMsg {
     pub title: Option<String>,
     pub artist: Option<String>,
     pub album: Option<String>,
+    pub replay_gain_db: Option<f32>,
+    pub replay_peak: Option<f32>,
 }
 
 pub fn spawn_probe(id: u64, path: PathBuf, tx: Sender<ProbeMsg>) {
@@ -104,6 +106,8 @@ pub fn spawn_probe(id: u64, path: PathBuf, tx: Sender<ProbeMsg>) {
                 title: meta.title,
                 artist: meta.artist.filter(|s| !s.trim().is_empty()),
                 album: meta.album.filter(|s| !s.trim().is_empty()),
+                replay_gain_db: meta.replay_gain_db,
+                replay_peak: meta.replay_peak,
             });
         }
     });

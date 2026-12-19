@@ -17,6 +17,27 @@ fn effective_item(data: &AppData, project_id: u64, program_id: u64, item: &Track
     eff
 }
 
+/// 播放器模式 ReplayGain：按曲目 ReplayGain 标签调整增益并做峰值保护（项目模式不应用）
+fn apply_replay_gain(data: &AppData, item: &TrackItem) -> TrackItem {
+    let mut eff = item.clone();
+    if !data.settings.replay_gain_enabled {
+        return eff;
+    }
+    let Some(rg) = item.replay_gain_db else {
+        return eff;
+    };
+    let mut gain_db = rg.clamp(-24.0, 24.0);
+    // 峰值保护：放大后峰值不超过 0 dBFS（peak 为线性幅度）
+    if let Some(peak) = item.replay_peak.filter(|p| *p > 0.0) {
+        let max_gain_db = -20.0 * peak.log10();
+        if gain_db > max_gain_db {
+            gain_db = max_gain_db;
+        }
+    }
+    eff.gain_db = (eff.gain_db + gain_db).clamp(-48.0, 24.0);
+    eff
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlaySource {
     Project {
@@ -112,7 +133,8 @@ impl PlaybackController {
             self.fail("队列中没有该曲目".into());
             return false;
         };
-        match engine.play_music(item) {
+        let eff = apply_replay_gain(data, item);
+        match engine.play_music(&eff) {
             Ok(()) => {
                 self.now = Some(NowPlaying {
                     source: PlaySource::Player { index },
@@ -330,7 +352,7 @@ impl PlaybackController {
                         program_id,
                         ..
                     } => effective_item(data, project_id, program_id, item),
-                    PlaySource::Player { .. } => item.clone(),
+                    PlaySource::Player { .. } => apply_replay_gain(data, item),
                 },
                 None => item.clone(),
             };
@@ -376,7 +398,11 @@ impl PlaybackController {
                 .program(project_id, program_id)
                 .and_then(|p| p.playlist.get(index))
                 .map(|item| effective_item(data, project_id, program_id, item)),
-            PlaySource::Player { index } => data.player.queue.get(index).cloned(),
+            PlaySource::Player { index } => data
+                .player
+                .queue
+                .get(index)
+                .map(|it| apply_replay_gain(data, it)),
         };
         if let Some(item) = eff {
             if item.id == now.item_id {
@@ -405,5 +431,36 @@ impl PlaybackController {
                 ..
             }) if *p == project_id && *g == program_id
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{AppData, TrackItem};
+    use std::path::PathBuf;
+
+    #[test]
+    fn replay_gain_applied_only_in_player_and_peak_protected() {
+        let mut data = AppData::default();
+        let mut item = TrackItem::new(1, PathBuf::from("a.mp3"));
+        item.gain_db = -3.0;
+        item.replay_gain_db = Some(6.0);
+        // 关闭时不改变增益
+        assert_eq!(apply_replay_gain(&data, &item).gain_db, -3.0);
+        data.settings.replay_gain_enabled = true;
+        // 开启且无峰值：-3 + 6 = +3 dB
+        assert!((apply_replay_gain(&data, &item).gain_db - 3.0).abs() < 1e-5);
+        // 峰值保护：peak=0.9 时最多放大到 -20log10(0.9) ≈ +0.915 dB
+        item.replay_peak = Some(0.9);
+        let g = apply_replay_gain(&data, &item).gain_db;
+        assert!((g - (-3.0 - 20.0 * 0.9f32.log10())).abs() < 1e-3, "g={g}");
+        // 衰减不受峰值保护限制（peak=1.0 不能阻止负增益）
+        item.replay_gain_db = Some(-8.0);
+        item.replay_peak = Some(1.0);
+        assert!((apply_replay_gain(&data, &item).gain_db + 11.0).abs() < 1e-4);
+        // 无标签不变
+        let plain = TrackItem::new(2, PathBuf::from("b.mp3"));
+        assert_eq!(apply_replay_gain(&data, &plain).gain_db, 0.0);
     }
 }

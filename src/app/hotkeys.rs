@@ -279,6 +279,148 @@ pub fn is_pressed(ctx: &Context, binding: &str) -> bool {
     })
 }
 
+/// 两个绑定是否等价（按键 + Ctrl/Alt/Shift 完全相同）
+pub fn same_binding(a: &str, b: &str) -> bool {
+    match (parse_binding(a), parse_binding(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// 单曲按钮绑定的保留键检查（主键盘 1-9、Ctrl+数字快速播放、基础导航键、内置 Ctrl 组合）
+pub fn reserved_track_binding_reason(binding: &str) -> Option<&'static str> {
+    let (key, ctrl, alt, shift) = parse_binding(binding)?;
+    let bare = !ctrl && !alt && !shift;
+    if bare
+        && matches!(
+            key,
+            Key::Num1
+                | Key::Num2
+                | Key::Num3
+                | Key::Num4
+                | Key::Num5
+                | Key::Num6
+                | Key::Num7
+                | Key::Num8
+                | Key::Num9
+        )
+    {
+        return Some("主键盘区 1-9 保留给音效板触发");
+    }
+    if ctrl
+        && !alt
+        && !shift
+        && matches!(
+            key,
+            Key::Num0
+                | Key::Num1
+                | Key::Num2
+                | Key::Num3
+                | Key::Num4
+                | Key::Num5
+                | Key::Num6
+                | Key::Num7
+                | Key::Num8
+                | Key::Num9
+        )
+    {
+        return Some("Ctrl+数字保留给快速序号播放（Ctrl 输入序号）");
+    }
+    if bare
+        && matches!(
+            key,
+            Key::Escape
+                | Key::Enter
+                | Key::Tab
+                | Key::Backspace
+                | Key::Space
+                | Key::Comma
+                | Key::Period
+                | Key::PageUp
+                | Key::PageDown
+        )
+    {
+        return Some("基础操作 / 内置快捷键为保留键");
+    }
+    if ctrl
+        && !alt
+        && ((!shift && matches!(key, Key::S | Key::F | Key::K | Key::Z | Key::Y))
+            || (shift && key == Key::Z))
+    {
+        return Some("内置 Ctrl 快捷键（保存 / 搜索 / 命令面板 / 撤销重做）");
+    }
+    None
+}
+
+/// 校验单曲按钮绑定：不得使用保留键，且不得与设置中的快捷键、
+/// 节目快捷键或其他曲目的绑定冲突
+pub fn validate_track_binding(
+    data: &crate::model::AppData,
+    binding: &str,
+    track_id: u64,
+) -> Result<(), String> {
+    let trimmed = binding.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if parse_binding(trimmed).is_none() {
+        return Err(format!("无法识别的按键绑定：{trimmed}"));
+    }
+    if let Some(reason) = reserved_track_binding_reason(trimmed) {
+        return Err(format!("{reason}，不能绑定为曲目快捷键"));
+    }
+    let hk = &data.settings.hotkeys;
+    let settings_keys: [(&str, &str); 9] = [
+        ("播放 / 暂停", &hk.play_pause),
+        ("停止", &hk.stop),
+        ("上一首", &hk.prev_track),
+        ("下一首", &hk.next_track),
+        ("添加音频文件", &hk.add_files),
+        ("音效板上一页", &hk.sfx_page_prev),
+        ("音效板下一页", &hk.sfx_page_next),
+        ("起点到播放头", &hk.region_start_to_playhead),
+        ("终点到播放头", &hk.region_end_to_playhead),
+    ];
+    for (name, val) in settings_keys {
+        if !val.trim().is_empty() && same_binding(trimmed, val) {
+            return Err(format!("与设置中的快捷键「{name}」（{val}）冲突"));
+        }
+    }
+    for project in &data.projects {
+        for program in &project.programs {
+            if let Some(ph) = &program.hotkey {
+                if same_binding(trimmed, ph) {
+                    return Err(format!(
+                        "与节目快捷键「{}」（{}）冲突",
+                        program.name, ph
+                    ));
+                }
+            }
+            for t in program.playlist.iter().chain(program.soundboard.iter()) {
+                if t.id == track_id {
+                    continue;
+                }
+                if let Some(th) = &t.hotkey {
+                    if same_binding(trimmed, th) {
+                        return Err(format!("已被曲目「{}」占用（{}）", t.title, th));
+                    }
+                }
+            }
+        }
+    }
+    for t in &data.player.queue {
+        if t.id == track_id {
+            continue;
+        }
+        if let Some(th) = &t.hotkey {
+            if same_binding(trimmed, th) {
+                return Err(format!("已被曲目「{}」占用（{}）", t.title, th));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn binding_display(binding: &str) -> String {
     if binding.trim().is_empty() {
         "未绑定".to_string()
@@ -353,5 +495,59 @@ mod tests {
         }
         assert!(parse_binding("").is_none());
         assert!(parse_binding("Ctrl+").is_none());
+    }
+
+    #[test]
+    fn track_binding_validation() {
+        use crate::model::{AppData, Program, Project, ProjectStorage, TrackItem};
+        use std::path::PathBuf;
+        let mut data = AppData::default();
+        let mut prog = Program::new(2, "节目".into());
+        prog.playlist.push(TrackItem::new(10, PathBuf::from("a.wav")));
+        prog.playlist.push(TrackItem::new(11, PathBuf::from("b.wav")));
+        prog.hotkey = Some("F1".into());
+        let mut project = Project::new(1, "项目".into(), ProjectStorage::Internal);
+        project.programs.push(prog);
+        data.projects.push(project);
+        data.player.queue.push(TrackItem::new(20, PathBuf::from("q.wav")));
+        // 默认设置含 Space / Arrow / Ctrl+O 等
+        assert!(validate_track_binding(&data, "F5", 10).is_ok());
+        assert!(validate_track_binding(&data, "Ctrl+Shift+K", 10).is_ok());
+        assert!(validate_track_binding(&data, "Ctrl+Shift+1", 10).is_ok());
+        assert!(validate_track_binding(&data, "", 10).is_ok());
+        // 主键盘区 1-9 保留
+        for b in ["1", "5", "9"] {
+            let e = validate_track_binding(&data, b, 10).unwrap_err();
+            assert!(e.contains("1-9"), "{e}");
+        }
+        // Ctrl+数字 保留给快速序号播放
+        let e = validate_track_binding(&data, "Ctrl+2", 10).unwrap_err();
+        assert!(e.contains("快速序号"), "{e}");
+        // 基础操作保留键
+        for b in ["Space", "Escape", "Enter", "Tab", ",", "PageDown"] {
+            assert!(validate_track_binding(&data, b, 10).is_err(), "{b}");
+        }
+        // 设置中的全局快捷键冲突（默认 Space / Arrow / Ctrl+O）
+        let e = validate_track_binding(&data, "Space", 10).unwrap_err();
+        assert!(e.contains("保留") || e.contains("设置"), "{e}");
+        data.settings.hotkeys.play_pause = "P".into();
+        let e = validate_track_binding(&data, "P", 10).unwrap_err();
+        assert!(e.contains("设置中的快捷键"), "{e}");
+        // 节目快捷键冲突
+        let e = validate_track_binding(&data, "F1", 10).unwrap_err();
+        assert!(e.contains("节目快捷键"), "{e}");
+        // 其他曲目占用（含队列）
+        data.projects[0].programs[0].playlist[1].hotkey = Some("F6".into());
+        let e = validate_track_binding(&data, "F6", 10).unwrap_err();
+        assert!(e.contains("已被曲目"), "{e}");
+        data.player.queue[0].hotkey = Some("F7".into());
+        let e = validate_track_binding(&data, "F7", 10).unwrap_err();
+        assert!(e.contains("已被曲目"), "{e}");
+        // 自己占用允许重新绑定同一键（更新自身）
+        data.projects[0].programs[0].playlist[0].hotkey = Some("F8".into());
+        assert!(validate_track_binding(&data, "F8", 10).is_ok());
+        // 冲突判断按解析后的按键 + 修饰键，大小写不敏感
+        assert!(same_binding("ctrl+shift+k", "Ctrl+Shift+K"));
+        assert!(!same_binding("K", "Ctrl+K"));
     }
 }
