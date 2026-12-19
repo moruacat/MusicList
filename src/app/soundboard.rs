@@ -535,14 +535,14 @@ impl MusicListApp {
                             ui.spacing_mut().item_spacing.x = 1.0;
                             for i in 0..10 {
                                 ui.allocate_ui_with_layout(
-                                    vec2(27.0, 84.0),
+                                    vec2(27.0, 122.0),
                                     egui::Layout::top_down(egui::Align::Center),
                                     |ui| {
                                         ui.spacing_mut().item_spacing.y = 2.0;
                                         ui.set_width(27.0);
                                         let mut v = eq.bands_db[i];
                                         let dresp = band_drag(ui, &mut v, 26.0);
-                                        let fresp = eq_fader(ui, &mut v, &p, 52.0);
+                                        let fresp = eq_fader(ui, &mut v, &p, 86.0);
                                         if dresp.changed() || fresp.changed() {
                                             eq.bands_db[i] = v;
                                             if !eq.enabled {

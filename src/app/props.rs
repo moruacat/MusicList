@@ -833,33 +833,44 @@ impl MusicListApp {
                 }
             });
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for i in 0..10 {
-                    ui.allocate_ui_with_layout(
-                        vec2(26.0, 190.0),
-                        Layout::top_down(Align::Center),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.y = 3.0;
-                            ui.set_width(26.0);
-                            let mut v = item.eq.bands_db[i];
-                            let dresp = band_drag(ui, &mut v, 26.0);
-                            let fresp = eq_fader(ui, &mut v, &p, 150.0);
-                            if dresp.changed() || fresp.changed() {
-                                item.eq.bands_db[i] = v;
-                                if !item.eq.enabled {
-                                    item.eq.enabled = true;
-                                }
-                                dirty = true;
-                            }
-                            ui.label(RichText::new(EQ_LABELS[i]).size(10.0).color(p.text_tertiary));
-                        },
+            // 10 段均衡器：左右方向的横向滑块（每段一行，避免超出面板宽度）
+            for i in 0..10 {
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        vec2(42.0, 18.0),
+                        egui::Label::new(
+                            RichText::new(format!("{}Hz", EQ_LABELS[i]))
+                                .size(11.0)
+                                .color(p.text_secondary),
+                        ),
                     );
-                }
-            });
+                    let mut v = item.eq.bands_db[i];
+                    let sw = (ui.available_width() - 68.0).max(90.0);
+                    let sresp = h_slider(ui, &mut v, -EQ_MAX_DB, EQ_MAX_DB, sw, &p, p.accent);
+                    let mut d = v;
+                    let dresp = ui
+                        .add_sized(
+                            vec2(60.0, 18.0),
+                            egui::DragValue::new(&mut d)
+                                .range(-EQ_MAX_DB..=EQ_MAX_DB)
+                                .speed(0.5)
+                                .fixed_decimals(1)
+                                .suffix(" dB"),
+                        )
+                        .on_hover_text("可直接输入频段增益（±12 dB）");
+                    if sresp.changed() || dresp.changed() {
+                        item.eq.bands_db[i] =
+                            (d.clamp(-EQ_MAX_DB, EQ_MAX_DB) * 2.0).round() / 2.0;
+                        if !item.eq.enabled {
+                            item.eq.enabled = true;
+                        }
+                        dirty = true;
+                    }
+                });
+            }
             ui.add_space(4.0);
             ui.label(
-                RichText::new("拖动推子微调各频段，范围 ±12 dB；可在上方选择预设")
+                RichText::new("左右拖动滑块或输入数值微调各频段，范围 ±12 dB；可在上方选择预设")
                     .size(11.0)
                     .color(p.text_tertiary),
             );
@@ -1564,8 +1575,9 @@ impl MusicListApp {
                     }
                     _ => {
                     // 列4：均衡器（均衡器页）
+                    let eq_w = ui.available_width().max(320.0);
                     ui.vertical(|ui| {
-                        ui.set_width(312.0);
+                        ui.set_width(eq_w);
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new("均衡器")
@@ -1645,34 +1657,71 @@ impl MusicListApp {
                                 dirty = true;
                             }
                         });
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            for i in 0..10 {
-                                ui.allocate_ui_with_layout(
-                                    vec2(27.0, 152.0),
-                                    Layout::top_down(Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.y = 2.0;
-                                        ui.set_width(27.0);
-                                        let mut v = item.eq.bands_db[i];
-                                        let dresp = band_drag(ui, &mut v, 25.0);
-                                        let fresp = eq_fader(ui, &mut v, &p, 118.0);
-                                        if dresp.changed() || fresp.changed() {
-                                            item.eq.bands_db[i] = v;
-                                            if !item.eq.enabled {
-                                                item.eq.enabled = true;
+                        // 10 段均衡器：左右两列横向滑块（每列 5 段），防止超出界面
+                        let col_w = ((eq_w - 24.0) / 2.0).clamp(260.0, 360.0);
+                        ui.horizontal_top(|ui| {
+                            for col in 0..2 {
+                                ui.vertical(|ui| {
+                                    ui.set_width(col_w);
+                                    for j in 0..5 {
+                                        let i = col * 5 + j;
+                                        ui.horizontal(|ui| {
+                                            ui.add_sized(
+                                                vec2(40.0, 18.0),
+                                                egui::Label::new(
+                                                    RichText::new(format!(
+                                                        "{}Hz",
+                                                        EQ_LABELS[i]
+                                                    ))
+                                                    .size(11.0)
+                                                    .color(p.text_secondary),
+                                                ),
+                                            );
+                                            let mut v = item.eq.bands_db[i];
+                                            let sw = (col_w - 40.0 - 62.0 - 8.0).max(80.0);
+                                            let sresp = h_slider(
+                                                ui,
+                                                &mut v,
+                                                -EQ_MAX_DB,
+                                                EQ_MAX_DB,
+                                                sw,
+                                                &p,
+                                                p.accent,
+                                            );
+                                            let mut d = v;
+                                            let dresp = ui.add_sized(
+                                                vec2(56.0, 18.0),
+                                                egui::DragValue::new(&mut d)
+                                                    .range(-EQ_MAX_DB..=EQ_MAX_DB)
+                                                    .speed(0.5)
+                                                    .fixed_decimals(1)
+                                                    .suffix(" dB"),
+                                            );
+                                            if sresp.changed() || dresp.changed() {
+                                                item.eq.bands_db[i] = (d
+                                                    .clamp(-EQ_MAX_DB, EQ_MAX_DB)
+                                                    * 2.0)
+                                                    .round()
+                                                    / 2.0;
+                                                if !item.eq.enabled {
+                                                    item.eq.enabled = true;
+                                                }
+                                                dirty = true;
                                             }
-                                            dirty = true;
-                                        }
-                                        ui.label(
-                                            RichText::new(EQ_LABELS[i])
-                                                .size(10.0)
-                                                .color(p.text_tertiary),
-                                        );
-                                    },
-                                );
+                                        });
+                                    }
+                                });
+                                if col == 0 {
+                                    vline_bottom(ui, &p, 120.0);
+                                }
                             }
                         });
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new("左右拖动滑块或输入数值微调各频段，范围 ±12 dB；可在上方选择预设")
+                                .size(11.0)
+                                .color(p.text_tertiary),
+                        );
                     });
                     }
                     }

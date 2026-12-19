@@ -378,37 +378,75 @@ pub fn player_cols(width: f32) -> PlayerCols {
     }
 }
 
-pub fn track_table_header_player(ui: &mut Ui, p: &Palette, width: f32) {
+/// 播放器队列表头：点击列名返回该列索引（1 标题 / 2 艺术家 / 3 专辑 / 4 时长 / 5 音量 / 6 循环）
+pub fn track_table_header_player(
+    ui: &mut Ui,
+    p: &Palette,
+    width: f32,
+    sort: Option<(u8, bool)>,
+) -> Option<u8> {
     let cols = player_cols(width);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
-    let painter = ui.painter();
+    let painter = ui.painter().clone();
     let font = FontId::proportional(11.5);
-    let color = p.text_tertiary;
-    let items: [(&str, f32, bool); 7] = [
-        ("#", cols.idx, false),
-        ("标题", cols.title, true),
-        ("艺术家", cols.artist, true),
-        ("专辑", cols.album, true),
-        ("时长", cols.dur, false),
-        ("音量", cols.vol, false),
-        ("循环", cols.lp, false),
+    let items: [(&str, f32, bool, u8); 7] = [
+        ("#", cols.idx, false, 0),
+        ("标题", cols.title, true, 1),
+        ("艺术家", cols.artist, true, 2),
+        ("专辑", cols.album, true, 3),
+        ("时长", cols.dur, false, 4),
+        ("音量", cols.vol, false, 5),
+        ("循环", cols.lp, false, 6),
     ];
+    let mut clicked = None;
     let mut x = rect.left() + 4.0 + 16.0;
-    for (text, w, left) in items {
+    for (text, w, left, col) in items {
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
+        if col > 0 {
+            let resp = ui.interact(r, ui.id().with(("th_player", col)), Sense::click());
+            if resp.clicked() {
+                clicked = Some(col);
+            }
+            if resp.hovered() {
+                painter.rect_filled(
+                    r.shrink2(vec2(2.0, 4.0)),
+                    CornerRadius::same(4),
+                    p.hover,
+                );
+            }
+        }
+        let active = sort.map(|(c, _)| c == col).unwrap_or(false);
+        let color = if active {
+            p.accent
+        } else if col > 0 {
+            p.text_secondary
+        } else {
+            p.text_tertiary
+        };
+        let label = if active {
+            let arrow = if sort.map(|(_, asc)| asc).unwrap_or(true) {
+                "▲"
+            } else {
+                "▼"
+            };
+            format!("{text} {arrow}")
+        } else {
+            text.to_string()
+        };
         if left {
             painter.text(
                 pos2(r.left() + 6.0, r.center().y),
                 Align2::LEFT_CENTER,
-                text,
+                label,
                 font.clone(),
                 color,
             );
         } else {
-            painter.text(r.center(), Align2::CENTER_CENTER, text, font.clone(), color);
+            painter.text(r.center(), Align2::CENTER_CENTER, label, font.clone(), color);
         }
         x += w;
     }
+    clicked
 }
 
 /// 播放器队列行：使用标题 / 艺术家 / 专辑等元数据展示，更偏向日常听歌

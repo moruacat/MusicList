@@ -45,6 +45,8 @@ struct Mixer {
     music_cur: f32,
     sfx_cur: f32,
     master_cur: f32,
+    /// 闪避包络（1.0 不压低，向 duck_gain 过渡）：进入闪避较快、恢复较慢
+    duck_cur: f32,
 }
 
 impl Mixer {
@@ -56,6 +58,7 @@ impl Mixer {
             music_cur: 0.0,
             sfx_cur: 0.0,
             master_cur: 0.0,
+            duck_cur: 1.0,
         }
     }
 }
@@ -162,11 +165,20 @@ impl CallbackCtx {
         }
 
         // 音效播放时自动压低音乐音量（ducking）；手动闪避按钮/Alt 使用同一幅度独立触发
+        // 闪避音量过渡：进入闪避约 80ms、恢复约 350ms，避免音量突变
         let sfx_active = mixer.sfx.iter().any(|t| !t.is_finished());
         let manual_duck = inner.manual_duck.load(Ordering::Relaxed);
-        if manual_duck || (inner.auto_duck.load(Ordering::Relaxed) && sfx_active) {
-            music_target *= load_f32(&inner.duck_gain);
-        }
+        let ducking = manual_duck || (inner.auto_duck.load(Ordering::Relaxed) && sfx_active);
+        let duck_target = if ducking {
+            load_f32(&inner.duck_gain)
+        } else {
+            1.0
+        };
+        let dt = frames as f32 / rate.max(1.0);
+        let tau = if duck_target < mixer.duck_cur { 0.08 } else { 0.35 };
+        let k = (1.0 - (-dt / tau).exp()).clamp(0.0, 1.0);
+        mixer.duck_cur += (duck_target - mixer.duck_cur) * k;
+        music_target *= mixer.duck_cur;
 
         // 总均衡器：按曲目应用（单曲可设覆盖模式旁路总均衡器）
         let eq_active = inner.master_eq_active.load(Ordering::Relaxed);

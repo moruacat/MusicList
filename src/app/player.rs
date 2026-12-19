@@ -51,35 +51,70 @@ fn lib_cols(width: f32) -> LibCols {
     }
 }
 
-fn library_header(ui: &mut Ui, p: &Palette, width: f32) {
+/// 点击表头切换排序：同列 升序 → 降序 → 取消排序
+fn toggle_sort(cur: Option<(u8, bool)>, col: u8) -> Option<(u8, bool)> {
+    match cur {
+        Some((c, true)) if c == col => Some((col, false)),
+        Some((c, false)) if c == col => None,
+        _ => Some((col, true)),
+    }
+}
+
+/// 音乐库表头：点击列名返回列索引（1 标题 / 2 艺术家 / 3 专辑 / 4 时长 / 5 文件夹）
+fn library_header(
+    ui: &mut Ui,
+    p: &Palette,
+    width: f32,
+    sort: Option<(u8, bool)>,
+) -> Option<u8> {
     let cols = lib_cols(width);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
-    let painter = ui.painter();
+    let painter = ui.painter().clone();
     let font = FontId::proportional(11.5);
-    let color = p.text_tertiary;
-    let items: [(&str, f32, bool); 5] = [
-        ("标题", cols.title, true),
-        ("艺术家", cols.artist, true),
-        ("专辑", cols.album, true),
-        ("时长", cols.dur, false),
-        ("文件夹", cols.folder, true),
+    let items: [(&str, f32, bool, u8); 5] = [
+        ("标题", cols.title, true, 1),
+        ("艺术家", cols.artist, true, 2),
+        ("专辑", cols.album, true, 3),
+        ("时长", cols.dur, false, 4),
+        ("文件夹", cols.folder, true, 5),
     ];
+    let mut clicked = None;
     let mut x = rect.left() + 4.0;
-    for (text, w, left) in items {
+    for (text, w, left, col) in items {
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
+        let resp = ui.interact(r, ui.id().with(("th_lib", col)), Sense::click());
+        if resp.clicked() {
+            clicked = Some(col);
+        }
+        if resp.hovered() {
+            painter.rect_filled(r.shrink2(vec2(2.0, 4.0)), CornerRadius::same(4), p.hover);
+        }
+        let active = sort.map(|(c, _)| c == col).unwrap_or(false);
+        let color = if active { p.accent } else { p.text_secondary };
+        let label = if active {
+            let arrow = if sort.map(|(_, asc)| asc).unwrap_or(true) {
+                "▲"
+            } else {
+                "▼"
+            };
+            format!("{text} {arrow}")
+        } else {
+            text.to_string()
+        };
         if left {
             painter.text(
                 pos2(r.left() + 6.0, r.center().y),
                 Align2::LEFT_CENTER,
-                text,
+                label,
                 font.clone(),
                 color,
             );
         } else {
-            painter.text(r.center(), Align2::CENTER_CENTER, text, font.clone(), color);
+            painter.text(r.center(), Align2::CENTER_CENTER, label, font.clone(), color);
         }
         x += w;
     }
+    clicked
 }
 
 fn cell_clipped(
@@ -313,80 +348,127 @@ impl MusicListApp {
                     ui.add_space(4.0);
                     hline(ui, &p);
                     let inner_w = (avail_w - 20.0).max(300.0);
+                    let mut hdr_click: Option<u8> = None;
                     ui.horizontal(|ui| {
                         ui.add_space(10.0);
-                        track_table_header_player(ui, &p, inner_w);
+                        hdr_click = track_table_header_player(ui, &p, inner_w, self.queue_sort);
                     });
+                    if let Some(col) = hdr_click {
+                        self.queue_sort = toggle_sort(self.queue_sort, col);
+                    }
                     hline(ui, &p);
                     let scroll_h = (ui.available_height() - 32.0).max(50.0);
                     let queue_query = self.queue_search.trim().to_lowercase();
                     let queue_filtering = !queue_query.is_empty();
-                    egui::ScrollArea::vertical()
-                        .id_salt("queue_scroll")
-                        .max_height(scroll_h)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            queue_area = ui.max_rect();
-                            if queue.is_empty() {
-                                inline_empty(
-                                    ui,
-                                    Icon::Music,
-                                    "播放队列是空的",
-                                    "在下方音乐库中双击曲目，或点击「添加文件」/ 把音频拖进窗口",
-                                    &p,
-                                );
-                            } else {
-                                let matched: Vec<usize> = queue
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, t)| {
-                                        !queue_filtering
-                                            || track_matches_search(t, &queue_query)
-                                    })
-                                    .map(|(i, _)| i)
-                                    .collect();
-                                if matched.is_empty() {
-                                    inline_empty(
-                                        ui,
-                                        Icon::Search,
-                                        "没有匹配的曲目",
-                                        "换个关键词，或点击「清除」恢复完整队列",
-                                        &p,
-                                    );
+                    let mut matched: Vec<usize> = queue
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, t)| {
+                            !queue_filtering || track_matches_search(t, &queue_query)
+                        })
+                        .map(|(i, _)| i)
+                        .collect();
+                    if queue.is_empty() || matched.is_empty() {
+                        let (icon, title, desc) = if queue.is_empty() {
+                            (
+                                Icon::Music,
+                                "播放队列是空的",
+                                "在下方音乐库中双击曲目，或点击「添加文件」/ 把音频拖进窗口",
+                            )
+                        } else {
+                            (
+                                Icon::Search,
+                                "没有匹配的曲目",
+                                "换个关键词，或点击「清除」恢复完整队列",
+                            )
+                        };
+                        egui::ScrollArea::vertical()
+                            .id_salt("queue_scroll")
+                            .max_height(scroll_h)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                queue_area = ui.max_rect();
+                                inline_empty(ui, icon, title, desc, &p);
+                            });
+                    } else {
+                        // 视图排序（不修改队列数据）
+                        if let Some((col, asc)) = self.queue_sort {
+                            matched.sort_by(|a, b| {
+                                let ta = &queue[*a];
+                                let tb = &queue[*b];
+                                let ord = match col {
+                                    1 => ta
+                                        .title
+                                        .to_lowercase()
+                                        .cmp(&tb.title.to_lowercase()),
+                                    2 => ta
+                                        .artist
+                                        .to_lowercase()
+                                        .cmp(&tb.artist.to_lowercase()),
+                                    3 => ta
+                                        .album
+                                        .to_lowercase()
+                                        .cmp(&tb.album.to_lowercase()),
+                                    4 => ta
+                                        .duration
+                                        .unwrap_or(0.0)
+                                        .partial_cmp(&tb.duration.unwrap_or(0.0))
+                                        .unwrap_or(std::cmp::Ordering::Equal),
+                                    5 => ta
+                                        .gain_db
+                                        .partial_cmp(&tb.gain_db)
+                                        .unwrap_or(std::cmp::Ordering::Equal),
+                                    6 => ta.loop_track.cmp(&tb.loop_track),
+                                    _ => std::cmp::Ordering::Equal,
+                                };
+                                if asc {
+                                    ord
                                 } else {
-                                    for i in matched {
-                                        let item = &queue[i];
-                                        queue_visible_indices.push(i);
-                                        let is_playing = playing_item == Some(item.id);
-                                        let selected = self.is_selected(item.id);
-                                        ui.horizontal(|ui| {
-                                            ui.add_space(10.0);
-                                            let hit = track_row_player(
-                                                ui,
-                                                &p,
-                                                inner_w,
-                                                item,
-                                                i,
-                                                is_playing,
-                                                paused,
-                                                selected,
-                                                &mut row_actions,
-                                            );
-                                            queue_row_rects.push((item.id, hit.rect));
-                                            if hit.clicked {
-                                                click_events.push((item.id, hit.modifiers));
-                                            }
-                                            if hit.double_clicked {
-                                                row_actions.push(RowAction::Play(i));
-                                            }
-                                            if hit.drag_started {
-                                                drag_start = Some(item.id);
-                                            }
-                                        });
-                                    }
+                                    ord.reverse()
                                 }
-                            }
-                        });
+                            });
+                        }
+                        // 虚拟滚动：仅渲染可见行
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        egui::ScrollArea::vertical()
+                            .id_salt("queue_scroll")
+                            .max_height(scroll_h)
+                            .auto_shrink([false, false])
+                            .show_rows(ui, 32.0, matched.len(), |ui, range| {
+                                queue_area = ui.max_rect();
+                                for row in range {
+                                    let i = matched[row];
+                                    let item = &queue[i];
+                                    queue_visible_indices.push(i);
+                                    let is_playing = playing_item == Some(item.id);
+                                    let selected = self.is_selected(item.id);
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(10.0);
+                                        let hit = track_row_player(
+                                            ui,
+                                            &p,
+                                            inner_w,
+                                            item,
+                                            i,
+                                            is_playing,
+                                            paused,
+                                            selected,
+                                            &mut row_actions,
+                                        );
+                                        queue_row_rects.push((item.id, hit.rect));
+                                        if hit.clicked {
+                                            click_events.push((item.id, hit.modifiers));
+                                        }
+                                        if hit.double_clicked {
+                                            row_actions.push(RowAction::Play(i));
+                                        }
+                                        if hit.drag_started {
+                                            drag_start = Some(item.id);
+                                        }
+                                    });
+                                }
+                            });
+                    }
                     ui.add_space(4.0);
                     hline(ui, &p);
                     ui.horizontal(|ui| {
@@ -422,7 +504,7 @@ impl MusicListApp {
 
         let selected_folder = self.selected_folder.clone();
         let search = self.search.trim().to_lowercase();
-        let filtered: Vec<usize> = self
+        let mut filtered: Vec<usize> = self
             .data
             .player
             .library
@@ -507,45 +589,88 @@ impl MusicListApp {
                     ui.add_space(6.0);
                     hline(ui, &p);
                     let inner_w = (avail_w - 20.0).max(300.0);
+                    let mut lib_hdr_click: Option<u8> = None;
                     ui.horizontal(|ui| {
                         ui.add_space(10.0);
-                        library_header(ui, &p, inner_w);
+                        lib_hdr_click = library_header(ui, &p, inner_w, self.library_sort);
                     });
+                    if let Some(col) = lib_hdr_click {
+                        self.library_sort = toggle_sort(self.library_sort, col);
+                    }
+                    // 视图排序（不修改音乐库数据）
+                    if let Some((col, asc)) = self.library_sort {
+                        let lib = &self.data.player.library;
+                        filtered.sort_by(|a, b| {
+                            let ea = &lib[*a];
+                            let eb = &lib[*b];
+                            let ord = match col {
+                                1 => ea.title.to_lowercase().cmp(&eb.title.to_lowercase()),
+                                2 => ea
+                                    .artist
+                                    .to_lowercase()
+                                    .cmp(&eb.artist.to_lowercase()),
+                                3 => ea.album.to_lowercase().cmp(&eb.album.to_lowercase()),
+                                4 => ea
+                                    .duration
+                                    .unwrap_or(0.0)
+                                    .partial_cmp(&eb.duration.unwrap_or(0.0))
+                                    .unwrap_or(std::cmp::Ordering::Equal),
+                                5 => ea.folder.to_lowercase().cmp(&eb.folder.to_lowercase()),
+                                _ => std::cmp::Ordering::Equal,
+                            };
+                            if asc {
+                                ord
+                            } else {
+                                ord.reverse()
+                            }
+                        });
+                    }
                     hline(ui, &p);
                     let scroll_h = (ui.available_height() - 32.0).max(50.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("library_scroll")
-                        .max_height(scroll_h)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            if total_lib == 0 {
-                                if self.data.player.folders.is_empty() {
-                                    inline_empty(
-                                        ui,
-                                        Icon::Folder,
-                                        "音乐库是空的",
-                                        "点击「添加文件夹」扫描本地音乐，或直接添加音频文件到队列",
-                                        &p,
-                                    );
+                    if total_lib == 0 || filtered.is_empty() {
+                        egui::ScrollArea::vertical()
+                            .id_salt("library_scroll")
+                            .max_height(scroll_h)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                if total_lib == 0 {
+                                    if self.data.player.folders.is_empty() {
+                                        inline_empty(
+                                            ui,
+                                            Icon::Folder,
+                                            "音乐库是空的",
+                                            "点击「添加文件夹」扫描本地音乐，或直接添加音频文件到队列",
+                                            &p,
+                                        );
+                                    } else {
+                                        inline_empty(
+                                            ui,
+                                            Icon::Search,
+                                            "正在等待扫描结果",
+                                            "扫描完成后音乐会自动出现在这里，也可以在左侧重新扫描",
+                                            &p,
+                                        );
+                                    }
                                 } else {
                                     inline_empty(
                                         ui,
                                         Icon::Search,
-                                        "正在等待扫描结果",
-                                        "扫描完成后音乐会自动出现在这里，也可以在左侧重新扫描",
+                                        "没有匹配的曲目",
+                                        "换个关键词，或在左侧选择「全部音乐」",
                                         &p,
                                     );
                                 }
-                            } else if filtered.is_empty() {
-                                inline_empty(
-                                    ui,
-                                    Icon::Search,
-                                    "没有匹配的曲目",
-                                    "换个关键词，或在左侧选择「全部音乐」",
-                                    &p,
-                                );
-                            } else {
-                                for &idx in &filtered {
+                            });
+                    } else {
+                        // 虚拟滚动：仅渲染可见行
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        egui::ScrollArea::vertical()
+                            .id_salt("library_scroll")
+                            .max_height(scroll_h)
+                            .auto_shrink([false, false])
+                            .show_rows(ui, 30.0, filtered.len(), |ui, range| {
+                                for row in range {
+                                    let idx = filtered[row];
                                     let entry = &self.data.player.library[idx];
                                     let is_playing = playing_path
                                         .as_deref()
@@ -574,8 +699,8 @@ impl MusicListApp {
                                         }
                                     });
                                 }
-                            }
-                        });
+                            });
+                    }
                     });
                 });
         });

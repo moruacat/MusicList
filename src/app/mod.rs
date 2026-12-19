@@ -319,6 +319,9 @@ pub struct MusicListApp {
     pub group_props: Option<GroupProps>,
     /// 内嵌波形图缓存（标记与选区选项卡右侧）
     pub inline_wave: Option<props::InlineWave>,
+    /// 播放器表格视图排序：列索引 + 是否升序（不修改数据）
+    pub queue_sort: Option<(u8, bool)>,
+    pub library_sort: Option<(u8, bool)>,
     /// 底栏「跳至」输入框编辑状态（避免输入时被实时播放位置覆盖）
     jump_value: f64,
     jump_editing: bool,
@@ -484,6 +487,8 @@ impl MusicListApp {
             marker_popup: None,
             group_props: None,
             inline_wave: None,
+            queue_sort: None,
+            library_sort: None,
             jump_value: 0.0,
             jump_editing: false,
             jump_item: None,
