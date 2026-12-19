@@ -247,9 +247,10 @@ pub struct MusicListApp {
     /// 退出确认状态
     pub allow_close: bool,
     pub request_close: bool,
-    /// 手动闪避（底栏按钮切换 / 按住左·右 Alt 临时触发）
+    /// 手动闪避（底栏按钮 / 按住左·右 Alt 触发，支持长按生效与短按切换两种模式）
     pub manual_duck: bool,
     pub duck_held_alt: bool,
+    pub duck_button_held: bool,
     /// 上次捕获的窗口位置与大小（用于记忆）
     pub window_pos: Option<[f32; 2]>,
     pub window_size: Option<[f32; 2]>,
@@ -372,6 +373,7 @@ impl MusicListApp {
             request_close: false,
             manual_duck: false,
             duck_held_alt: false,
+            duck_button_held: false,
             window_pos: None,
             window_size: None,
             debug_shot: DebugShot {
@@ -718,6 +720,14 @@ impl MusicListApp {
                 self.data.settings.auto_limit,
                 self.data.settings.limit_threshold_db,
             );
+        }
+    }
+
+    /// 当前手动闪避是否生效
+    pub fn duck_active(&self) -> bool {
+        match self.data.settings.duck_mode {
+            DuckMode::Hold => self.duck_button_held || self.duck_held_alt,
+            DuckMode::Toggle => self.manual_duck,
         }
     }
 
@@ -1650,7 +1660,7 @@ impl MusicListApp {
 
     fn poll_engine(&mut self) {
         if let Some(engine) = &self.engine {
-            engine.set_manual_duck(self.manual_duck || self.duck_held_alt);
+            engine.set_manual_duck(self.duck_active());
             self.controller.poll(Some(engine), &self.data);
             self.music_status = engine.music_status();
             self.sfx_playing = engine.sfx_playing();
@@ -2245,11 +2255,15 @@ impl MusicListApp {
                         if next.clicked() {
                             self.controller.next(self.engine.as_ref(), &self.data);
                         }
-                        let duck_active = self.manual_duck || self.duck_held_alt;
-                        if duck_button(ui, &p, duck_active)
-                            .on_hover_text("手动闪避：压低音乐音量（快捷键：按住左 / 右 Alt）")
-                            .clicked()
-                        {
+                        let duck_mode = self.data.settings.duck_mode;
+                        let duck_active = self.duck_active();
+                        let duck_resp = duck_button(ui, &p, duck_active);
+                        self.duck_button_held = duck_resp.is_pointer_button_down_on();
+                        let duck_resp = duck_resp.on_hover_text(match duck_mode {
+                            DuckMode::Hold => "手动闪避：按住生效（快捷键：按住左 / 右 Alt）",
+                            DuckMode::Toggle => "手动闪避：点击切换开关（快捷键：按左 / 右 Alt 切换）",
+                        });
+                        if duck_mode == DuckMode::Toggle && duck_resp.clicked() {
                             self.manual_duck = !self.manual_duck;
                         }
                         ui.add_space(8.0);
@@ -2567,7 +2581,7 @@ impl MusicListApp {
                 engine.set_sfx_volume(self.data.settings.sfx_volume);
                 engine.set_master_eq(&self.data.settings.master_eq);
                 engine.set_auto_duck(self.data.settings.auto_duck, self.data.settings.duck_amount);
-                engine.set_manual_duck(self.manual_duck || self.duck_held_alt);
+                engine.set_manual_duck(self.duck_active());
                 engine.set_limiter(
                     self.data.settings.auto_limit,
                     self.data.settings.limit_threshold_db,
@@ -3754,8 +3768,12 @@ impl App for MusicListApp {
             }
         }
 
-        // 按住左 / 右 Alt 时临时闪避（与音效闪避同幅度）
-        self.duck_held_alt = ctx.input(|i| i.modifiers.alt);
+        // 手动闪避快捷键（左 / 右 Alt）：短按切换模式下按一次切换开关，长按模式下按住生效
+        let alt_now = ctx.input(|i| i.modifiers.alt);
+        if self.data.settings.duck_mode == DuckMode::Toggle && alt_now && !self.duck_held_alt {
+            self.manual_duck = !self.manual_duck;
+        }
+        self.duck_held_alt = alt_now;
 
         // 项目模式下关闭窗口时给出退出确认
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
@@ -3854,6 +3872,9 @@ impl App for MusicListApp {
 
         // 内部拖拽排序 / 跨列表移动
         self.handle_drag_drop(ctx);
+        if let Some(e) = &self.engine {
+            e.set_manual_duck(self.duck_active());
+        }
 
         if self.show_settings {
             self.ui_settings(ctx);

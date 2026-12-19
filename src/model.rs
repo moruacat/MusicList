@@ -18,6 +18,16 @@ pub enum ThemeMode {
     Light,
 }
 
+/// 手动闪避（底栏按钮 / 左右 Alt）的触发方式
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DuckMode {
+    /// 短按切换：点击按钮或按一次 Alt 切换开/关
+    #[default]
+    Toggle,
+    /// 长按生效：按住按钮或 Alt 时闪避，松开恢复
+    Hold,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AppMode {
     #[default]
@@ -531,6 +541,9 @@ pub struct AppSettings {
     /// 自动压制阈值（dB，-24 ~ 0）
     #[serde(default = "default_limit_db")]
     pub limit_threshold_db: f32,
+    /// 手动闪避触发方式（长按 / 短按切换）
+    #[serde(default)]
+    pub duck_mode: DuckMode,
     /// 上次关闭时的窗口位置（外框左上角，逻辑点）
     #[serde(default)]
     pub window_pos: Option<[f32; 2]>,
@@ -584,6 +597,7 @@ impl Default for AppSettings {
             duck_amount: default_duck_amount(),
             auto_limit: true,
             limit_threshold_db: default_limit_db(),
+            duck_mode: DuckMode::Toggle,
             window_pos: None,
             window_size: None,
         }
@@ -770,6 +784,7 @@ mod tests {
         assert!((data.settings.duck_amount - 0.6).abs() < 1e-6);
         assert!(data.settings.auto_limit);
         assert!((data.settings.limit_threshold_db + 1.0).abs() < 1e-6);
+        assert_eq!(data.settings.duck_mode, DuckMode::Toggle);
         assert!(!data.settings.master_eq.enabled);
     }
 
