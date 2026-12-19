@@ -1325,6 +1325,19 @@ impl MusicListApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 scroll_pad_top(ui);
+                if is_sfx && tab == 0 {
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        ui.vertical(|ui| {
+                            ui.set_width((ui.available_width() - 12.0).max(300.0));
+                            self.ui_cue_controls(ui, &p, &mut item, &mut dirty);
+                            ui.add_space(2.0);
+                        });
+                    });
+                    ui.add_space(4.0);
+                    hline(ui, &p);
+                    ui.add_space(4.0);
+                }
                 ui.horizontal_top(|ui| {
                     ui.add_space(10.0);
                     match tab {
@@ -1366,10 +1379,13 @@ impl MusicListApp {
                             item.fade_in = 0.0;
                             item.fade_out = 0.0;
                             item.eq = EqSettings::default();
-                            item.loop_track = false;
+                            item.set_sfx_trigger(SfxTriggerMode::Once);
                             item.repeat_count = 1;
                             item.auto_next = true;
                             item.auto_next_override = None;
+                            if is_sfx {
+                                item.sfx_route = SfxRoute::Sfx;
+                            }
                             dirty = true;
                             restart = true;
                         }
@@ -1476,6 +1492,14 @@ impl MusicListApp {
                                 dirty = true;
                             }
                             if toggle(ui, &mut item.loop_track, "循环", &p).changed() {
+                                if is_sfx {
+                                    // 音效板：旧「循环」开关与 cue 触发模式保持同步
+                                    if item.loop_track {
+                                        item.sfx_trigger = SfxTriggerMode::Loop;
+                                    } else if item.sfx_trigger == SfxTriggerMode::Loop {
+                                        item.sfx_trigger = SfxTriggerMode::Once;
+                                    }
+                                }
                                 dirty = true;
                             }
                         });

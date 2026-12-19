@@ -151,6 +151,183 @@ pub struct TrackMarker {
     pub name: String,
 }
 
+/// 音效板 cue 触发模式
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SfxTriggerMode {
+    /// 一次性：按一下完整播放一遍；播放中重复按不重播，播完自动停
+    #[default]
+    Once,
+    /// 循环：按一下循环播放，播放中再按淡出停止
+    Loop,
+    /// 保持：按住循环播放，松开淡出停止
+    Hold,
+    /// 切换：按一下播放，播放中再按淡出停止
+    Toggle,
+    /// 停止其他：先淡出停止其它正在播放的音效，再播放本个一遍
+    StopOthers,
+    /// 淡出停止：停止类 cue，按下仅将正在播放的本个音效淡出停止
+    FadeStop,
+}
+
+impl SfxTriggerMode {
+    pub const ALL: [SfxTriggerMode; 6] = [
+        SfxTriggerMode::Once,
+        SfxTriggerMode::Loop,
+        SfxTriggerMode::Hold,
+        SfxTriggerMode::Toggle,
+        SfxTriggerMode::StopOthers,
+        SfxTriggerMode::FadeStop,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SfxTriggerMode::Once => "一次性",
+            SfxTriggerMode::Loop => "循环",
+            SfxTriggerMode::Hold => "保持（按住）",
+            SfxTriggerMode::Toggle => "切换",
+            SfxTriggerMode::StopOthers => "停止其他",
+            SfxTriggerMode::FadeStop => "淡出停止",
+        }
+    }
+
+    /// 音效格上显示的极短标签
+    pub fn short(self) -> &'static str {
+        match self {
+            SfxTriggerMode::Once => "一次",
+            SfxTriggerMode::Loop => "循环",
+            SfxTriggerMode::Hold => "按住",
+            SfxTriggerMode::Toggle => "切换",
+            SfxTriggerMode::StopOthers => "停他",
+            SfxTriggerMode::FadeStop => "淡停",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            SfxTriggerMode::Once => "一次性：按一下从头播放一遍，播完自动停止；播放中重复按不会重播",
+            SfxTriggerMode::Loop => "循环：按一下循环播放，再按一下淡出停止",
+            SfxTriggerMode::Hold => "保持：按住时循环播放，松开淡出停止（鼠标按住音效格或按住对应数字键）",
+            SfxTriggerMode::Toggle => "切换：按一下播放一遍，播放中再按一下淡出停止",
+            SfxTriggerMode::StopOthers => "停止其他：先淡出停止其它正在播放的音效，再播放本个一遍",
+            SfxTriggerMode::FadeStop => "淡出停止：停止类 Cue——本个正在播放时按下会淡出停止，未播放时不动作",
+        }
+    }
+}
+
+/// 音效输出路由（混入哪条通道总线）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SfxRoute {
+    /// 音效通道（默认，受音效音量 / 静音 / 独奏与自动闪避控制）
+    #[default]
+    Sfx,
+    /// 音乐通道（跟随音乐音量 / 静音 / 独奏与闪避压低）
+    Music,
+}
+
+impl SfxRoute {
+    pub const ALL: [SfxRoute; 2] = [SfxRoute::Sfx, SfxRoute::Music];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SfxRoute::Sfx => "音效通道",
+            SfxRoute::Music => "音乐通道",
+        }
+    }
+
+    pub fn short(self) -> &'static str {
+        match self {
+            SfxRoute::Sfx => "音效",
+            SfxRoute::Music => "音乐",
+        }
+    }
+
+    pub fn as_u8(self) -> u8 {
+        match self {
+            SfxRoute::Sfx => 0,
+            SfxRoute::Music => 1,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => SfxRoute::Music,
+            _ => SfxRoute::Sfx,
+        }
+    }
+}
+
+/// Cue 颜色标记（用于音效格与分页着色）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CueColor {
+    #[default]
+    None,
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Cyan,
+    Blue,
+    Purple,
+    Pink,
+}
+
+impl CueColor {
+    pub const ALL: [CueColor; 9] = [
+        CueColor::None,
+        CueColor::Red,
+        CueColor::Orange,
+        CueColor::Yellow,
+        CueColor::Green,
+        CueColor::Cyan,
+        CueColor::Blue,
+        CueColor::Purple,
+        CueColor::Pink,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CueColor::None => "无",
+            CueColor::Red => "红",
+            CueColor::Orange => "橙",
+            CueColor::Yellow => "黄",
+            CueColor::Green => "绿",
+            CueColor::Cyan => "青",
+            CueColor::Blue => "蓝",
+            CueColor::Purple => "紫",
+            CueColor::Pink => "粉",
+        }
+    }
+
+    /// 颜色的 RGB 值（None 返回 None）
+    pub fn rgb(self) -> Option<(u8, u8, u8)> {
+        match self {
+            CueColor::None => None,
+            CueColor::Red => Some((0xEF, 0x6A, 0x6A)),
+            CueColor::Orange => Some((0xF2, 0x9A, 0x4B)),
+            CueColor::Yellow => Some((0xE8, 0xC9, 0x4A)),
+            CueColor::Green => Some((0x52, 0xC4, 0x7A)),
+            CueColor::Cyan => Some((0x45, 0xC7, 0xC7)),
+            CueColor::Blue => Some((0x5A, 0x9B, 0xF5)),
+            CueColor::Purple => Some((0xA5, 0x7B, 0xEA)),
+            CueColor::Pink => Some((0xE8, 0x77, 0xB8)),
+        }
+    }
+}
+
+/// 音效板分页信息（名称 / 颜色 / 备注；缺失的分页使用默认名称）
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SoundboardPage {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub color: CueColor,
+    #[serde(default)]
+    pub notes: String,
+}
+
 /// 一个可播放条目（音乐或音效），带独立属性
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TrackItem {
@@ -207,6 +384,18 @@ pub struct TrackItem {
     /// 音效板槽位（0 起的格子序号；None 表示尚未分配，加载时会自动规范化）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soundboard_slot: Option<usize>,
+    /// 音效触发模式（P1 cue 系统）
+    #[serde(default)]
+    pub sfx_trigger: SfxTriggerMode,
+    /// 音效输出路由（音效通道 / 音乐通道）
+    #[serde(default)]
+    pub sfx_route: SfxRoute,
+    /// Cue 颜色标记
+    #[serde(default)]
+    pub cue_color: CueColor,
+    /// Cue 备注（主持提示等）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub cue_notes: String,
 }
 
 impl TrackItem {
@@ -236,7 +425,26 @@ impl TrackItem {
             group_id: None,
             markers: Vec::new(),
             soundboard_slot: None,
+            sfx_trigger: SfxTriggerMode::Once,
+            sfx_route: SfxRoute::Sfx,
+            cue_color: CueColor::None,
+            cue_notes: String::new(),
         }
+    }
+
+    /// 实际生效的触发模式：兼容旧数据（旧数据只有 loop_track 开关）
+    pub fn effective_sfx_trigger(&self) -> SfxTriggerMode {
+        if self.sfx_trigger == SfxTriggerMode::Once && self.loop_track {
+            SfxTriggerMode::Loop
+        } else {
+            self.sfx_trigger
+        }
+    }
+
+    /// 设置触发模式并同步旧的循环字段（让旧版本/其他路径保持一致）
+    pub fn set_sfx_trigger(&mut self, mode: SfxTriggerMode) {
+        self.sfx_trigger = mode;
+        self.loop_track = matches!(mode, SfxTriggerMode::Loop);
     }
 
     /// 有效结束时间：显式结束点优先，否则使用总时长
@@ -295,6 +503,9 @@ pub struct Program {
     /// 已折叠（收起）的音乐组 id 列表（仅播放列表视图状态）
     #[serde(default)]
     pub collapsed_groups: Vec<u64>,
+    /// 音效板分页信息（名称 / 颜色 / 备注；索引即页码，从 0 起）
+    #[serde(default)]
+    pub soundboard_pages: Vec<SoundboardPage>,
 }
 
 impl Program {
@@ -309,7 +520,43 @@ impl Program {
             auto_next_group: true,
             auto_next_tracks: true,
             collapsed_groups: Vec::new(),
+            soundboard_pages: Vec::new(),
         }
+    }
+
+    /// 分页名称（未命名时返回「第 N 页」）
+    pub fn page_name(&self, page: usize) -> String {
+        match self.soundboard_pages.get(page).map(|p| p.name.trim()) {
+            Some(name) if !name.is_empty() => name.to_string(),
+            _ => format!("第 {} 页", page + 1),
+        }
+    }
+
+    pub fn page_color(&self, page: usize) -> CueColor {
+        self.soundboard_pages
+            .get(page)
+            .map(|p| p.color)
+            .unwrap_or(CueColor::None)
+    }
+
+    pub fn page_notes(&self, page: usize) -> &str {
+        self.soundboard_pages
+            .get(page)
+            .map(|p| p.notes.as_str())
+            .unwrap_or("")
+    }
+
+    /// 取（必要时扩展）指定分页信息
+    pub fn page_mut(&mut self, page: usize) -> &mut SoundboardPage {
+        while self.soundboard_pages.len() <= page {
+            self.soundboard_pages.push(SoundboardPage::default());
+        }
+        &mut self.soundboard_pages[page]
+    }
+
+    /// 分页总数（至少 1 页，始终保留一个尾部空白页用于拖放落位）
+    pub fn soundboard_page_count(&self) -> usize {
+        self.soundboard_slot_count() / 9 + 1
     }
 
     /// 规范化音效板槽位：保留已有且不冲突的槽位，为缺失/重复的条目分配最小空闲槽位
@@ -894,6 +1141,74 @@ mod tests {
         assert!((data.settings.props_width - 324.0).abs() < 1e-6);
         assert!((data.settings.props_bottom_height - 240.0).abs() < 1e-6);
         assert!(!data.settings.props_collapsed);
+        // P1 音效 cue 字段：旧数据默认值
+        assert_eq!(t.sfx_trigger, SfxTriggerMode::Once);
+        assert_eq!(t.sfx_route, SfxRoute::Sfx);
+        assert_eq!(t.cue_color, CueColor::None);
+        assert!(t.cue_notes.is_empty());
+        assert!(data.projects[0].programs[0].soundboard_pages.is_empty());
+    }
+
+    #[test]
+    fn sfx_cue_trigger_modes_and_serde() {
+        // 六种触发模式标签互不相同且提示非空
+        let mut labels = std::collections::HashSet::new();
+        for m in SfxTriggerMode::ALL {
+            assert!(labels.insert(m.label()), "重复标签：{}", m.label());
+            assert!(!m.short().is_empty());
+            assert!(!m.hint().is_empty());
+        }
+        let mut item = TrackItem::new(9, PathBuf::from("sfx.wav"));
+        assert_eq!(item.effective_sfx_trigger(), SfxTriggerMode::Once);
+        // 旧数据仅设置 loop_track=true 时按循环处理
+        item.loop_track = true;
+        assert_eq!(item.effective_sfx_trigger(), SfxTriggerMode::Loop);
+        // 新接口同步旧字段
+        item.set_sfx_trigger(SfxTriggerMode::Hold);
+        assert!(!item.loop_track);
+        assert_eq!(item.effective_sfx_trigger(), SfxTriggerMode::Hold);
+        item.set_sfx_trigger(SfxTriggerMode::Loop);
+        assert!(item.loop_track);
+        item.sfx_route = SfxRoute::Music;
+        item.cue_color = CueColor::Purple;
+        item.cue_notes = "主持人入场".into();
+        let json = serde_json::to_string(&item).unwrap();
+        assert!(json.contains("\"sfx_trigger\":\"loop\""));
+        assert!(json.contains("\"sfx_route\":\"music\""));
+        assert!(json.contains("\"cue_color\":\"purple\""));
+        let back: TrackItem = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, item);
+        // 颜色表：除 None 外都应有 RGB 值
+        for c in CueColor::ALL {
+            assert_eq!(c.rgb().is_none(), c == CueColor::None, "{}", c.label());
+        }
+        assert_eq!(SfxRoute::from_u8(1), SfxRoute::Music);
+        assert_eq!(SfxRoute::from_u8(0), SfxRoute::Sfx);
+    }
+
+    #[test]
+    fn soundboard_page_meta_helpers() {
+        let mut prog = Program::new(1, "P".into());
+        assert_eq!(prog.page_name(0), "第 1 页");
+        assert_eq!(prog.page_color(0), CueColor::None);
+        assert_eq!(prog.page_notes(0), "");
+        assert_eq!(prog.soundboard_page_count(), 1);
+        prog.page_mut(1).name = " 伴奏页 ".into();
+        prog.page_mut(1).color = CueColor::Cyan;
+        prog.page_mut(1).notes = "签约前播放".into();
+        assert_eq!(prog.page_name(1), "伴奏页");
+        assert_eq!(prog.page_color(1), CueColor::Cyan);
+        assert_eq!(prog.page_notes(1), "签约前播放");
+        let mut t = TrackItem::new(5, PathBuf::from("x.wav"));
+        t.soundboard_slot = Some(9);
+        prog.soundboard.push(t);
+        // 槽位 9 在第 2 页，且始终保留一个尾部空白页
+        assert_eq!(prog.soundboard_page_count(), 2);
+        // 分页信息随节目序列化
+        let json = serde_json::to_string(&prog).unwrap();
+        let back: Program = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.page_name(1), "伴奏页");
+        assert_eq!(back.page_notes(1), "签约前播放");
     }
 
     #[test]

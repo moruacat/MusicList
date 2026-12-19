@@ -1,5 +1,7 @@
 pub mod home;
 pub mod commands;
+#[allow(dead_code)]
+pub mod cue_bus;
 pub mod history;
 pub mod hotkeys;
 pub mod integration;
@@ -16,7 +18,7 @@ pub mod waveform_ui;
 pub mod widgets;
 
 use crate::audio::decode::is_audio_file;
-use crate::audio::engine::{AudioEngine, MusicStatus};
+use crate::audio::engine::{AudioEngine, MusicStatus, SfxStatus};
 use crate::controller::PlaybackController;
 use crate::model::*;
 use crate::persist;
@@ -56,6 +58,8 @@ pub enum DialogAction {
     RenameTrack(u64),
     NewGroup { project_id: u64, program_id: u64 },
     RenameGroup { project_id: u64, program_id: u64, group_id: u64 },
+    RenameSfxPage { project_id: u64, program_id: u64, page: usize },
+    EditSfxPageNotes { project_id: u64, program_id: u64, page: usize },
 }
 
 pub struct InputDialog {
@@ -271,7 +275,10 @@ pub struct MusicListApp {
     pub onboarding_assoc: bool,
     // 引擎状态缓存
     pub music_status: Option<MusicStatus>,
-    pub sfx_playing: Vec<(u64, f32)>,
+    /// 正在播放/淡出中的音效状态（含进度、剩余时间、循环/淡出标记）
+    pub sfx_states: Vec<SfxStatus>,
+    /// 音效触发事件总线（预留 MIDI / OSC 后端接入）
+    pub cue_bus: cue_bus::CueBus,
     /// 起始段编辑中（拖动结束后触发重新播放）
     pub trim_dirty: bool,
     // 音频设备
@@ -279,9 +286,23 @@ pub struct MusicListApp {
     pub show_device_popup: bool,
     /// 文件关联状态缓存
     pub assoc_status: integration::AssocStatus,
-    // 音效板分页
+    // 音效板分页与 cue 系统
     pub sb_page: usize,
     sb_scroll_acc: f32,
+    /// 音效板视图：false = 网格，true = cue 列表
+    pub sb_view_list: bool,
+    /// cue 列表搜索关键字
+    pub sb_search: String,
+    /// cue 列表模式筛选（None 为全部）
+    pub sb_filter_mode: Option<SfxTriggerMode>,
+    /// cue 列表仅显示正在播放
+    pub sb_playing_only: bool,
+    /// cue 列表批量编辑勾选集合
+    pub sb_selected: HashSet<u64>,
+    /// 鼠标按住触发中的音效 id（Hold 模式）
+    sb_hold_mouse: HashSet<u64>,
+    /// 键盘按住触发中的音效 id 与对应按键
+    sb_hold_keys: HashMap<u64, egui::Key>,
     // 快捷键录制
     pub recording: Option<HotkeyTarget>,
     // 撤销 / 重做与命令面板（P0）
@@ -466,13 +487,21 @@ impl MusicListApp {
             onboarding_choice,
             onboarding_assoc: false,
             music_status: None,
-            sfx_playing: Vec::new(),
+            sfx_states: Vec::new(),
+            cue_bus: cue_bus::CueBus::new(),
             trim_dirty: false,
             audio_devices,
             show_device_popup: false,
             assoc_status: integration::association_status(),
             sb_page: 0,
             sb_scroll_acc: 0.0,
+            sb_view_list: false,
+            sb_search: String::new(),
+            sb_filter_mode: None,
+            sb_playing_only: false,
+            sb_selected: HashSet::new(),
+            sb_hold_mouse: HashSet::new(),
+            sb_hold_keys: HashMap::new(),
             recording: None,
             history: history::History::default(),
             history_state: history::EditSnapshot {
@@ -2251,15 +2280,154 @@ impl MusicListApp {
         }
     }
 
-    pub fn toggle_sfx_item(&mut self, id: u64) {
+    /// `id` 所在音效板位置：(项目 id, 节目 id, 槽位)
+    pub fn sfx_location(&self, id: u64) -> Option<(u64, u64, Option<usize>)> {
+        for p in &self.data.projects {
+            for g in &p.programs {
+                if let Some(t) = g.soundboard.iter().find(|t| t.id == id) {
+                    return Some((p.id, g.id, t.soundboard_slot));
+                }
+            }
+        }
+        None
+    }
+
+    fn emit_cue_event(&self, id: u64, kind: cue_bus::CueEventKind) {
+        if let Some((project_id, program_id, slot)) = self.sfx_location(id) {
+            self.cue_bus.emit(cue_bus::CueEvent {
+                project_id,
+                program_id,
+                item_id: id,
+                slot,
+                kind,
+            });
+        }
+    }
+
+    /// 按音效的触发模式触发 cue（点击音效格、数字键或「触发」按钮都走这里）
+    pub fn trigger_sfx_item(&mut self, id: u64) {
         let Some(engine) = &self.engine else {
             self.show_toast(ToastKind::Error, "音频引擎不可用");
             return;
         };
-        let Some(item) = self.data.find_track(id).cloned() else { return };
-        if let Err(e) = engine.toggle_sfx(&item) {
-            self.show_toast(ToastKind::Error, e);
+        let Some(item) = self.data.find_track(id).cloned() else {
+            return;
+        };
+        let mode = item.effective_sfx_trigger();
+        let playing = engine.is_sfx_playing(id);
+        let res: Result<bool, String> = match mode {
+            SfxTriggerMode::Once => {
+                if playing {
+                    Ok(false)
+                } else {
+                    engine.start_sfx(&item, false, false)
+                }
+            }
+            SfxTriggerMode::Loop => {
+                if playing {
+                    engine.stop_sfx(id);
+                    Ok(true)
+                } else {
+                    engine.start_sfx(&item, true, false)
+                }
+            }
+            SfxTriggerMode::Hold => {
+                if playing {
+                    Ok(false)
+                } else {
+                    engine.start_sfx(&item, true, false)
+                }
+            }
+            SfxTriggerMode::Toggle => {
+                if playing {
+                    engine.stop_sfx(id);
+                    Ok(true)
+                } else {
+                    engine.start_sfx(&item, false, false)
+                }
+            }
+            SfxTriggerMode::StopOthers => {
+                engine.stop_other_sfx(id);
+                engine.start_sfx(&item, false, true)
+            }
+            SfxTriggerMode::FadeStop => {
+                if playing {
+                    engine.stop_sfx(id);
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+        };
+        match res {
+            Ok(true) => {
+                let kind = if mode == SfxTriggerMode::Hold {
+                    cue_bus::CueEventKind::HoldStart
+                } else if playing
+                    && matches!(
+                        mode,
+                        SfxTriggerMode::Loop | SfxTriggerMode::Toggle | SfxTriggerMode::FadeStop
+                    )
+                {
+                    cue_bus::CueEventKind::Stop
+                } else {
+                    cue_bus::CueEventKind::Trigger
+                };
+                self.emit_cue_event(id, kind);
+            }
+            Ok(false) => {}
+            Err(e) => self.show_toast(ToastKind::Error, e),
         }
+    }
+
+    /// Hold 模式松开：淡出停止
+    pub fn release_sfx_item(&mut self, id: u64) {
+        self.sb_hold_mouse.remove(&id);
+        self.sb_hold_keys.remove(&id);
+        let playing = self
+            .engine
+            .as_ref()
+            .map(|e| e.is_sfx_playing(id))
+            .unwrap_or(false);
+        if let Some(engine) = &self.engine {
+            engine.stop_sfx(id);
+        }
+        if playing {
+            self.emit_cue_event(id, cue_bus::CueEventKind::Release);
+        }
+    }
+
+    /// 停止单个音效（淡出）
+    pub fn stop_sfx_item(&mut self, id: u64) {
+        self.sb_hold_mouse.remove(&id);
+        self.sb_hold_keys.retain(|k, _| *k != id);
+        let playing = self
+            .engine
+            .as_ref()
+            .map(|e| e.is_sfx_playing(id))
+            .unwrap_or(false);
+        if let Some(engine) = &self.engine {
+            engine.stop_sfx(id);
+        }
+        if playing {
+            self.emit_cue_event(id, cue_bus::CueEventKind::Stop);
+        }
+    }
+
+    /// 停止全部音效（同时清空按住状态）
+    pub fn stop_all_sfx_items(&mut self) {
+        self.sb_hold_mouse.clear();
+        self.sb_hold_keys.clear();
+        if let Some(engine) = &self.engine {
+            engine.stop_all_sfx();
+        }
+        self.cue_bus.emit(cue_bus::CueEvent {
+            project_id: self.selected_project.unwrap_or(0),
+            program_id: self.selected_program.unwrap_or(0),
+            item_id: 0,
+            slot: None,
+            kind: cue_bus::CueEventKind::StopAll,
+        });
     }
 
     /// 按曲目 id 播放（自动判断所在列表：项目播放列表 / 音效板 / 播放器队列）
@@ -2277,7 +2445,7 @@ impl MusicListApp {
                     return;
                 }
                 if program.soundboard.iter().any(|t| t.id == id) {
-                    self.toggle_sfx_item(id);
+                    self.trigger_sfx_item(id);
                     return;
                 }
             }
@@ -2502,6 +2670,26 @@ impl MusicListApp {
                 }
                 self.mark_dirty();
             }
+            DialogAction::RenameSfxPage {
+                project_id,
+                program_id,
+                page,
+            } => {
+                if let Some(prog) = self.data.program_mut(project_id, program_id) {
+                    prog.page_mut(page).name = value.trim().to_string();
+                }
+                self.mark_dirty();
+            }
+            DialogAction::EditSfxPageNotes {
+                project_id,
+                program_id,
+                page,
+            } => {
+                if let Some(prog) = self.data.program_mut(project_id, program_id) {
+                    prog.page_mut(page).notes = value;
+                }
+                self.mark_dirty();
+            }
         }
     }
 
@@ -2581,7 +2769,7 @@ impl MusicListApp {
             engine.set_manual_duck(self.duck_active());
             self.controller.poll(Some(engine), &self.data);
             self.music_status = engine.music_status();
-            self.sfx_playing = engine.sfx_playing();
+            self.sfx_states = engine.sfx_status();
             let m = engine.meter_levels();
             self.meter_l += (m.left - self.meter_l) * 0.35;
             self.meter_r += (m.right - self.meter_r) * 0.35;
@@ -2594,7 +2782,7 @@ impl MusicListApp {
             }
         } else {
             self.music_status = None;
-            self.sfx_playing.clear();
+            self.sfx_states.clear();
             self.meter_l = 0.0;
             self.meter_r = 0.0;
             self.meter_music = 0.0;
@@ -2934,7 +3122,7 @@ impl MusicListApp {
             return;
         };
         // 始终保留一个尾部空白页，便于把音效拖到新的一页
-        let pages = program.soundboard_slot_count() / soundboard::SB_PER_PAGE + 1;
+        let pages = program.soundboard_page_count();
         let cur = self.sb_page as i32;
         let next = (cur + delta).clamp(0, pages as i32 - 1);
         self.sb_page = next as usize;
@@ -2942,16 +3130,21 @@ impl MusicListApp {
 
     /// 数字键 1-9（含小键盘）触发当前页对应音效
     fn handle_sfx_number_keys(&mut self, ctx: &egui::Context) {
-        let Some(program) = self.current_program() else {
-            return;
-        };
         let start = self.sb_page * soundboard::SB_PER_PAGE;
-        let ids: Vec<Option<u64>> = (0..soundboard::SB_PER_PAGE)
-            .map(|k| program.sfx_at_slot(start + k).map(|t| t.id))
-            .collect();
-        if ids.iter().all(|x| x.is_none()) {
-            return;
-        }
+        // 当前页 9 格的 (id, 有效触发模式)
+        let infos: Vec<(u64, SfxTriggerMode)> = self
+            .current_program()
+            .map(|program| {
+                (0..soundboard::SB_PER_PAGE)
+                    .filter_map(|k| {
+                        program
+                            .sfx_at_slot(start + k)
+                            .map(|t| (t.id, t.effective_sfx_trigger()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let current_ids: HashSet<u64> = infos.iter().map(|(id, _)| *id).collect();
         let keys = [
             egui::Key::Num1,
             egui::Key::Num2,
@@ -2963,18 +3156,43 @@ impl MusicListApp {
             egui::Key::Num8,
             egui::Key::Num9,
         ];
-        let pressed: Option<usize> = ctx.input(|i| {
+        let (to_trigger, hold_start, hold_release) = ctx.input(|i| {
+            let mut trig: Vec<u64> = Vec::new();
+            let mut hstart: Vec<(u64, egui::Key)> = Vec::new();
+            let mut hrel: Vec<u64> = Vec::new();
+            // 松开/换页：释放不再按住的保持键
+            for (id, key) in self.sb_hold_keys.iter() {
+                if !i.key_down(*key) || !current_ids.contains(id) {
+                    hrel.push(*id);
+                }
+            }
             if i.modifiers.ctrl || i.modifiers.alt {
-                return None;
+                return (trig, hstart, hrel);
             }
-            keys.iter().position(|k| i.key_pressed(*k))
+            for (slot, (id, mode)) in infos.iter().enumerate() {
+                let key = keys[slot];
+                if *mode == SfxTriggerMode::Hold {
+                    if i.key_down(key) && !self.sb_hold_keys.contains_key(id) {
+                        hstart.push((*id, key));
+                    }
+                } else if i.key_pressed(key) {
+                    trig.push(*id);
+                }
+            }
+            (trig, hstart, hrel)
         });
-        if let Some(slot) = pressed {
-            if let Some(Some(id)) = ids.get(slot) {
-                let id = *id;
-                self.select_single(id);
-                self.toggle_sfx_item(id);
-            }
+        for (id, key) in hold_start {
+            self.sb_hold_keys.insert(id, key);
+            self.select_single(id);
+            self.trigger_sfx_item(id);
+        }
+        for id in hold_release {
+            self.sb_hold_keys.remove(&id);
+            self.release_sfx_item(id);
+        }
+        for id in to_trigger {
+            self.select_single(id);
+            self.trigger_sfx_item(id);
         }
     }
 
@@ -3079,6 +3297,19 @@ impl MusicListApp {
                 }
                 if hotkeys::is_pressed(ctx, &hk.sfx_page_next) {
                     self.sfx_page(1);
+                }
+                // PageUp / PageDown 固定翻页（额外于可配置的 ↑ / ↓）
+                let page_turn = ctx.input(|i| {
+                    if i.key_pressed(egui::Key::PageUp) {
+                        -1
+                    } else if i.key_pressed(egui::Key::PageDown) {
+                        1
+                    } else {
+                        0
+                    }
+                });
+                if page_turn != 0 {
+                    self.sfx_page(page_turn);
                 }
                 if self.data.settings.sfx_keys_enabled {
                     self.handle_sfx_number_keys(ctx);
@@ -5119,7 +5350,7 @@ impl MusicListApp {
             let (Some(pid), Some(gid)) = (self.selected_project, self.selected_program) else {
                 return None;
             };
-            if self.soundboard_rect.contains(pos) {
+            if !self.soundboard_slot_rects.is_empty() && self.soundboard_rect.contains(pos) {
                 let slot = grid_slot_at(&self.soundboard_slot_rects, pos);
                 return Some(DropTarget::Soundboard {
                     project_id: pid,
@@ -5453,8 +5684,56 @@ impl MusicListApp {
                 }
                 None => Some("松手后移到此处".to_string()),
             },
-            DropTarget::Soundboard { slot, .. } => {
-                Some(format!("松手后移到音效板第 {} 格", slot + 1))
+            DropTarget::Soundboard {
+                project_id,
+                program_id,
+                slot,
+            } => {
+                let mut msg = format!("松手后移到音效板第 {} 格", slot + 1);
+                if let Some(prog) = self.data.program(*project_id, *program_id) {
+                    let occupant = prog
+                        .soundboard
+                        .iter()
+                        .find(|t| t.soundboard_slot == Some(*slot) && t.id != drag.item_id);
+                    let same = matches!(
+                        &drag.source,
+                        DragSource::Soundboard { project_id: p, program_id: g }
+                            if *p == *project_id && *g == *program_id
+                    );
+                    if let Some(occ) = occupant {
+                        if same {
+                            if let Some(cur_slot) = self
+                                .data
+                                .find_track(drag.item_id)
+                                .and_then(|t| t.soundboard_slot)
+                            {
+                                msg = format!(
+                                    "松手后与「{}」交换：原音效将移至第 {} 格",
+                                    occ.title,
+                                    cur_slot + 1
+                                );
+                            }
+                        } else {
+                            // 与落位处理逻辑一致：原音效移到最小空闲格
+                            let used: HashSet<usize> = prog
+                                .soundboard
+                                .iter()
+                                .filter(|t| t.id != occ.id)
+                                .filter_map(|t| t.soundboard_slot)
+                                .collect();
+                            let mut free = 0usize;
+                            while used.contains(&free) {
+                                free += 1;
+                            }
+                            msg = format!(
+                                "原音效「{}」将移至第 {} 格",
+                                occ.title,
+                                free + 1
+                            );
+                        }
+                    }
+                }
+                Some(msg)
             }
             DropTarget::Queue { .. } => Some("松手后移到播放队列".to_string()),
         }
@@ -6411,7 +6690,7 @@ impl App for MusicListApp {
         // 播放中/扫描中/提示显示中持续刷新
         if self.music_status.is_some()
             || self.scan.running
-            || !self.sfx_playing.is_empty()
+            || !self.sfx_states.is_empty()
             || self.controller.now.is_some()
             || self.wave_editor.is_some()
             || self

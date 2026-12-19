@@ -2,7 +2,7 @@
 
 use crate::audio::eq::EqCoeffs;
 use crate::audio::track::{db_to_lin, render_track, TrackRuntime};
-use crate::model::{EqSettings, TrackItem};
+use crate::model::{EqSettings, SfxRoute, TrackItem};
 use arc_swap::ArcSwap;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
@@ -24,6 +24,20 @@ pub struct MusicStatus {
     pub pos_sec: f64,
     /// 曲目总时长（秒），未知为 0
     pub duration_sec: f64,
+}
+
+/// 正在播放（或淡出中）的音效状态快照
+#[derive(Clone, Copy, Debug)]
+pub struct SfxStatus {
+    pub id: u64,
+    /// 当前播放区间进度 0..1
+    pub progress: f32,
+    /// 距本次结束的剩余秒数
+    pub remaining_sec: f64,
+    /// 是否循环（当前循环中）
+    pub looping: bool,
+    /// 是否处于淡出停止过程
+    pub fading: bool,
 }
 
 /// 实时电平表快照（线性峰值 0..1+）
@@ -166,7 +180,9 @@ impl CallbackCtx {
 
         // 音效播放时自动压低音乐音量（ducking）；手动闪避按钮/Alt 使用同一幅度独立触发
         // 闪避音量过渡：进入闪避约 80ms、恢复约 350ms，避免音量突变
-        let sfx_active = mixer.sfx.iter().any(|t| !t.is_finished());
+        let sfx_active = mixer.sfx.iter().any(|t| {
+            !t.is_finished() && SfxRoute::from_u8(t.route.load(Ordering::Relaxed)) == SfxRoute::Sfx
+        });
         let manual_duck = inner.manual_duck.load(Ordering::Relaxed);
         let ducking = manual_duck || (inner.auto_duck.load(Ordering::Relaxed) && sfx_active);
         let duck_target = if ducking {
@@ -207,16 +223,13 @@ impl CallbackCtx {
         }
         mixer.music_cur += (music_target - mixer.music_cur) * 0.25;
 
-        // 音效通道（含淡出中的旧轨道）
+        // 音效通道（含淡出中的旧轨道）；按路由混入音效总线或音乐总线
         for track in mixer.sfx.iter().chain(mixer.dying.iter()) {
-            render_track(
-                track,
-                frames,
-                rate,
-                &mut t.sfx_l,
-                &mut t.sfx_r,
-                master_eq,
-            );
+            if SfxRoute::from_u8(track.route.load(Ordering::Relaxed)) == SfxRoute::Music {
+                render_track(track, frames, rate, &mut t.mus_l, &mut t.mus_r, master_eq);
+            } else {
+                render_track(track, frames, rate, &mut t.sfx_l, &mut t.sfx_r, master_eq);
+            }
         }
         mixer.sfx_cur += (sfx_target - mixer.sfx_cur) * 0.25;
         mixer.master_cur += (master_target - mixer.master_cur) * 0.25;
@@ -593,8 +606,18 @@ impl AudioEngine {
         }
     }
 
-    /// 触发/停止音效（同一音效正在播放时再次触发即停止）
-    pub fn toggle_sfx(&self, item: &TrackItem) -> Result<(), String> {
+    /// 启动音效（供 cue 触发模式使用）
+    ///
+    /// - `force_loop`：是否强制循环（忽略音效条目自身的循环开关）
+    /// - `restart`：正在播放同一音效时是否先淡出再从头重启；false 时忽略本次触发
+    ///
+    /// 返回 Ok(true) 表示已开始新的播放，Ok(false) 表示因已在播放而忽略。
+    pub fn start_sfx(
+        &self,
+        item: &TrackItem,
+        force_loop: bool,
+        restart: bool,
+    ) -> Result<bool, String> {
         {
             let mut mixer = self.inner.mixer.lock().unwrap();
             if let Some(pos) = mixer
@@ -602,29 +625,80 @@ impl AudioEngine {
                 .iter()
                 .position(|t| t.id == item.id && !t.is_finished())
             {
-                let t = mixer.sfx.remove(pos);
-                t.stop_fade.store(true, Ordering::Relaxed);
-                mixer.dying.push(t);
-                return Ok(());
+                if !restart {
+                    return Ok(false);
+                }
+                let old = mixer.sfx.remove(pos);
+                old.stop_fade.store(true, Ordering::Relaxed);
+                mixer.dying.push(old);
             }
         }
+        // 打开文件/启动解码线程在锁外完成，避免阻塞音频回调
         let rt = TrackRuntime::start(item, self.sample_rate)?;
+        rt.loop_track.store(force_loop, Ordering::Relaxed);
+        rt.route
+            .store(item.sfx_route.as_u8(), Ordering::Relaxed);
         let mut mixer = self.inner.mixer.lock().unwrap();
-        if mixer.sfx.iter().any(|t| t.id == item.id) {
-            return Ok(());
-        }
-        // 同时播放的音效数量上限，避免意外堆积
         const MAX_SFX: usize = 24;
         if mixer.sfx.len() >= MAX_SFX {
             return Err("同时播放的音效数量已达上限".into());
         }
         mixer.sfx.push(rt);
-        Ok(())
+        Ok(true)
+    }
+
+    /// 淡出停止除 `keep_id` 外的所有正在播放的音效
+    pub fn stop_other_sfx(&self, keep_id: u64) {
+        let mut mixer = self.inner.mixer.lock().unwrap();
+        let mut i = 0;
+        while i < mixer.sfx.len() {
+            if mixer.sfx[i].id != keep_id {
+                let t = mixer.sfx.remove(i);
+                t.stop_fade.store(true, Ordering::Relaxed);
+                mixer.dying.push(t);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// 实时契约：当前所有正在播放或淡出中的音效状态（含进度、剩余时间、循环/淡出标记）
+    pub fn sfx_status(&self) -> Vec<SfxStatus> {
+        let mixer = self.inner.mixer.lock().unwrap();
+        let mut out = Vec::with_capacity(mixer.sfx.len() + mixer.dying.len());
+        for t in mixer.sfx.iter() {
+            if t.is_finished() {
+                continue;
+            }
+            let pos = t.position_sec();
+            out.push(SfxStatus {
+                id: t.id,
+                progress: t.progress(),
+                remaining_sec: (t.duration_sec - pos).max(0.0),
+                looping: t.loop_track.load(Ordering::Relaxed)
+                    || t.repeat_count.load(Ordering::Relaxed) > 1,
+                fading: false,
+            });
+        }
+        for t in mixer.dying.iter() {
+            if t.is_finished() || !t.stop_fade.load(Ordering::Relaxed) {
+                continue;
+            }
+            let pos = t.position_sec();
+            out.push(SfxStatus {
+                id: t.id,
+                progress: t.progress(),
+                remaining_sec: (t.duration_sec - pos).max(0.0),
+                looping: false,
+                fading: true,
+            });
+        }
+        out
     }
 
     pub fn stop_sfx(&self, id: u64) {
         let mut mixer = self.inner.mixer.lock().unwrap();
-        if let Some(pos) = mixer.sfx.iter().position(|t| t.id == id) {
+        while let Some(pos) = mixer.sfx.iter().position(|t| t.id == id) {
             let t = mixer.sfx.remove(pos);
             t.stop_fade.store(true, Ordering::Relaxed);
             mixer.dying.push(t);
@@ -647,17 +721,6 @@ impl AudioEngine {
                 t.update_params(item);
             }
         }
-    }
-
-    /// 正在播放的音效：返回 (id, 播放进度 0..1)
-    pub fn sfx_playing(&self) -> Vec<(u64, f32)> {
-        let mut mixer = self.inner.mixer.lock().unwrap();
-        mixer.sfx.retain(|t| !t.is_finished());
-        mixer
-            .sfx
-            .iter()
-            .map(|t| (t.id, t.progress()))
-            .collect()
     }
 
     pub fn is_sfx_playing(&self, id: u64) -> bool {

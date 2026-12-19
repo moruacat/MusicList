@@ -1,7 +1,7 @@
 //! 播放控制器：管理当前播放来源、自动切歌、音效触发与属性实时生效
 
 use crate::audio::engine::AudioEngine;
-use crate::model::{AppData, TrackItem};
+use crate::model::{AppData, SfxTriggerMode, TrackItem};
 
 /// 将所属音乐组的组增益叠加到曲目增益上（仅项目模式曲目）
 fn effective_item(data: &AppData, project_id: u64, program_id: u64, item: &TrackItem) -> TrackItem {
@@ -308,9 +308,11 @@ impl PlaybackController {
         let Some(engine) = engine else { return };
         if data.is_sfx(item.id) {
             if restart && engine.is_sfx_playing(item.id) {
-                // 重新触发：先停止（移入淡出列表）再立即启动新轨道
+                // 重新触发：先停止（移入淡出列表）再按触发模式立即启动新轨道
                 engine.stop_sfx(item.id);
-                let _ = engine.toggle_sfx(item);
+                let mode = item.effective_sfx_trigger();
+                let force_loop = matches!(mode, SfxTriggerMode::Loop | SfxTriggerMode::Hold);
+                let _ = engine.start_sfx(item, force_loop, false);
             } else {
                 engine.update_sfx_params(item);
             }

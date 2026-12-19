@@ -7,7 +7,7 @@ use crate::model::{TrackEqMode, TrackItem};
 use arc_swap::ArcSwap;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -94,6 +94,8 @@ pub struct TrackRuntime {
     pub loop_track: Arc<AtomicBool>,
     /// 重复播放次数（1 表示播放一遍；loop_track 开启时无限循环）
     pub repeat_count: Arc<AtomicU32>,
+    /// 输出路由（0 = 音效通道，1 = 音乐通道；仅音效使用）
+    pub route: AtomicU8,
     pub paused: Arc<AtomicBool>,
     pub stop_fade: Arc<AtomicBool>,
     pub io: Arc<Mutex<TrackIo>>,
@@ -168,6 +170,7 @@ impl TrackRuntime {
             params: Arc::new(ArcSwap::from_pointee(params)),
             loop_track,
             repeat_count,
+            route: AtomicU8::new(item.sfx_route.as_u8()),
             paused: Arc::new(AtomicBool::new(false)),
             stop_fade: Arc::new(AtomicBool::new(false)),
             io,
@@ -188,6 +191,8 @@ impl TrackRuntime {
         self.loop_track.store(item.loop_track, Ordering::Relaxed);
         self.repeat_count
             .store(item.repeat_count.max(1), Ordering::Relaxed);
+        self.route
+            .store(item.sfx_route.as_u8(), Ordering::Relaxed);
     }
 
     pub fn seek(&self, abs_sec: f64) {
