@@ -241,6 +241,8 @@
 
 **验收**：组 EQ 与总/单曲 EQ 层级与来源可见；组静音/独奏即时生效且不爆音；组循环与延时按预期衔接；所有组属性改动可用 Ctrl+Z 撤销；旧数据加载无异常。
 
+- **进展（v0.5 第十五批 / P1-3.6 M13）**：`MusicGroup` 新增 notes/color/play_mode(LoopGroup/StopAfter)/repeat/delay_sec/hotkey/muted/solo/fade_in/fade_out/eq/eq_mode，全部 `serde(default)` 兼容旧数据；组属性弹窗改为分区（基础/播放/音量/均衡器）+ 可滚动，含组 EQ 10 段、颜色编辑、快捷键录制、统计；组头显示颜色点、M/S/循环/停止徽标；控制器 `effective_item` 合并组增益、组 EQ（叠加/覆盖总 EQ）、静音独奏、组淡入淡出；`advance_after_finish` 实现组末停止/循环本组（重复次数）/组末延时推进；组快捷键跳到组首播放（绑定校验复用现有流程）。新增 M13 旧数据/序列化/可听性测试，46 项全过；真机截图核对组属性分区弹窗与组头徽标。
+
 ---
 
 ## 4. P2 播放器与生态

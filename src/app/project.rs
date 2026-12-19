@@ -10,6 +10,22 @@ use crate::app::{
 };
 use crate::controller::PlaySource;
 use crate::model::MusicGroup;
+use egui::Color32;
+
+/// 解析 #RRGGBB 颜色，失败时回退
+fn hex_color(hex: &str, fallback: Color32) -> Color32 {
+    let h = hex.trim_start_matches('#');
+    if h.len() >= 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&h[0..2], 16),
+            u8::from_str_radix(&h[2..4], 16),
+            u8::from_str_radix(&h[4..6], 16),
+        ) {
+            return Color32::from_rgb(r, g, b);
+        }
+    }
+    fallback
+}
 use egui::{
     pos2, vec2, Align, Align2, CornerRadius, FontId, Frame, Layout, Rect, Response, RichText,
     Sense, Stroke, StrokeKind, Ui,
@@ -89,6 +105,30 @@ fn group_header_row(
         Icon::Folder,
         p.accent,
     );
+    // M13：组颜色点（无颜色时用强调色）
+    let dot_center = pos2(rect.left() + 44.0, rect.center().y);
+    let dot_col = if g.color.trim().is_empty() {
+        p.accent
+    } else {
+        hex_color(&g.color, p.accent)
+    };
+    painter.circle_filled(dot_center, 3.5, dot_col);
+    // 组状态徽标：静音 / 独奏 / 循环 / 组末停止
+    let mut badges: Vec<(&str, Color32)> = Vec::new();
+    if g.muted { badges.push(("M", p.danger)); }
+    if g.solo { badges.push(("S", p.warning)); }
+    if g.play_mode == crate::model::GroupPlayMode::LoopGroup { badges.push(("循环", p.success)); }
+    if g.play_mode == crate::model::GroupPlayMode::StopAfter { badges.push(("停", p.text_tertiary)); }
+    if !badges.is_empty() {
+        let mut bx = rect.right() - 232.0;
+        for (label, col) in badges {
+            let w = label.chars().count() as f32 * 7.0 + 8.0;
+            let r = Rect::from_min_size(pos2(bx, rect.center().y - 8.0), vec2(w, 16.0));
+            painter.rect_filled(r, CornerRadius::same(3), col.gamma_multiply(0.25));
+            painter.text(r.center(), egui::Align2::CENTER_CENTER, label, FontId::proportional(9.5), col);
+            bx -= w + 4.0;
+        }
+    }
     let name_clip = Rect::from_min_max(
         pos2(rect.left() + 46.0, rect.top()),
         pos2((rect.right() - 240.0).max(rect.left() + 70.0), rect.bottom()),

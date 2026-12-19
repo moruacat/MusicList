@@ -1,17 +1,43 @@
 //! 播放控制器：管理当前播放来源、自动切歌、音效触发与属性实时生效
 
 use crate::audio::engine::AudioEngine;
-use crate::model::{AppData, SfxTriggerMode, TrackItem};
+use crate::model::{AppData, GroupPlayMode, SfxTriggerMode, TrackItem};
+use std::time::{Duration, Instant};
 
-/// 将所属音乐组的组增益叠加到曲目增益上（仅项目模式曲目）
+/// 将所属音乐组的组增益 / 组 EQ / 静音独奏 / 组淡入淡出合并到曲目（仅项目模式曲目）
 fn effective_item(data: &AppData, project_id: u64, program_id: u64, item: &TrackItem) -> TrackItem {
     let mut eff = item.clone();
-    if let Some(gid) = item.group_id {
-        if let Some(g) = data
-            .program(project_id, program_id)
-            .and_then(|p| p.groups.iter().find(|g| g.id == gid))
-        {
-            eff.gain_db += g.gain_db;
+    let Some(gid) = item.group_id else { return eff };
+    let Some(prog) = data.program(project_id, program_id) else { return eff };
+    let Some(g) = prog.groups.iter().find(|g| g.id == gid) else { return eff };
+    let any_solo = prog.groups.iter().any(|g| g.solo);
+    if !g.audible(any_solo) {
+        // 静音 / 非独奏组：用极低增益近似静音（保持时间轴与推进逻辑不变）
+        eff.gain_db = -120.0;
+        return eff;
+    }
+    eff.gain_db += g.gain_db;
+    // 组淡入淡出：与单曲淡入淡出取较大值，使组间过渡更平滑
+    if g.fade_in > 0.0 {
+        eff.fade_in = eff.fade_in.max(g.fade_in);
+    }
+    if g.fade_out > 0.0 {
+        eff.fade_out = eff.fade_out.max(g.fade_out);
+    }
+    // 组 EQ：叠加模式下把组 EQ 频段加到单曲 EQ 上；覆盖模式下用组 EQ 替代单曲 EQ 并标记覆盖总 EQ
+    if g.eq.enabled {
+        if g.eq_mode == crate::model::TrackEqMode::Override {
+            eff.eq = g.eq.clone();
+            eff.eq_mode = crate::model::TrackEqMode::Override;
+        } else {
+            if !eff.eq.enabled {
+                eff.eq.enabled = true;
+                eff.eq.preamp_db = 0.0;
+            }
+            eff.eq.preamp_db += g.eq.preamp_db;
+            for (b, gb) in eff.eq.bands_db.iter_mut().zip(g.eq.bands_db.iter()) {
+                *b += gb;
+            }
         }
     }
     eff
@@ -61,6 +87,10 @@ pub struct PlaybackController {
     pub now: Option<NowPlaying>,
     pub paused: bool,
     pub last_error: Option<String>,
+    /// 组结束后延时推进：到期后播放该来源
+    pending_group_advance: Option<(PlaySource, Instant)>,
+    /// 当前组循环已播放次数（键为组 id，值为已完成的轮数）
+    group_loops: std::collections::HashMap<u64, u32>,
 }
 
 impl PlaybackController {
@@ -69,6 +99,8 @@ impl PlaybackController {
             now: None,
             paused: false,
             last_error: None,
+            pending_group_advance: None,
+            group_loops: std::collections::HashMap::new(),
         }
     }
 
@@ -241,6 +273,7 @@ impl PlaybackController {
     /// 每帧轮询：处理自然播完自动切歌、清理失效状态
     pub fn poll(&mut self, engine: Option<&AudioEngine>, data: &AppData) {
         let Some(engine) = engine else { return };
+        self.poll_group_delay(engine, data);
         if let Some(finished_id) = engine.take_finished_event() {
             let is_current = self
                 .now
@@ -257,6 +290,21 @@ impl PlaybackController {
         }
     }
 
+    /// 组延时到期后推进到指定来源
+    fn poll_group_delay(&mut self, engine: &AudioEngine, data: &AppData) {
+        let Some((source, at)) = self.pending_group_advance.clone() else { return };
+        if Instant::now() < at { return; }
+        self.pending_group_advance = None;
+        match source {
+            PlaySource::Project { project_id, program_id, index } => {
+                let _ = self.play_project(Some(engine), data, project_id, program_id, index);
+            }
+            PlaySource::Player { index } => {
+                let _ = self.play_player(Some(engine), data, index);
+            }
+        }
+    }
+
     fn advance_after_finish(&mut self, engine: &AudioEngine, data: &AppData) {
         let Some(now) = self.now.clone() else { return };
         match now.source {
@@ -265,25 +313,68 @@ impl PlaybackController {
                 program_id,
                 index,
             } => {
+                let prog = data.program(project_id, program_id);
+                let len = prog.map(|p| p.playlist.len()).unwrap_or(0);
+                let group_id = prog
+                    .and_then(|p| p.playlist.get(index))
+                    .and_then(|t| t.group_id);
+                let group = group_id.and_then(|gid| prog.and_then(|p| p.groups.iter().find(|g| g.id == gid)));
+                let group_indices: Vec<usize> = prog
+                    .map(|p| {
+                        p.playlist
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, t)| t.group_id == group_id)
+                            .map(|(i, _)| i)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let is_group_last = group_id.is_some()
+                    && group_indices.last().copied() == Some(index);
+
+                // 组末停止：不进入下一段
+                if is_group_last && group.map(|g| g.play_mode) == Some(GroupPlayMode::StopAfter) {
+                    self.stop_at_start_paused(engine, data);
+                    return;
+                }
+                // 循环本组：未达到重复次数则跳回组首
+                if is_group_last && group.map(|g| g.play_mode) == Some(GroupPlayMode::LoopGroup) {
+                    let g = group.unwrap();
+                    let done = self.group_loops.entry(g.id).or_insert(0);
+                    *done += 1;
+                    if *done < g.repeat.max(1) {
+                        if let Some(&first) = group_indices.first() {
+                            let _ = self.play_project(Some(engine), data, project_id, program_id, first);
+                            return;
+                        }
+                    }
+                    self.group_loops.remove(&g.id);
+                }
                 // 自动下一首：受单曲开关、组内开关、列表开关与覆盖设置影响
-                let should_continue = data
-                    .program(project_id, program_id)
-                    .map(|p| p.should_auto_next(index))
-                    .unwrap_or(true);
+                let should_continue = prog.map(|p| p.should_auto_next(index)).unwrap_or(true);
                 if !should_continue {
                     self.stop_at_start_paused(engine, data);
                     return;
                 }
-                let len = data
-                    .program(project_id, program_id)
-                    .map(|p| p.playlist.len())
-                    .unwrap_or(0);
                 let mut next = index + 1;
                 while next < len {
                     if self.play_project(Some(engine), data, project_id, program_id, next) {
                         return;
                     }
                     next += 1;
+                }
+                // 组末延时：到期后再进入下一段（换麦/垫场）
+                if is_group_last {
+                    if let Some(delay) = group.filter(|_| !self.pending_group_advance.is_some())
+                        .map(|g| g.delay_sec).filter(|d| *d > 0.0)
+                    {
+                        self.pending_group_advance = Some((
+                            PlaySource::Project { project_id, program_id, index },
+                            Instant::now() + Duration::from_secs_f64(delay),
+                        ));
+                        self.stop_at_start_paused(engine, data);
+                        return;
+                    }
                 }
                 self.stop_at_start_paused(engine, data);
             }

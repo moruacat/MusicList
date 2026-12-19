@@ -649,6 +649,88 @@ pub struct MusicGroup {
     /// 组增益（dB，-24 ~ +12，叠加到组内每首曲目的单曲增益上）
     #[serde(default)]
     pub gain_db: f32,
+    /// 备注/描述（主持提示或曲目背景）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    /// 组颜色标识（hex，如 #4aa3df；用于组头识别）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub color: String,
+    /// 组播放模式：正常 / 循环本组 / 组末停止
+    #[serde(default)]
+    pub play_mode: GroupPlayMode,
+    /// 整组重复次数（1 表示播放一遍）
+    #[serde(default = "default_repeat")]
+    pub repeat: u32,
+    /// 组结束后等待秒数（换麦/垫场）
+    #[serde(default)]
+    pub delay_sec: f64,
+    /// 组快捷键（跳到该组并播放）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<String>,
+    /// 组静音
+    #[serde(default)]
+    pub muted: bool,
+    /// 组独奏（其它组与组外曲目自动静音）
+    #[serde(default)]
+    pub solo: bool,
+    /// 进入组时的淡入（秒）
+    #[serde(default)]
+    pub fade_in: f64,
+    /// 离开组时的淡出（秒）
+    #[serde(default)]
+    pub fade_out: f64,
+    /// 组均衡器
+    #[serde(default)]
+    pub eq: EqSettings,
+    /// 组 EQ 模式：叠加（总 EQ → 组 EQ → 单曲 EQ）/ 覆盖（组 EQ 替代总 EQ，旁路总 EQ）
+    #[serde(default)]
+    pub eq_mode: TrackEqMode,
+}
+
+/// 组播放模式（M13）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum GroupPlayMode {
+    /// 正常：播完按三态/列表设置进入下一首
+    #[default]
+    Normal,
+    /// 循环本组：播到组末跳回组首
+    LoopGroup,
+    /// 组末停止：不进入下一段
+    StopAfter,
+}
+
+impl MusicGroup {
+    pub fn new(id: u64, name: String) -> Self {
+        Self { id, name, ..Default::default() }
+    }
+
+    /// 组是否可听（考虑独奏：有任一组独奏时，非独奏组静音）
+    pub fn audible(&self, any_solo: bool) -> bool {
+        !self.muted && (!any_solo || self.solo)
+    }
+}
+
+impl Default for MusicGroup {
+    fn default() -> Self {
+        Self {
+            id: 0,
+            name: String::new(),
+            auto_next: true,
+            gain_db: 0.0,
+            notes: String::new(),
+            color: String::new(),
+            play_mode: GroupPlayMode::Normal,
+            repeat: 1,
+            delay_sec: 0.0,
+            hotkey: None,
+            muted: false,
+            solo: false,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            eq: EqSettings::default(),
+            eq_mode: TrackEqMode::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1525,6 +1607,7 @@ mod tests {
             name: "G1".into(),
             auto_next: false,
             gain_db: 0.0,
+            ..Default::default()
         });
         let mk = |id: u64, group: Option<u64>| {
             let mut t = TrackItem::new(id, PathBuf::from("x.wav"));
@@ -1578,6 +1661,7 @@ mod tests {
             name: "G1".into(),
             auto_next: false,
             gain_db: 0.0,
+            ..Default::default()
         });
         prog.auto_next_group = true;
         prog.auto_next_tracks = false;
@@ -1667,5 +1751,36 @@ mod tests {
         let json = serde_json::to_string(&internal).unwrap();
         let back: ProjectStorage = serde_json::from_str(&json).unwrap();
         assert_eq!(back, ProjectStorage::Internal);
+    }
+
+    #[test]
+    fn group_m13_fields_legacy_and_audible() {
+        // 旧数据只有 id/name/auto_next/gain_db
+        let old: MusicGroup = serde_json::from_str(
+            r#"{"id":7,"name":"暖场","auto_next":false,"gain_db":2.5}"#,
+        ).unwrap();
+        assert_eq!(old.play_mode, GroupPlayMode::Normal);
+        assert_eq!(old.repeat, 1);
+        assert!(!old.muted && !old.solo);
+        assert!(old.eq.bands_db.iter().all(|b| *b == 0.0));
+        assert_eq!(old.eq_mode, TrackEqMode::Additive);
+        let mut g = MusicGroup::new(8, "组".into());
+        g.color = "#4aa3df".into();
+        g.play_mode = GroupPlayMode::LoopGroup;
+        g.repeat = 3;
+        g.solo = true;
+        g.eq.enabled = true;
+        g.eq.set_preset(&EQ_PRESETS[0]);
+        let json = serde_json::to_string(&g).unwrap();
+        let back: MusicGroup = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, g);
+        assert_eq!(back.play_mode, GroupPlayMode::LoopGroup);
+        assert_eq!(back.repeat, 3);
+        assert!(back.audible(true)); // 独奏组在独奏时 audible
+        let mut other = MusicGroup::new(9, "他".into());
+        assert!(!other.audible(true)); // 非独奏组被压掉
+        assert!(other.audible(false)); // 无独奏时正常
+        other.muted = true;
+        assert!(!other.audible(false));
     }
 }

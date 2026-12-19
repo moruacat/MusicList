@@ -111,6 +111,8 @@ pub enum HotkeyTarget {
     RegionStart,
     RegionEnd,
     Program { project_id: u64, program_id: u64 },
+    /// 音乐组快捷键（跳到该组并播放）
+    Group { project_id: u64, program_id: u64, group_id: u64 },
     /// 单曲按钮绑定（属性面板）
     Track(u64),
 }
@@ -2042,12 +2044,9 @@ impl MusicListApp {
                 None => {
                     let id = self.data.new_id();
                     if let Some(prog) = self.data.program_mut(pid, gid) {
-                        prog.groups.push(MusicGroup {
-                            id,
-                            name,
-                            auto_next: true,
-                            gain_db: 0.0,
-                        });
+                        let mut g = MusicGroup::new(id, name);
+                        g.auto_next = true;
+                        prog.groups.push(g);
                     }
                     total_groups += 1;
                     id
@@ -2705,12 +2704,9 @@ impl MusicListApp {
                 let new_gid = self.data.new_id();
                 let selected_id = self.selected_item;
                 if let Some(prog) = self.data.program_mut(project_id, program_id) {
-                    prog.groups.push(MusicGroup {
-                        id: new_gid,
-                        name: value,
-                        auto_next: true,
-                        gain_db: 0.0,
-                    });
+                    let mut g = MusicGroup::new(new_gid, value);
+                    g.auto_next = true;
+                    prog.groups.push(g);
                     // 当前选中的曲目若在播放列表中，自动移入新组
                     if let Some(sel) = selected_id {
                         if let Some(pos) = prog.playlist.iter().position(|t| t.id == sel) {
@@ -3382,6 +3378,19 @@ impl MusicListApp {
                     };
                 }
             }
+            HotkeyTarget::Group { project_id, program_id, group_id } => {
+                if let Some(g) = self
+                    .data
+                    .program_mut(*project_id, *program_id)
+                    .and_then(|p| p.groups.iter_mut().find(|g| g.id == *group_id))
+                {
+                    g.hotkey = if binding.trim().is_empty() {
+                        None
+                    } else {
+                        Some(binding.clone())
+                    };
+                }
+            }
             HotkeyTarget::Track(_) => {}
         }
         self.mark_dirty();
@@ -3481,6 +3490,36 @@ impl MusicListApp {
         None
     }
 
+    /// 组快捷键（M13）：跳到该组并播放组内第一首
+    fn handle_group_hotkeys(&mut self, ctx: &egui::Context) -> bool {
+        let mut hit: Option<(u64, u64, u64, usize)> = None;
+        'outer: for project in &self.data.projects {
+            for program in &project.programs {
+                for g in &program.groups {
+                    let Some(hk) = &g.hotkey else { continue };
+                    if !hotkeys::is_pressed(ctx, hk) { continue; }
+                    if let Some(idx) = program.playlist.iter().position(|t| t.group_id == Some(g.id)) {
+                        hit = Some((project.id, program.id, g.id, idx));
+                        break 'outer;
+                    }
+                }
+            }
+        }
+        let Some((pid, gid, group_id, idx)) = hit else { return false };
+        self.select_program(pid, gid);
+        if let Some(name) = self.data.program(pid, gid)
+            .and_then(|p| p.groups.iter().find(|g| g.id == group_id))
+            .map(|g| g.name.clone())
+        {
+            if let Some(t) = self.data.program(pid, gid).and_then(|p| p.playlist.get(idx)) {
+                self.select_single(t.id);
+            }
+            self.controller.play_project(self.engine.as_ref(), &self.data, pid, gid, idx);
+            self.show_toast(ToastKind::Success, format!("组快捷键播放：{name}"));
+        }
+        true
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         if !self.data.settings.onboarded
             || self.recording.is_some()
@@ -3556,11 +3595,14 @@ impl MusicListApp {
             if ctx.input(|i| i.key_pressed(egui::Key::Period)) {
                 self.jump_adjacent_marker(1);
             }
-            // 节目快捷键优先
-            let mut program_matched = false;
-            if let Some((pid, gid)) = self.match_program_hotkey(ctx) {
-                self.select_program(pid, gid);
-                program_matched = true;
+            // 组快捷键优先（组级 GO）
+            let mut program_matched = self.handle_group_hotkeys(ctx);
+            // 节目快捷键
+            if !program_matched {
+                if let Some((pid, gid)) = self.match_program_hotkey(ctx) {
+                    self.select_program(pid, gid);
+                    program_matched = true;
+                }
             }
             if !program_matched && self.mode == AppMode::Project {
                 if hotkeys::is_pressed(ctx, &hk.sfx_page_prev) {
@@ -4816,10 +4858,20 @@ impl MusicListApp {
     }
 
     /// 音乐组属性编辑弹窗
+    fn hex_to_rgb_local(hex: &str) -> [u8; 3] {
+        let h = hex.trim_start_matches('#');
+        if h.len() >= 6 {
+            let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(80);
+            let g = u8::from_str_radix(&h[2..4], 16).unwrap_or(130);
+            let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(190);
+            [r, g, b]
+        } else {
+            [80, 130, 190]
+        }
+    }
+
     fn ui_group_props(&mut self, ctx: &egui::Context) {
-        let Some(target) = self.group_props else {
-            return;
-        };
+        let Some(target) = self.group_props else { return };
         let p = self.p;
         let Some(mut group) = self
             .data
@@ -4833,7 +4885,7 @@ impl MusicListApp {
         let mut open = true;
         let mut close_clicked = false;
         let mut changed = false;
-        let mut gain_changed = false;
+        let mut audio_changed = false;
         let mut delete = false;
         let (count, total): (usize, f64) = self
             .data
@@ -4853,79 +4905,212 @@ impl MusicListApp {
         egui::Window::new("音乐组属性")
             .open(&mut open)
             .collapsible(false)
-            .resizable(false)
-            .default_width(320.0)
+            .resizable(true)
+            .default_size([380.0, 620.0])
+            .min_width(340.0)
+            .min_height(420.0)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.set_width(310.0);
-                ui.label(RichText::new("名称").size(11.5).color(p.text_tertiary));
-                ui.add_space(2.0);
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut group.name)
-                            .desired_width(f32::INFINITY),
-                    )
-                    .changed()
-                {
-                    changed = true;
-                }
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!(
-                        "包含 {} 首曲目 · 总时长 {}",
-                        count,
-                        fmt_time(total)
-                    ))
-                    .size(11.5)
-                    .color(p.text_tertiary),
-                );
-                ui.add_space(10.0);
-                hline(ui, &p);
-                ui.add_space(8.0);
-                if toggle(ui, &mut group.auto_next, "组内自动下一首", &p)
-                    .on_hover_text("开启后组内曲目播完自动播放组内下一首")
-                    .changed()
-                {
-                    changed = true;
-                }
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("组增益（叠加到组内每首曲目的单曲增益上）")
-                        .size(11.5)
-                        .color(p.text_secondary),
-                );
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    let mut g = group.gain_db;
-                    if h_slider(ui, &mut g, -24.0, 12.0, 160.0, &p, p.accent).changed() {
-                        group.gain_db = (g * 10.0).round() / 10.0;
-                        changed = true;
-                        gain_changed = true;
-                    }
-                    if drag_f32(ui, &mut group.gain_db, -24.0..=12.0, 0.5, " dB", 1, 66.0)
-                        .changed()
-                    {
-                        group.gain_db = (group.gain_db * 10.0).round() / 10.0;
-                        changed = true;
-                        gain_changed = true;
-                    }
-                    if btn_small(ui, "归零", &p).clicked() {
-                        group.gain_db = 0.0;
-                        changed = true;
-                        gain_changed = true;
-                    }
-                });
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if btn(ui, "删除音乐组（曲目保留）", &p).clicked() {
-                        delete = true;
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if btn_primary(ui, "完成", &p).clicked() {
-                            close_clicked = true;
+                egui::ScrollArea::vertical()
+                    .id_salt("group_props_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        crate::app::widgets::scroll_pad_top(ui);
+                        // 基础
+                        ui.label(RichText::new("基础").size(12.0).strong().color(p.accent));
+                        ui.add_space(3.0);
+                        ui.label(RichText::new("名称").size(11.5).color(p.text_tertiary));
+                        if ui.add(egui::TextEdit::singleline(&mut group.name).desired_width(f32::INFINITY)).changed() {
+                            changed = true;
                         }
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("备注（主持提示 / 曲目背景）").size(11.5).color(p.text_tertiary));
+                        if ui.add(egui::TextEdit::multiline(&mut group.notes).desired_rows(2).desired_width(f32::INFINITY)).changed() {
+                            changed = true;
+                        }
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("组颜色").size(11.5).color(p.text_secondary));
+                            let mut rgb = Self::hex_to_rgb_local(&group.color);
+                            if ui.color_edit_button_srgb(&mut rgb).changed() {
+                                group.color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+                                changed = true;
+                            }
+                            if ui.button("清除").clicked() {
+                                group.color.clear();
+                                changed = true;
+                            }
+                        });
+                        ui.label(
+                            RichText::new(format!(
+                                "包含 {} 首曲目 · 总时长 {}",
+                                count,
+                                fmt_time(total)
+                            ))
+                            .size(11.5)
+                            .color(p.text_tertiary),
+                        );
+                        ui.add_space(8.0);
+                        hline(ui, &p);
+                        ui.add_space(6.0);
+
+                        // 播放
+                        ui.label(RichText::new("播放").size(12.0).strong().color(p.accent));
+                        ui.add_space(3.0);
+                        if toggle(ui, &mut group.auto_next, "组内自动下一首", &p)
+                            .on_hover_text("开启后组内曲目播完自动播放组内下一首")
+                            .changed()
+                        {
+                            changed = true;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("组播放模式").size(11.5).color(p.text_secondary));
+                            egui::ComboBox::from_id_salt("group_play_mode")
+                                .selected_text(match group.play_mode {
+                                    GroupPlayMode::Normal => "正常",
+                                    GroupPlayMode::LoopGroup => "循环本组",
+                                    GroupPlayMode::StopAfter => "组末停止",
+                                })
+                                .show_ui(ui, |ui| {
+                                    if ui.selectable_label(group.play_mode == GroupPlayMode::Normal, "正常").clicked() {
+                                        group.play_mode = GroupPlayMode::Normal;
+                                        changed = true;
+                                    }
+                                    if ui.selectable_label(group.play_mode == GroupPlayMode::LoopGroup, "循环本组").clicked() {
+                                        group.play_mode = GroupPlayMode::LoopGroup;
+                                        changed = true;
+                                    }
+                                    if ui.selectable_label(group.play_mode == GroupPlayMode::StopAfter, "组末停止").clicked() {
+                                        group.play_mode = GroupPlayMode::StopAfter;
+                                        changed = true;
+                                    }
+                                });
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("整组重复").size(11.5).color(p.text_secondary));
+                            ui.add(egui::DragValue::new(&mut group.repeat).range(1..=99).speed(0.1));
+                            ui.label(RichText::new("次").size(11.0).color(p.text_tertiary));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("组后延时").size(11.5).color(p.text_secondary));
+                            ui.add(egui::DragValue::new(&mut group.delay_sec).range(0.0..=3600.0).speed(0.1).suffix(" 秒"));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("组快捷键").size(11.5).color(p.text_secondary));
+                            if ui.button(group.hotkey.clone().unwrap_or_else(|| "未绑定".into())).clicked() {
+                                // 录制：Esc 取消 / Backspace 清除
+                                self.recording = Some(HotkeyTarget::Group { project_id: target.project_id, program_id: target.program_id, group_id: target.group_id });
+                            }
+                        });
+                        ui.add_space(8.0);
+                        hline(ui, &p);
+                        ui.add_space(6.0);
+
+                        // 音量
+                        ui.label(RichText::new("音量").size(12.0).strong().color(p.accent));
+                        ui.add_space(3.0);
+                        ui.horizontal(|ui| {
+                            let mut g = group.gain_db;
+                            if h_slider(ui, &mut g, -24.0, 12.0, 130.0, &p, p.accent).changed() {
+                                group.gain_db = (g * 10.0).round() / 10.0;
+                                changed = true;
+                                audio_changed = true;
+                            }
+                            if drag_f32(ui, &mut group.gain_db, -24.0..=12.0, 0.5, " dB", 1, 64.0).changed() {
+                                group.gain_db = (group.gain_db * 10.0).round() / 10.0;
+                                changed = true;
+                                audio_changed = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            if toggle(ui, &mut group.muted, "静音 (M)", &p).changed() {
+                                changed = true;
+                                audio_changed = true;
+                            }
+                            if toggle(ui, &mut group.solo, "独奏 (S)", &p).changed() {
+                                changed = true;
+                                audio_changed = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("淡入").size(11.5).color(p.text_secondary));
+                            ui.add(egui::DragValue::new(&mut group.fade_in).range(0.0..=30.0).speed(0.1).suffix(" s"));
+                            ui.label(RichText::new("淡出").size(11.5).color(p.text_secondary));
+                            ui.add(egui::DragValue::new(&mut group.fade_out).range(0.0..=30.0).speed(0.1).suffix(" s"));
+                            changed = true;
+                            audio_changed = true;
+                        });
+                        ui.add_space(8.0);
+                        hline(ui, &p);
+                        ui.add_space(6.0);
+
+                        // 均衡器
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("均衡器").size(12.0).strong().color(p.accent));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                egui::ComboBox::from_id_salt("group_eq_mode")
+                                    .selected_text(match group.eq_mode {
+                                        TrackEqMode::Additive => "叠加",
+                                        TrackEqMode::Override => "覆盖总 EQ",
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        if ui.selectable_label(group.eq_mode == TrackEqMode::Additive, "叠加（总→组→单曲）").clicked() {
+                                            group.eq_mode = TrackEqMode::Additive;
+                                            changed = true;
+                                            audio_changed = true;
+                                        }
+                                        if ui.selectable_label(group.eq_mode == TrackEqMode::Override, "覆盖总 EQ").clicked() {
+                                            group.eq_mode = TrackEqMode::Override;
+                                            changed = true;
+                                            audio_changed = true;
+                                        }
+                                    });
+                            });
+                        });
+                        if toggle(ui, &mut group.eq.enabled, "启用组均衡器", &p).changed() {
+                            changed = true;
+                            audio_changed = true;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("前级").size(11.0).color(p.text_tertiary));
+                            if ui.add(egui::DragValue::new(&mut group.eq.preamp_db).range(-24.0..=24.0).speed(0.1).suffix(" dB")).changed() {
+                                changed = true;
+                                audio_changed = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            for (i, band) in group.eq.bands_db.iter_mut().enumerate() {
+                                ui.vertical(|ui| {
+                                    let mut v = *band;
+                                    if ui.add(egui::Slider::new(&mut v, -12.0..=12.0).vertical().show_value(false)).changed() {
+                                        *band = (v * 10.0).round() / 10.0;
+                                        changed = true;
+                                        audio_changed = true;
+                                    }
+                                    ui.label(RichText::new(EQ_LABELS[i]).size(9.0).color(p.text_tertiary));
+                                });
+                            }
+                        });
+                        if btn_small(ui, "重置组 EQ", &p).clicked() {
+                            group.eq.reset();
+                            changed = true;
+                            audio_changed = true;
+                        }
+                        ui.add_space(10.0);
+                        hline(ui, &p);
+                        ui.add_space(6.0);
+                        crate::app::widgets::scroll_bottom_pad(ui);
+                        ui.horizontal(|ui| {
+                            if btn(ui, "删除音乐组（曲目保留）", &p).clicked() {
+                                delete = true;
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if btn_primary(ui, "完成", &p).clicked() {
+                                    close_clicked = true;
+                                }
+                            });
+                        });
                     });
-                });
             });
         if changed {
             if let Some(prog) = self.data.program_mut(target.project_id, target.program_id) {
@@ -4934,9 +5119,8 @@ impl MusicListApp {
                 }
             }
             self.mark_dirty();
-            if gain_changed {
-                self.controller
-                    .refresh_params(self.engine.as_ref(), &self.data);
+            if audio_changed {
+                self.controller.refresh_params(self.engine.as_ref(), &self.data);
             }
         }
         if delete {
@@ -4949,8 +5133,7 @@ impl MusicListApp {
                 prog.groups.retain(|g| g.id != target.group_id);
             }
             self.mark_dirty();
-            self.controller
-                .refresh_params(self.engine.as_ref(), &self.data);
+            self.controller.refresh_params(self.engine.as_ref(), &self.data);
             open = false;
         }
         if close_clicked {
