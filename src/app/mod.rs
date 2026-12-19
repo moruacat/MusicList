@@ -171,6 +171,23 @@ pub struct OpenProjectDialog {
     pub error: Option<String>,
 }
 
+/// 时间轴上过近标记聚合后的悬浮选择列表
+#[derive(Clone, Debug)]
+pub struct MarkerPopup {
+    pub item_id: u64,
+    pub entries: Vec<(f64, String)>,
+    pub pos: egui::Pos2,
+    pub opened: Instant,
+}
+
+/// 音乐组属性编辑弹窗目标
+#[derive(Clone, Copy, Debug)]
+pub struct GroupProps {
+    pub project_id: u64,
+    pub program_id: u64,
+    pub group_id: u64,
+}
+
 /// 自动化截图（由环境变量 MUSICLIST_SCREENSHOT 等触发，普通使用不会启用）
 struct DebugShot {
     output: Option<PathBuf>,
@@ -294,6 +311,16 @@ pub struct MusicListApp {
     // 模式会话选择记忆（M2）
     pub project_selection: SelectionSnapshot,
     pub player_selection: SelectionSnapshot,
+    /// 属性面板选项卡：0 属性 / 1 均衡器 / 2 标记与选区
+    pub props_tab: u8,
+    /// 时间轴聚合标记悬浮列表
+    pub marker_popup: Option<MarkerPopup>,
+    /// 音乐组属性编辑弹窗
+    pub group_props: Option<GroupProps>,
+    /// 底栏「跳至」输入框编辑状态（避免输入时被实时播放位置覆盖）
+    jump_value: f64,
+    jump_editing: bool,
+    jump_item: Option<u64>,
     debug_shot: DebugShot,
 }
 
@@ -451,6 +478,12 @@ impl MusicListApp {
             time_display_mode: 0,
             project_selection: SelectionSnapshot::default(),
             player_selection: SelectionSnapshot::default(),
+            props_tab: 0,
+            marker_popup: None,
+            group_props: None,
+            jump_value: 0.0,
+            jump_editing: false,
+            jump_item: None,
             debug_shot: DebugShot {
                 output: std::env::var("MUSICLIST_SCREENSHOT").ok().filter(|s| !s.is_empty()).map(PathBuf::from),
                 delay: Duration::from_millis(
@@ -588,6 +621,27 @@ impl MusicListApp {
         if std::env::var("MUSICLIST_SHOW_DEVICES").is_ok() {
             self.show_device_popup = true;
             self.audio_devices = AudioEngine::list_devices();
+        }
+        if let Ok(v) = std::env::var("MUSICLIST_PROPS_TAB") {
+            if let Ok(t) = v.parse::<u8>() {
+                self.props_tab = t.min(2);
+            }
+        }
+        if std::env::var("MUSICLIST_GROUP_PROPS").is_ok() {
+            let target = self.selected_project.and_then(|pid| {
+                self.data.project(pid).and_then(|proj| {
+                    proj.programs.first().and_then(|prog| {
+                        prog.groups.first().map(|g| GroupProps {
+                            project_id: pid,
+                            program_id: prog.id,
+                            group_id: g.id,
+                        })
+                    })
+                })
+            });
+            if let Some(t) = target {
+                self.group_props = Some(t);
+            }
         }
     }
 
@@ -2030,6 +2084,40 @@ impl MusicListApp {
         self.controller.seek(self.engine.as_ref(), target);
     }
 
+    /// 跳转到上一个 / 下一个标记（dir < 0 上一个，dir > 0 下一个）
+    pub fn jump_adjacent_marker(&mut self, dir: i32) {
+        let now_id = self.controller.now.as_ref().map(|n| n.item_id);
+        let item_id = now_id.or(self.selected_item);
+        let Some(id) = item_id else { return };
+        if self.data.is_sfx(id) {
+            return;
+        }
+        let Some(item) = self.data.find_track(id).cloned() else {
+            return;
+        };
+        if item.markers.is_empty() {
+            return;
+        }
+        let mut times: Vec<f64> = item.markers.iter().map(|m| m.time).collect();
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let pos = if now_id == Some(id) {
+            self.music_status
+                .as_ref()
+                .map(|s| s.pos_sec)
+                .unwrap_or(item.start_time)
+        } else {
+            item.start_time
+        };
+        let target = if dir >= 0 {
+            times.iter().copied().find(|t| *t > pos + 0.08)
+        } else {
+            times.iter().rev().copied().find(|t| *t < pos - 0.08)
+        };
+        if let Some(t) = target {
+            self.jump_to_marker(id, t);
+        }
+    }
+
     /// 列表重排后，让当前播放索引跟随正在播放的曲目 id
     pub fn sync_playback_index(&mut self) {
         let Some(now) = self.controller.now.clone() else {
@@ -2124,6 +2212,7 @@ impl MusicListApp {
                         id: new_gid,
                         name: value,
                         auto_next: true,
+                        gain_db: 0.0,
                     });
                     // 当前选中的曲目若在播放列表中，自动移入新组
                     if let Some(sel) = selected_id {
@@ -2639,6 +2728,13 @@ impl MusicListApp {
             if hotkeys::is_pressed(ctx, &hk.next_track) {
                 self.controller.next(self.engine.as_ref(), &self.data);
             }
+            // 标记快速跳转：< 上一个标记 / > 下一个标记（逗号 / 句号键，兼容 Shift 输入的 < >）
+            if ctx.input(|i| i.key_pressed(egui::Key::Comma)) {
+                self.jump_adjacent_marker(-1);
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::Period)) {
+                self.jump_adjacent_marker(1);
+            }
             // 节目快捷键优先
             let mut program_matched = false;
             if let Some((pid, gid)) = self.match_program_hotkey(ctx) {
@@ -2662,6 +2758,10 @@ impl MusicListApp {
                 self.show_settings = false;
             } else if self.show_device_popup {
                 self.show_device_popup = false;
+            } else if self.marker_popup.is_some() {
+                self.marker_popup = None;
+            } else if self.group_props.is_some() {
+                self.group_props = None;
             } else if self.open_project.is_some() {
                 self.open_project = None;
             } else {
@@ -2722,21 +2822,42 @@ impl MusicListApp {
             if let Some(m) = new_mode {
                 self.switch_mode(m);
             }
+            // 中央：命令面板直接入口（Ctrl+K）
+            let win_w = ui.ctx().screen_rect().width();
+            let right_reserved = 286.0;
+            let mid_left = ui.cursor().min.x;
+            let mid_w = (ui.available_width() - right_reserved).max(0.0);
+            let cmd_w = 240.0f32;
+            if mid_w > cmd_w + 12.0 {
+                let want_x = win_w / 2.0 - cmd_w / 2.0;
+                let offset = (want_x - mid_left).clamp(6.0, (mid_w - cmd_w - 6.0).max(6.0));
+                ui.allocate_ui_with_layout(
+                    egui::vec2(mid_w, 32.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add_space(offset);
+                        if command_palette_entry(ui, &p, cmd_w) {
+                            self.show_palette = true;
+                            self.palette_query.clear();
+                            self.palette_selected = 0;
+                            self.palette_focus = true;
+                        }
+                    },
+                );
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
                 if icon_button(ui, Icon::Settings, 30.0, &p, self.show_settings, "设置").clicked() {
                     self.show_settings = !self.show_settings;
                 }
-                if icon_button(
-                    ui,
-                    Icon::Speaker,
-                    30.0,
-                    &p,
-                    self.show_device_popup,
-                    "音频输出与诊断",
-                )
-                .clicked()
-                {
+                // 输出设备切换器：直接显示当前输出设备名
+                let device_name = self
+                    .engine
+                    .as_ref()
+                    .map(|e| e.device_name.clone())
+                    .or_else(|| self.data.settings.audio_device.clone())
+                    .unwrap_or_else(|| "系统默认设备".to_string());
+                if device_selector_button(ui, &p, &device_name, self.show_device_popup).clicked() {
                     self.show_device_popup = !self.show_device_popup;
                     if self.show_device_popup {
                         self.audio_devices = AudioEngine::list_devices();
@@ -2792,6 +2913,21 @@ impl MusicListApp {
         let avail_w = ui.available_width();
         let right_w = 300.0;
         let bar_h = 160.0;
+        // 当前播放曲目的标记（时间轴显示 / 上下标记跳转）
+        let playing_item_id = self.controller.now.as_ref().map(|n| n.item_id);
+        let timeline_markers: Vec<(f64, String)> = playing_item_id
+            .and_then(|id| self.data.find_track(id))
+            .map(|t| {
+                let mut v: Vec<(f64, String)> = t
+                    .markers
+                    .iter()
+                    .map(|m| (m.time, m.name.clone()))
+                    .collect();
+                v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                v
+            })
+            .unwrap_or_default();
+        let has_markers = !timeline_markers.is_empty();
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(10.0);
@@ -2879,10 +3015,17 @@ impl MusicListApp {
                     };
                     let time_w = 94.0;
                     let jump_w = 86.0;
-                    let slider_w = (ui.available_width() - time_w - jump_w - 16.0).max(70.0);
+                    let marker_btn_w = 52.0;
+                    let slider_w =
+                        (ui.available_width() - time_w - jump_w - marker_btn_w - 16.0).max(70.0);
                     let mut new_pos = pos;
                     let seekable = dur > 0.0 && has_track;
-                    let resp = ui
+                    // 曲目切换时重置「跳至」输入框编辑状态
+                    if self.jump_item != playing_item_id {
+                        self.jump_item = playing_item_id;
+                        self.jump_editing = false;
+                    }
+                    let (tl_resp, marker_click) = ui
                         .add_enabled_ui(seekable, |ui| {
                             progress_slider(
                                 ui,
@@ -2892,12 +3035,46 @@ impl MusicListApp {
                                 slider_w,
                                 &p,
                                 p.accent,
+                                &timeline_markers,
                             )
                         })
                         .inner;
-                    if resp.changed() && seekable {
+                    if tl_resp.changed() && seekable {
                         self.controller.seek(self.engine.as_ref(), new_pos);
                     }
+                    match marker_click {
+                        MarkerClick::Jump(t) => {
+                            if let Some(id) = playing_item_id {
+                                self.jump_to_marker(id, t);
+                            }
+                        }
+                        MarkerClick::Cluster(entries, mpos) => {
+                            if let Some(id) = playing_item_id {
+                                self.marker_popup = Some(MarkerPopup {
+                                    item_id: id,
+                                    entries,
+                                    pos: mpos,
+                                    opened: Instant::now(),
+                                });
+                            }
+                        }
+                        MarkerClick::None => {}
+                    }
+                    // 上一个 / 下一个标记按钮
+                    ui.add_enabled_ui(has_markers && has_track, |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if icon_button(ui, Icon::Prev, 22.0, &p, false, "上一个标记（<）")
+                            .clicked()
+                        {
+                            self.jump_adjacent_marker(-1);
+                        }
+                        if icon_button(ui, Icon::Next, 22.0, &p, false, "下一个标记（>）")
+                            .clicked()
+                        {
+                            self.jump_adjacent_marker(1);
+                        }
+                    });
+                    ui.add_space(2.0);
                     // 时间码：点击切换 已播 / 剩余 / 总时长
                     let time_text = if has_track && dur > 0.0 {
                         match self.time_display_mode % 3 {
@@ -2927,7 +3104,12 @@ impl MusicListApp {
                     }
                     ui.add_enabled_ui(seekable, |ui| {
                         ui.label(RichText::new("跳至").size(11.0).color(p.text_tertiary));
-                        let mut jump = pos.clamp(0.0, dur.max(1.0));
+                        // 编辑中保留用户输入值，避免被实时播放位置覆盖
+                        let mut jump = if self.jump_editing {
+                            self.jump_value
+                        } else {
+                            pos.clamp(0.0, dur.max(1.0))
+                        };
                         let resp = ui
                             .add_sized(
                                 egui::vec2(54.0, 18.0),
@@ -2938,6 +3120,12 @@ impl MusicListApp {
                                     .suffix(" s"),
                             )
                             .on_hover_text("输入秒数（精确到秒）并回车，或拖动跳转");
+                        if resp.has_focus() || resp.dragged() {
+                            self.jump_value = jump;
+                            self.jump_editing = true;
+                        } else {
+                            self.jump_editing = false;
+                        }
                         if resp.changed() {
                             self.controller.seek(self.engine.as_ref(), jump);
                         }
@@ -3177,6 +3365,217 @@ impl MusicListApp {
             Err(e) => {
                 self.show_toast(ToastKind::Error, format!("切换音频设备失败：{e}"));
             }
+        }
+    }
+
+    /// 时间轴聚合标记悬浮选择列表
+    fn ui_marker_popup(&mut self, ctx: &egui::Context) {
+        let Some(popup) = self.marker_popup.clone() else {
+            return;
+        };
+        let p = self.p;
+        let mut jump: Option<f64> = None;
+        let mut close = false;
+        let screen_w = ctx.screen_rect().width();
+        let x = popup.pos.x.clamp(90.0, (screen_w - 90.0).max(90.0));
+        let area = egui::Area::new(egui::Id::new("marker_cluster_popup"))
+            .order(egui::Order::Foreground)
+            .pivot(Align2::CENTER_BOTTOM)
+            .fixed_pos(pos2(x, popup.pos.y - 4.0))
+            .show(ctx, |ui| {
+                egui::Frame::popup(&ctx.style())
+                    .fill(p.card_bg)
+                    .stroke(Stroke::new(1.0_f32, p.border))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(170.0);
+                        ui.label(
+                            RichText::new("选择要跳转的标记")
+                                .size(11.0)
+                                .color(p.text_tertiary),
+                        );
+                        ui.add_space(2.0);
+                        for (time, name) in &popup.entries {
+                            let label = if name.trim().is_empty() {
+                                format!("{}  未命名标记", fmt_time(*time))
+                            } else {
+                                format!("{}  {}", fmt_time(*time), name.trim())
+                            };
+                            let btn = egui::Button::new(
+                                RichText::new(label).size(12.0).color(p.text),
+                            )
+                            .fill(p.tile_bg)
+                            .stroke(Stroke::new(1.0_f32, p.border));
+                            if ui.add_sized(egui::vec2(164.0, 24.0), btn).clicked() {
+                                jump = Some(*time);
+                                close = true;
+                            }
+                        }
+                    });
+            });
+        let hover = ctx.input(|i| i.pointer.hover_pos());
+        let inside = hover
+            .map(|hp| area.response.rect.contains(hp))
+            .unwrap_or(false);
+        let any_click = ctx.input(|i| i.pointer.any_click());
+        if any_click && !inside && popup.opened.elapsed().as_millis() > 150 {
+            close = true;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            close = true;
+        }
+        if let Some(t) = jump {
+            self.jump_to_marker(popup.item_id, t);
+        }
+        if close {
+            self.marker_popup = None;
+        }
+    }
+
+    /// 音乐组属性编辑弹窗
+    fn ui_group_props(&mut self, ctx: &egui::Context) {
+        let Some(target) = self.group_props else {
+            return;
+        };
+        let p = self.p;
+        let Some(mut group) = self
+            .data
+            .program(target.project_id, target.program_id)
+            .and_then(|prog| prog.groups.iter().find(|g| g.id == target.group_id))
+            .cloned()
+        else {
+            self.group_props = None;
+            return;
+        };
+        let mut open = true;
+        let mut close_clicked = false;
+        let mut changed = false;
+        let mut gain_changed = false;
+        let mut delete = false;
+        let (count, total): (usize, f64) = self
+            .data
+            .program(target.project_id, target.program_id)
+            .map(|prog| {
+                let items: Vec<_> = prog
+                    .playlist
+                    .iter()
+                    .filter(|t| t.group_id == Some(target.group_id))
+                    .collect();
+                (
+                    items.len(),
+                    items.iter().filter_map(|t| t.clip_len()).sum(),
+                )
+            })
+            .unwrap_or((0, 0.0));
+        egui::Window::new("音乐组属性")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(320.0)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(310.0);
+                ui.label(RichText::new("名称").size(11.5).color(p.text_tertiary));
+                ui.add_space(2.0);
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut group.name)
+                            .desired_width(f32::INFINITY),
+                    )
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!(
+                        "包含 {} 首曲目 · 总时长 {}",
+                        count,
+                        fmt_time(total)
+                    ))
+                    .size(11.5)
+                    .color(p.text_tertiary),
+                );
+                ui.add_space(10.0);
+                hline(ui, &p);
+                ui.add_space(8.0);
+                if toggle(ui, &mut group.auto_next, "组内自动下一首", &p)
+                    .on_hover_text("开启后组内曲目播完自动播放组内下一首")
+                    .changed()
+                {
+                    changed = true;
+                }
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("组增益（叠加到组内每首曲目的单曲增益上）")
+                        .size(11.5)
+                        .color(p.text_secondary),
+                );
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    let mut g = group.gain_db;
+                    if h_slider(ui, &mut g, -24.0, 12.0, 160.0, &p, p.accent).changed() {
+                        group.gain_db = (g * 10.0).round() / 10.0;
+                        changed = true;
+                        gain_changed = true;
+                    }
+                    if drag_f32(ui, &mut group.gain_db, -24.0..=12.0, 0.5, " dB", 1, 66.0)
+                        .changed()
+                    {
+                        group.gain_db = (group.gain_db * 10.0).round() / 10.0;
+                        changed = true;
+                        gain_changed = true;
+                    }
+                    if btn_small(ui, "归零", &p).clicked() {
+                        group.gain_db = 0.0;
+                        changed = true;
+                        gain_changed = true;
+                    }
+                });
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if btn(ui, "删除音乐组（曲目保留）", &p).clicked() {
+                        delete = true;
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if btn_primary(ui, "完成", &p).clicked() {
+                            close_clicked = true;
+                        }
+                    });
+                });
+            });
+        if changed {
+            if let Some(prog) = self.data.program_mut(target.project_id, target.program_id) {
+                if let Some(g) = prog.groups.iter_mut().find(|g| g.id == target.group_id) {
+                    *g = group;
+                }
+            }
+            self.mark_dirty();
+            if gain_changed {
+                self.controller
+                    .refresh_params(self.engine.as_ref(), &self.data);
+            }
+        }
+        if delete {
+            if let Some(prog) = self.data.program_mut(target.project_id, target.program_id) {
+                for item in &mut prog.playlist {
+                    if item.group_id == Some(target.group_id) {
+                        item.group_id = None;
+                    }
+                }
+                prog.groups.retain(|g| g.id != target.group_id);
+            }
+            self.mark_dirty();
+            self.controller
+                .refresh_params(self.engine.as_ref(), &self.data);
+            open = false;
+        }
+        if close_clicked {
+            open = false;
+        }
+        if !open {
+            self.group_props = None;
         }
     }
 
@@ -4594,6 +4993,95 @@ fn fmt_meter_db(v: f32) -> String {
     }
 }
 
+/// 顶栏命令面板入口（搜索框样式按钮）
+fn command_palette_entry(ui: &mut Ui, p: &Palette, width: f32) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::click());
+    let hovered = resp.hovered();
+    let painter = ui.painter();
+    let bg = if hovered { p.tile_hover } else { p.tile_bg };
+    painter.rect_filled(rect, CornerRadius::same(7), bg);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(7),
+        Stroke::new(1.0_f32, if hovered { p.accent } else { p.border }),
+        StrokeKind::Inside,
+    );
+    paint_icon(
+        painter,
+        Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), egui::vec2(13.0, 13.0)),
+        Icon::Search,
+        p.text_secondary,
+    );
+    painter.text(
+        pos2(rect.left() + 28.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        "搜索命令…",
+        FontId::proportional(12.0),
+        p.text_tertiary,
+    );
+    let badge = Rect::from_min_size(
+        pos2(rect.right() - 52.0, rect.center().y - 9.0),
+        egui::vec2(46.0, 18.0),
+    );
+    painter.rect_filled(badge, CornerRadius::same(4), p.pressed);
+    painter.text(
+        badge.center(),
+        Align2::CENTER_CENTER,
+        "Ctrl+K",
+        FontId::proportional(10.0),
+        p.text_secondary,
+    );
+    resp.on_hover_text("打开命令面板（Ctrl+K）").clicked()
+}
+
+/// 顶栏输出设备切换器：直接显示当前输出设备名
+fn device_selector_button(ui: &mut Ui, p: &Palette, name: &str, active: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(176.0, 28.0), Sense::click());
+    let hovered = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let painter = ui.painter();
+    let bg = if active {
+        p.selection
+    } else if pressed {
+        p.pressed
+    } else if hovered {
+        p.tile_hover
+    } else {
+        p.tile_bg
+    };
+    painter.rect_filled(rect, CornerRadius::same(7), bg);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(7),
+        Stroke::new(1.0_f32, if active { p.accent } else { p.border }),
+        StrokeKind::Inside,
+    );
+    paint_icon(
+        painter,
+        Rect::from_center_size(pos2(rect.left() + 15.0, rect.center().y), egui::vec2(13.0, 13.0)),
+        Icon::Speaker,
+        if active { p.accent } else { p.text_secondary },
+    );
+    let text_clip = Rect::from_min_max(
+        pos2(rect.left() + 27.0, rect.top()),
+        pos2(rect.right() - 20.0, rect.bottom()),
+    );
+    let clipped = painter.with_clip_rect(text_clip);
+    let galley = clipped.layout_no_wrap(name.to_string(), FontId::proportional(12.0), p.text);
+    clipped.galley(
+        pos2(rect.left() + 27.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        p.text,
+    );
+    paint_icon(
+        painter,
+        Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), egui::vec2(11.0, 11.0)),
+        Icon::ChevronDown,
+        p.text_secondary,
+    );
+    resp.on_hover_text("音频输出设备与诊断：点击切换输出设备")
+}
+
 /// 底栏手动闪避按钮（激活时高亮；按住左/右 Alt 也会同步高亮）
 fn duck_button(ui: &mut Ui, p: &Palette, active: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(58.0, 28.0), Sense::click());
@@ -4771,6 +5259,8 @@ impl App for MusicListApp {
             self.ui_device_popup(ctx);
         }
         self.ui_dialogs(ctx);
+        self.ui_marker_popup(ctx);
+        self.ui_group_props(ctx);
         if self.show_palette {
             self.ui_command_palette(ctx);
         }

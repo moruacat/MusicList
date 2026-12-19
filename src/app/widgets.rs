@@ -429,7 +429,16 @@ pub fn h_slider(
     resp
 }
 
-/// 进度条（f64 秒），支持拖动
+/// 时间轴标记点击结果
+pub enum MarkerClick {
+    None,
+    /// 单个标记：跳转到该时间
+    Jump(f64),
+    /// 过近的多个标记：簇内标记（时间、名称）与点击位置
+    Cluster(Vec<(f64, String)>, Pos2),
+}
+
+/// 进度条（f64 秒）+ 时间轴标记：支持拖动跳转、标记靠近放大、点击跳转、过近标记聚合为悬浮列表
 pub fn progress_slider(
     ui: &mut Ui,
     value: &mut f64,
@@ -438,13 +447,73 @@ pub fn progress_slider(
     width: f32,
     p: &Palette,
     accent: Color32,
-) -> Response {
+    markers: &[(f64, String)],
+) -> (Response, MarkerClick) {
     let (rect, mut resp) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click_and_drag());
     let track_rect = Rect::from_min_max(
         pos2(rect.left() + 5.0, rect.center().y - 2.0),
         pos2(rect.right() - 5.0, rect.center().y + 2.0),
     );
-    if max > min && resp.is_pointer_button_down_on() {
+
+    // 标记聚类：像素距离过近的标记合并为一个簇
+    struct Cluster {
+        cx: f32,
+        last_x: f32,
+        idxs: Vec<usize>,
+    }
+    let mut clusters: Vec<Cluster> = Vec::new();
+    if max > min && !markers.is_empty() {
+        let mut ms: Vec<(f32, usize)> = markers
+            .iter()
+            .enumerate()
+            .filter(|(_, (t, _))| *t >= min - 0.001 && *t <= max + 0.001)
+            .map(|(i, (t, _))| {
+                let f = ((*t - min) / (max - min)).clamp(0.0, 1.0) as f32;
+                (track_rect.left() + f * track_rect.width(), i)
+            })
+            .collect();
+        ms.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        for (x, i) in ms {
+            if let Some(last) = clusters.last_mut() {
+                if (x - last.last_x).abs() < 12.0 {
+                    last.idxs.push(i);
+                    last.last_x = x;
+                    // 簇中心取成员均值
+                    let n = last.idxs.len() as f32;
+                    last.cx = last.cx + (x - last.cx) / n;
+                    continue;
+                }
+            }
+            clusters.push(Cluster {
+                cx: x,
+                last_x: x,
+                idxs: vec![i],
+            });
+        }
+    }
+
+    // 鼠标靠近标记带（进度条上方）时命中最近簇
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let hover_idx: Option<usize> = pointer.and_then(|pos| {
+        if pos.y < rect.top() - 6.0 || pos.y > rect.top() + 9.0 {
+            return None;
+        }
+        clusters
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| (pos.x - c.cx).abs() <= 9.0)
+            .min_by(|a, b| {
+                (pos.x - a.1.cx)
+                    .abs()
+                    .partial_cmp(&(pos.x - b.1.cx).abs())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|(i, _)| i)
+    });
+
+    // 按在标记上时不触发进度拖动，等待点击判定
+    let pressing_marker = resp.is_pointer_button_down_on() && hover_idx.is_some();
+    if max > min && resp.is_pointer_button_down_on() && !pressing_marker {
         if let Some(pos) = resp.interact_pointer_pos() {
             let t = ((pos.x - track_rect.left()) / track_rect.width()).clamp(0.0, 1.0) as f64;
             let nv = min + t * (max - min);
@@ -454,6 +523,50 @@ pub fn progress_slider(
             }
         }
     }
+
+    // 标记点击
+    let marker_click = if resp.clicked() {
+        match hover_idx {
+            Some(ci) => {
+                let c = &clusters[ci];
+                if c.idxs.len() == 1 {
+                    MarkerClick::Jump(markers[c.idxs[0]].0)
+                } else {
+                    let entries: Vec<(f64, String)> = c
+                        .idxs
+                        .iter()
+                        .map(|i| markers[*i].clone())
+                        .collect();
+                    MarkerClick::Cluster(entries, pos2(c.cx, rect.top()))
+                }
+            }
+            None => MarkerClick::None,
+        }
+    } else {
+        MarkerClick::None
+    };
+
+    // 悬停提示
+    let tip: Option<String> = hover_idx.map(|ci| {
+        let c = &clusters[ci];
+        if c.idxs.len() == 1 {
+            let (t, name) = &markers[c.idxs[0]];
+            let label = if name.trim().is_empty() {
+                "未命名标记"
+            } else {
+                name.trim()
+            };
+            format!("{} · {}（点击跳转）", label, fmt_time(*t))
+        } else {
+            format!("{} 个标记过近（点击选择跳转）", c.idxs.len())
+        }
+    });
+    let resp = if let Some(t) = tip {
+        resp.on_hover_text(t)
+    } else {
+        resp
+    };
+
     let t = if max > min {
         ((*value - min) / (max - min)).clamp(0.0, 1.0)
     } else {
@@ -474,7 +587,34 @@ pub fn progress_slider(
     if hovered {
         painter.circle_stroke(center, r + 2.0, Stroke::new(1.2_f32, accent));
     }
-    resp
+
+    // 绘制时间轴标记（顶部标记带：靠近放大 + 竖线连到轨道）
+    let my = rect.top() + 4.5;
+    for (ci, c) in clusters.iter().enumerate() {
+        let hov = hover_idx == Some(ci);
+        let multi = c.idxs.len() > 1;
+        let mr = if hov { 4.5 } else if multi { 3.6 } else { 2.8 };
+        let col = if hov { p.text } else { p.warning };
+        painter.line_segment(
+            [pos2(c.cx, my + mr), pos2(c.cx, track_rect.top() - 0.5)],
+            Stroke::new(1.2_f32, p.warning),
+        );
+        painter.circle_filled(pos2(c.cx, my), mr, p.warning);
+        if hov {
+            painter.circle_filled(pos2(c.cx, my), mr, col);
+            painter.circle_stroke(
+                pos2(c.cx, my),
+                mr + 2.0,
+                Stroke::new(1.2_f32, p.warning),
+            );
+        }
+        if multi {
+            // 聚合标记中心加一个小点，提示包含多个标记
+            painter.circle_filled(pos2(c.cx, my), 1.2, p.bar_bg);
+        }
+    }
+
+    (resp, marker_click)
 }
 
 /// 垂直均衡器推子

@@ -256,6 +256,9 @@ pub struct MusicGroup {
     /// 组内自动下一首
     #[serde(default = "default_true")]
     pub auto_next: bool,
+    /// 组增益（dB，-24 ~ +12，叠加到组内每首曲目的单曲增益上）
+    #[serde(default)]
+    pub gain_db: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -272,9 +275,12 @@ pub struct Program {
     /// 音乐组
     #[serde(default)]
     pub groups: Vec<MusicGroup>,
-    /// 音乐列表自动下一组（没有组时显示为自动下一首）
+    /// 音乐列表自动下一组
     #[serde(default = "default_true")]
     pub auto_next_group: bool,
+    /// 不在音乐组内的歌曲是否自动播放下一首
+    #[serde(default = "default_true")]
+    pub auto_next_tracks: bool,
 }
 
 impl Program {
@@ -287,6 +293,7 @@ impl Program {
             hotkey: None,
             groups: Vec::new(),
             auto_next_group: true,
+            auto_next_tracks: true,
         }
     }
 
@@ -375,7 +382,8 @@ impl Program {
                     self.auto_next_group
                 }
             }
-            None => self.auto_next_group,
+            // 不在音乐组内的歌曲：由列表级「自动下一首」开关控制
+            None => self.auto_next_tracks,
         }
     }
 }
@@ -855,6 +863,7 @@ mod tests {
             id: 100,
             name: "G1".into(),
             auto_next: false,
+            gain_db: 0.0,
         });
         let mk = |id: u64, group: Option<u64>| {
             let mut t = TrackItem::new(id, PathBuf::from("x.wav"));
@@ -865,17 +874,24 @@ mod tests {
         prog.playlist.push(mk(2, Some(100)));
         prog.playlist.push(mk(3, Some(100)));
         prog.playlist.push(mk(4, None));
-        // 未开启「覆盖上级」：跟随组 / 列表上级开关
+        // 未开启「覆盖上级」：组内跟随组开关，组外跟随列表「自动下一首」，组末跟随「自动下一组」
         assert!(prog.should_auto_next(0));
         assert!(!prog.should_auto_next(1));
         assert!(prog.should_auto_next(2));
         prog.auto_next_group = false;
-        assert!(!prog.should_auto_next(0));
+        // 组末关闭自动下一组，但不影响组外歌曲的自动下一首
+        assert!(prog.should_auto_next(0));
         assert!(!prog.should_auto_next(2));
+        prog.auto_next_tracks = false;
+        assert!(!prog.should_auto_next(0));
+        prog.auto_next_tracks = true;
         // 子开关在未覆盖时不生效
         prog.playlist[0].auto_next = false;
         prog.playlist[0].auto_next_override = None;
+        assert!(prog.should_auto_next(0));
+        prog.auto_next_tracks = false;
         assert!(!prog.should_auto_next(0));
+        prog.auto_next_tracks = true;
         // 开启「覆盖上级」后由子开关决定（父开关为父，子开关为子）
         prog.playlist[1].auto_next_override = Some(true);
         assert!(prog.should_auto_next(1));

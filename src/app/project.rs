@@ -1,5 +1,6 @@
 //! 项目模式主区域：播放列表（支持音乐组）+ 下方属性面板（音效板在右侧面板）
 
+use crate::app::sidebar::more_menu;
 use crate::app::table::{inline_empty, track_matches_search, track_row, track_table_header, RowAction};
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
@@ -20,6 +21,7 @@ enum ListHeadAction {
     AddFolder,
     NewGroup,
     SetAutoNext(bool),
+    SetAutoNextTracks(bool),
     Clear,
     BatchDelete,
     BatchMoveGroup(Option<u64>),
@@ -28,11 +30,12 @@ enum ListHeadAction {
 enum GroupAction {
     NewGroup,
     ToggleAutoNext(u64, bool),
+    OpenProps(u64),
     Rename(u64),
     Delete(u64),
 }
 
-/// 组头行：组名 + 组内自动下一首开关 + 右键菜单（重命名 / 删除）
+/// 组头行：组名 + 组内自动下一首开关 + 属性菜单（组属性 / 重命名 / 删除）
 fn group_header_row(
     ui: &mut Ui,
     p: &Palette,
@@ -58,7 +61,7 @@ fn group_header_row(
     );
     let name_clip = Rect::from_min_max(
         pos2(rect.left() + 30.0, rect.top()),
-        pos2((rect.right() - 200.0).max(rect.left() + 60.0), rect.bottom()),
+        pos2((rect.right() - 240.0).max(rect.left() + 60.0), rect.bottom()),
     );
     let clipped = painter.with_clip_rect(name_clip);
     let galley = clipped.layout_no_wrap(g.name.clone(), FontId::proportional(12.5), p.text);
@@ -70,7 +73,7 @@ fn group_header_row(
     // 组内自动下一首开关
     let mut auto = g.auto_next;
     let cb_rect = Rect::from_min_size(
-        pos2(rect.right() - 190.0, rect.center().y - 10.0),
+        pos2(rect.right() - 220.0, rect.center().y - 10.0),
         vec2(180.0, 20.0),
     );
     let cb = ui
@@ -81,7 +84,33 @@ fn group_header_row(
     if cb.changed() {
         actions.push(GroupAction::ToggleAutoNext(g.id, auto));
     }
+    // 右侧「…」菜单：组属性 / 重命名 / 删除
+    let menu_rect = Rect::from_min_size(
+        pos2(rect.right() - 28.0, rect.center().y - 11.0),
+        vec2(22.0, 22.0),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(menu_rect), |ui| {
+        more_menu(ui, p, |ui| {
+            if ui.button("组属性…").clicked() {
+                actions.push(GroupAction::OpenProps(g.id));
+                ui.close_menu();
+            }
+            if ui.button("重命名音乐组").clicked() {
+                actions.push(GroupAction::Rename(g.id));
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button("删除音乐组（曲目保留）").clicked() {
+                actions.push(GroupAction::Delete(g.id));
+                ui.close_menu();
+            }
+        });
+    });
     resp.context_menu(|ui| {
+        if ui.button("组属性…").clicked() {
+            actions.push(GroupAction::OpenProps(g.id));
+            ui.close_menu();
+        }
         if ui.button("重命名音乐组").clicked() {
             actions.push(GroupAction::Rename(g.id));
             ui.close_menu();
@@ -206,15 +235,10 @@ impl MusicListApp {
                                 .color(p.text_tertiary),
                             );
                             ui.add_space(4.0);
-                            // 音乐列表自动下一组（没有组时显示为自动下一首）
+                            // 音乐列表级：自动下一组（组结束后是否自动进入下一组）
                             let mut list_auto = program.auto_next_group;
-                            let auto_label = if program.groups.is_empty() {
-                                "自动下一首"
-                            } else {
-                                "自动下一组"
-                            };
-                            if toggle(ui, &mut list_auto, auto_label, &p)
-                                .on_hover_text("音乐列表级开关：没有音乐组时控制自动下一首，有组时控制组结束后是否自动进入下一组")
+                            if toggle(ui, &mut list_auto, "自动下一组", &p)
+                                .on_hover_text("音乐列表级开关：音乐组结束后是否自动进入下一组；不在组内的歌曲由「清空列表」下方的「自动下一首」控制")
                                 .changed()
                             {
                                 head_actions.push(ListHeadAction::SetAutoNext(list_auto));
@@ -270,6 +294,17 @@ impl MusicListApp {
                                     self.playlist_search.clear();
                                 }
                             }
+                            // 列表级「自动下一首」：控制不在音乐组内的歌曲播完后是否自动播放下一首
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add_space(10.0);
+                                let mut auto_tracks = program.auto_next_tracks;
+                                if toggle(ui, &mut auto_tracks, "自动下一首", &p)
+                                    .on_hover_text("不在音乐组内的歌曲播完后是否自动播放下一首")
+                                    .changed()
+                                {
+                                    head_actions.push(ListHeadAction::SetAutoNextTracks(auto_tracks));
+                                }
+                            });
                         });
                         ui.add_space(4.0);
                         hline(ui, &p);
@@ -587,6 +622,12 @@ impl MusicListApp {
                 }
                 self.mark_dirty();
             }
+            ListHeadAction::SetAutoNextTracks(v) => {
+                if let Some(prog) = self.data.program_mut(pid, gid) {
+                    prog.auto_next_tracks = v;
+                }
+                self.mark_dirty();
+            }
             ListHeadAction::Clear => {
                 self.open_confirm(
                     "清空播放列表",
@@ -710,6 +751,13 @@ impl MusicListApp {
                         }
                     }
                     self.mark_dirty();
+                }
+                GroupAction::OpenProps(group_id) => {
+                    self.group_props = Some(crate::app::GroupProps {
+                        project_id: pid,
+                        program_id: gid,
+                        group_id,
+                    });
                 }
                 GroupAction::Rename(group_id) => {
                     let name = self

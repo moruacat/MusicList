@@ -91,6 +91,8 @@ fn row_frame<R>(
     p: &Palette,
     id: egui::Id,
     selected: bool,
+    sel_bg: Color32,
+    bar_color: Color32,
     height: f32,
     indent: f32,
     add: impl FnOnce(&mut Ui) -> R,
@@ -100,7 +102,7 @@ fn row_frame<R>(
     let resp = ui.interact(rect, id, Sense::click());
     let hovered = resp.hovered() || ui.rect_contains_pointer(rect);
     let bg = if selected {
-        p.selection
+        sel_bg
     } else if hovered {
         p.hover
     } else {
@@ -119,7 +121,7 @@ fn row_frame<R>(
             egui::pos2(rect.left() + 8.0, rect.center().y - (height - 14.0) / 2.0),
             egui::vec2(3.0, height - 14.0),
         );
-        painter.rect_filled(bar, CornerRadius::same(2), p.accent);
+        painter.rect_filled(bar, CornerRadius::same(2), bar_color);
     }
     let inner = ui
         .allocate_ui_with_layout(
@@ -135,7 +137,7 @@ fn row_frame<R>(
     (resp, inner)
 }
 
-fn more_menu(ui: &mut Ui, p: &Palette, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn more_menu(ui: &mut Ui, p: &Palette, add: impl FnOnce(&mut Ui)) {
     ui.scope(|ui| {
         ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
         let w = &mut ui.visuals_mut().widgets;
@@ -339,11 +341,14 @@ impl MusicListApp {
                 }
                 for (pid, pname, expanded, programs) in &projects {
                     let selected = selected_project == Some(*pid);
+                    // 选中的项目使用较暗的高亮，突出当前选中的节目
                     let (resp, _) = row_frame(
                         ui,
                         &p,
                         egui::Id::new(("proj", *pid)),
                         selected,
+                        p.selection.gamma_multiply(0.55),
+                        p.accent.gamma_multiply(0.55),
                         34.0,
                         0.0,
                         |ui| {
@@ -367,7 +372,11 @@ impl MusicListApp {
                                 ui.painter(),
                                 ir,
                                 Icon::Folder,
-                                if selected { p.accent } else { p.text_secondary },
+                                if selected {
+                                    p.accent.gamma_multiply(0.65)
+                                } else {
+                                    p.text_secondary
+                                },
                             );
                             ui.add_space(1.0);
                             let name_w = (ui.available_width() - 30.0).max(30.0);
@@ -380,7 +389,7 @@ impl MusicListApp {
                                         egui::Label::new(
                                             RichText::new(pname)
                                                 .size(13.0)
-                                                .color(if selected { p.text } else { p.text_secondary }),
+                                                .color(p.text_secondary),
                                         )
                                         .truncate(),
                                     );
@@ -422,6 +431,8 @@ impl MusicListApp {
                                 &p,
                                 egui::Id::new(("prog", *gid)),
                                 gselected,
+                                p.selection,
+                                p.accent,
                                 30.0,
                                 26.0,
                                 |ui| {
@@ -507,6 +518,8 @@ impl MusicListApp {
                             &p,
                             egui::Id::new(("new_prog", *pid)),
                             false,
+                            p.selection,
+                            p.accent,
                             28.0,
                             26.0,
                             |ui| {
@@ -579,7 +592,7 @@ impl MusicListApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let sel_all = selected_folder.is_none();
-                let (resp, _) = row_frame(ui, &p, egui::Id::new("lib-all"), sel_all, 32.0, 0.0, |ui| {
+                let (resp, _) = row_frame(ui, &p, egui::Id::new("lib-all"), sel_all, p.selection, p.accent, 32.0, 0.0, |ui| {
                     let (ir, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), Sense::hover());
                     paint_icon(
                         ui.painter(),
@@ -615,6 +628,8 @@ impl MusicListApp {
                         &p,
                         egui::Id::new(("lib-folder", folder)),
                         selected,
+                        p.selection,
+                        p.accent,
                         32.0,
                         0.0,
                         |ui| {

@@ -191,7 +191,18 @@ impl TrackRuntime {
     }
 
     pub fn seek(&self, abs_sec: f64) {
-        let _ = self.cmd_tx.send(TrackCmd::SeekTo(abs_sec));
+        // 跳转目标限制在有效播放区间内并留出少量余量，避免跳到末尾立即触发结束
+        let end = if self.play_len_sec > 0.0 {
+            self.start_sec + self.play_len_sec
+        } else {
+            self.duration_sec
+        };
+        let target = if end > self.start_sec + 0.06 {
+            abs_sec.clamp(self.start_sec, end - 0.05)
+        } else {
+            abs_sec.max(self.start_sec)
+        };
+        let _ = self.cmd_tx.send(TrackCmd::SeekTo(target));
     }
 
     pub fn set_paused(&self, paused: bool) {

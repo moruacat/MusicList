@@ -3,6 +3,20 @@
 use crate::audio::engine::AudioEngine;
 use crate::model::{AppData, TrackItem};
 
+/// 将所属音乐组的组增益叠加到曲目增益上（仅项目模式曲目）
+fn effective_item(data: &AppData, project_id: u64, program_id: u64, item: &TrackItem) -> TrackItem {
+    let mut eff = item.clone();
+    if let Some(gid) = item.group_id {
+        if let Some(g) = data
+            .program(project_id, program_id)
+            .and_then(|p| p.groups.iter().find(|g| g.id == gid))
+        {
+            eff.gain_db += g.gain_db;
+        }
+    }
+    eff
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlaySource {
     Project {
@@ -61,7 +75,8 @@ impl PlaybackController {
             self.fail("曲目不存在".into());
             return false;
         };
-        match engine.play_music(item) {
+        let eff = effective_item(data, project_id, program_id, item);
+        match engine.play_music(&eff) {
             Ok(()) => {
                 self.now = Some(NowPlaying {
                     source: PlaySource::Project {
@@ -234,8 +249,7 @@ impl PlaybackController {
                     .map(|p| p.should_auto_next(index))
                     .unwrap_or(true);
                 if !should_continue {
-                    self.now = None;
-                    self.paused = false;
+                    self.stop_at_start_paused(engine, data);
                     return;
                 }
                 let len = data
@@ -249,8 +263,7 @@ impl PlaybackController {
                     }
                     next += 1;
                 }
-                self.now = None;
-                self.paused = false;
+                self.stop_at_start_paused(engine, data);
             }
             PlaySource::Player { index } => {
                 let len = data.player.queue.len();
@@ -261,9 +274,20 @@ impl PlaybackController {
                     }
                     next += 1;
                 }
-                self.now = None;
-                self.paused = false;
+                self.stop_at_start_paused(engine, data);
             }
+        }
+    }
+
+    /// 曲目播放结束且不自动下一首时：回到起点并暂停，保留当前曲目以便继续拖动进度条 / 重新播放
+    fn stop_at_start_paused(&mut self, engine: &AudioEngine, data: &AppData) {
+        self.replay_current(Some(engine), data);
+        if self.now.is_some() && engine.music_status().is_some() {
+            self.paused = true;
+            engine.set_music_paused(true);
+        } else {
+            self.now = None;
+            self.paused = false;
         }
     }
 
@@ -296,6 +320,18 @@ impl PlaybackController {
             if let Some(now) = &mut self.now {
                 now.title = item.title.clone();
             }
+            // 播放参数需叠加所属音乐组的组增益
+            let eff = match &self.now {
+                Some(n) => match n.source {
+                    PlaySource::Project {
+                        project_id,
+                        program_id,
+                        ..
+                    } => effective_item(data, project_id, program_id, item),
+                    PlaySource::Player { .. } => item.clone(),
+                },
+                None => item.clone(),
+            };
             if restart {
                 let pos = engine.music_status().map(|s| s.pos_sec);
                 let end = item.effective_end();
@@ -308,19 +344,41 @@ impl PlaybackController {
                 };
                 if self.paused {
                     // 暂停中：只更新参数，不重新播放（避免自动开播）；进度不在新区段内则静默跳回起点
-                    engine.update_music_params(item);
+                    engine.update_music_params(&eff);
                     if !in_region {
                         engine.seek_music(item.start_time);
                     }
                 } else if in_region {
                     // 播放中且进度仍在新区段内：只更新参数，不打断当前播放
-                    engine.update_music_params(item);
+                    engine.update_music_params(&eff);
                 } else {
                     // 播放中且进度已不在新区段内：从新起点重新播放
                     self.replay_current(Some(engine), data);
                 }
             } else {
-                engine.update_music_params(item);
+                engine.update_music_params(&eff);
+            }
+        }
+    }
+
+    /// 重新应用当前曲目的实时参数（例如所属音乐组的组增益变化时）
+    pub fn refresh_params(&mut self, engine: Option<&AudioEngine>, data: &AppData) {
+        let Some(engine) = engine else { return };
+        let Some(now) = self.now.clone() else { return };
+        let eff = match now.source {
+            PlaySource::Project {
+                project_id,
+                program_id,
+                index,
+            } => data
+                .program(project_id, program_id)
+                .and_then(|p| p.playlist.get(index))
+                .map(|item| effective_item(data, project_id, program_id, item)),
+            PlaySource::Player { index } => data.player.queue.get(index).cloned(),
+        };
+        if let Some(item) = eff {
+            if item.id == now.item_id {
+                engine.update_music_params(&item);
             }
         }
     }

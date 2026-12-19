@@ -4,11 +4,51 @@ use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::MusicListApp;
 use crate::model::*;
-use egui::{vec2, Align, Align2, CornerRadius, FontId, Layout, RichText, Sense, Ui};
+use egui::{pos2, vec2, Align, Align2, CornerRadius, FontId, Layout, Rect, RichText, Sense, Ui};
 
 fn section_title(ui: &mut Ui, p: &Palette, title: &str) {
     ui.label(RichText::new(title).size(12.0).strong().color(p.text_secondary));
     ui.add_space(2.0);
+}
+
+/// 属性面板选项卡栏：属性 / 均衡器 / 标记与选区
+fn props_tab_bar(ui: &mut Ui, p: &Palette, tab: &mut u8, lead: f32) {
+    ui.horizontal(|ui| {
+        if lead > 0.0 {
+            ui.add_space(lead);
+        }
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (i, label) in ["属性", "均衡器", "标记与选区"].iter().enumerate() {
+            let active = *tab == i as u8;
+            let w = if i == 2 { 96.0 } else { 62.0 };
+            let (rect, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
+            {
+                let painter = ui.painter();
+                if active {
+                    painter.rect_filled(rect, CornerRadius::same(6), p.selection);
+                } else if resp.hovered() {
+                    painter.rect_filled(rect, CornerRadius::same(6), p.hover);
+                }
+                painter.text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    *label,
+                    FontId::proportional(12.5),
+                    if active { p.accent } else { p.text_secondary },
+                );
+                if active {
+                    let bar = Rect::from_min_size(
+                        pos2(rect.left() + 10.0, rect.bottom() - 3.0),
+                        vec2(rect.width() - 20.0, 2.0),
+                    );
+                    painter.rect_filled(bar, CornerRadius::same(1), p.accent);
+                }
+            }
+            if resp.clicked() {
+                *tab = i as u8;
+            }
+        }
+    });
 }
 
 fn type_badge(ui: &mut Ui, p: &Palette, text: &str) {
@@ -40,6 +80,11 @@ impl MusicListApp {
         });
         ui.add_space(6.0);
         hline(ui, &p);
+        if self.selected_item.is_some() {
+            let mut tab = self.props_tab;
+            props_tab_bar(ui, &p, &mut tab, 14.0);
+            self.props_tab = tab;
+        }
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("props_scroll")
             .auto_shrink([false, false]);
@@ -76,7 +121,10 @@ impl MusicListApp {
             let mut add_marker = false;
             let mut jump_marker: Option<f64> = None;
             let mut remove_marker_idx: Option<usize> = None;
+            let tab = self.props_tab;
 
+            // ===== 选项卡 0：属性（名称 / 音量 / 淡入淡出 / 循环 / 自动下一首） =====
+            if tab == 0 {
             // 名称
             ui.label(RichText::new("名称").size(11.5).color(p.text_tertiary));
             ui.add_space(2.0);
@@ -141,8 +189,10 @@ impl MusicListApp {
             ui.add_space(10.0);
             hline(ui, &p);
             ui.add_space(10.0);
+            } // end tab 0 名称
 
             // ---------- 音量 ----------
+            if tab == 0 {
             section_title(ui, &p, "音量");
             let mut gain = item.gain_db;
             ui.horizontal(|ui| {
@@ -171,8 +221,10 @@ impl MusicListApp {
             ui.add_space(10.0);
             hline(ui, &p);
             ui.add_space(10.0);
+            } // end tab 0 音量
 
             // ---------- 起始段 ----------
+            if tab == 2 {
             section_title(ui, &p, "起始段");
             let dur = item.duration.unwrap_or(0.0);
             let max_start = if dur > 0.0 {
@@ -337,8 +389,10 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(10.0);
             }
+            } // end tab 2 标记与选区
 
             // ---------- 淡入淡出 ----------
+            if tab == 0 {
             section_title(ui, &p, "淡入 / 淡出");
             ui.horizontal(|ui| {
                 ui.add_sized(
@@ -375,8 +429,10 @@ impl MusicListApp {
             ui.add_space(10.0);
             hline(ui, &p);
             ui.add_space(10.0);
+            } // end tab 0 淡入淡出
 
             // ---------- 均衡器 ----------
+            if tab == 1 {
             section_title(ui, &p, "均衡器（10 段）");
             ui.horizontal(|ui| {
                 if toggle(ui, &mut item.eq.enabled, "启用", &p).changed() {
@@ -463,14 +519,14 @@ impl MusicListApp {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 for i in 0..10 {
                     ui.allocate_ui_with_layout(
-                        vec2(26.0, 124.0),
+                        vec2(26.0, 190.0),
                         Layout::top_down(Align::Center),
                         |ui| {
                             ui.spacing_mut().item_spacing.y = 3.0;
                             ui.set_width(26.0);
                             let mut v = item.eq.bands_db[i];
                             let dresp = band_drag(ui, &mut v, 26.0);
-                            let fresp = eq_fader(ui, &mut v, &p, 88.0);
+                            let fresp = eq_fader(ui, &mut v, &p, 150.0);
                             if dresp.changed() || fresp.changed() {
                                 item.eq.bands_db[i] = v;
                                 if !item.eq.enabled {
@@ -492,8 +548,10 @@ impl MusicListApp {
             ui.add_space(10.0);
             hline(ui, &p);
             ui.add_space(10.0);
+            } // end tab 1 均衡器
 
             // ---------- 循环 ----------
+            if tab == 0 {
             section_title(ui, &p, "循环");
             let loop_text = if is_sfx {
                 "循环播放（再次点击音效按钮停止）"
@@ -529,6 +587,9 @@ impl MusicListApp {
             ui.add_space(10.0);
             hline(ui, &p);
             ui.add_space(10.0);
+            } // end tab 0 循环
+
+            if tab == 0 {
             section_title(ui, &p, "自动下一首");
             let mut ov = item.auto_next_override.is_some();
             if toggle(ui, &mut ov, "覆盖上级", &p)
@@ -556,6 +617,7 @@ impl MusicListApp {
                     .color(p.text_tertiary),
             );
             ui.add_space(14.0);
+            } // end tab 0 自动下一首
 
             // 操作按钮
             ui.horizontal(|ui| {
@@ -771,6 +833,11 @@ impl MusicListApp {
             });
         });
         ui.add_space(4.0);
+        if self.selected_item.is_some() {
+            let mut tab = self.props_tab;
+            props_tab_bar(ui, &p, &mut tab, 12.0);
+            self.props_tab = tab;
+        }
         hline(ui, &p);
         ui.add_space(6.0);
 
@@ -799,8 +866,9 @@ impl MusicListApp {
         let mut add_marker = false;
         let mut jump_marker: Option<f64> = None;
         let mut remove_marker_idx: Option<usize> = None;
+        let tab = self.props_tab;
 
-        let scroll_h = (height - 56.0).max(120.0);
+        let scroll_h = (height - 76.0).max(120.0);
         egui::ScrollArea::both()
             .id_salt("props_bottom_scroll")
             .max_height(scroll_h)
@@ -808,6 +876,8 @@ impl MusicListApp {
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.add_space(10.0);
+                    match tab {
+                    0 => {
                     // 列1：名称与操作
                     ui.vertical(|ui| {
                         ui.set_width(124.0);
@@ -959,10 +1029,12 @@ impl MusicListApp {
                             }
                         });
                     });
-                    vline_bottom(ui, &p, scroll_h - 6.0);
-                    // 列3：起始段
+                    }
+                    2 => {
+                    // 标记与选区页：左列起始段，右列标记列表
+                    ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
-                        ui.set_width(164.0);
+                        ui.set_width(300.0);
                         ui.label(
                             RichText::new("起始段")
                                 .size(11.5)
@@ -1067,10 +1139,14 @@ impl MusicListApp {
                                 restart = true;
                             }
                         });
+                        });
+                        vline_bottom(ui, &p, scroll_h - 6.0);
+                        ui.vertical(|ui| {
+                            ui.set_width(380.0);
                         if !is_sfx {
                             ui.add_space(4.0);
                             ui.label(
-                                RichText::new("标记（快速跳转）")
+                                RichText::new("标记（快速跳转，可重命名）")
                                     .size(11.5)
                                     .strong()
                                     .color(p.text_secondary),
@@ -1099,9 +1175,10 @@ impl MusicListApp {
                                     if ui
                                         .add(
                                             egui::TextEdit::singleline(&mut m.name)
-                                                .desired_width(62.0)
+                                                .desired_width(150.0)
                                                 .font(egui::TextStyle::Small),
                                         )
+                                        .on_hover_text("标记名称（可重命名）")
                                         .changed()
                                     {
                                         dirty = true;
@@ -1115,10 +1192,12 @@ impl MusicListApp {
                             }
                         }
                     });
-                    vline_bottom(ui, &p, scroll_h - 6.0);
-                    // 列4：均衡器
+                    });
+                    }
+                    _ => {
+                    // 列4：均衡器（均衡器页）
                     ui.vertical(|ui| {
-                        ui.set_width(264.0);
+                        ui.set_width(312.0);
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new("均衡器")
@@ -1199,17 +1278,17 @@ impl MusicListApp {
                             }
                         });
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 1.0;
+                            ui.spacing_mut().item_spacing.x = 2.0;
                             for i in 0..10 {
                                 ui.allocate_ui_with_layout(
-                                    vec2(25.0, 100.0),
+                                    vec2(27.0, 152.0),
                                     Layout::top_down(Align::Center),
                                     |ui| {
                                         ui.spacing_mut().item_spacing.y = 2.0;
-                                        ui.set_width(25.0);
+                                        ui.set_width(27.0);
                                         let mut v = item.eq.bands_db[i];
-                                        let dresp = band_drag(ui, &mut v, 23.0);
-                                        let fresp = eq_fader(ui, &mut v, &p, 68.0);
+                                        let dresp = band_drag(ui, &mut v, 25.0);
+                                        let fresp = eq_fader(ui, &mut v, &p, 118.0);
                                         if dresp.changed() || fresp.changed() {
                                             item.eq.bands_db[i] = v;
                                             if !item.eq.enabled {
@@ -1219,7 +1298,7 @@ impl MusicListApp {
                                         }
                                         ui.label(
                                             RichText::new(EQ_LABELS[i])
-                                                .size(9.5)
+                                                .size(10.0)
                                                 .color(p.text_tertiary),
                                         );
                                     },
@@ -1227,6 +1306,8 @@ impl MusicListApp {
                             }
                         });
                     });
+                    }
+                    }
                 });
             });
 
