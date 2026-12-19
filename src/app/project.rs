@@ -975,6 +975,7 @@ impl MusicListApp {
                         self.jump_to_marker(id, time);
                     }
                 }
+                RowAction::StopAfterThis(_) | RowAction::PlayNext(_) => {}
             }
         }
     }

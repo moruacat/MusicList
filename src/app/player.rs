@@ -7,7 +7,7 @@ use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::{AddTarget, ConfirmAction, DragSource, MusicListApp, ToastKind};
 use crate::controller::PlaySource;
-use crate::model::LibraryEntry;
+use crate::model::{LibraryEntry, RepeatMode};
 use egui::{
     pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Rect, RichText, Sense,
     Ui,
@@ -26,6 +26,8 @@ enum QueueHeadAction {
     RemoveSelected,
     AddFiles,
     AddFolder,
+    ToggleShuffle,
+    CycleRepeat,
 }
 
 struct LibCols {
@@ -316,6 +318,27 @@ impl MusicListApp {
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(12.0);
+                            // 重复模式：关 / 列表循环 / 单曲循环
+                            let repeat_label = match self.data.settings.player_repeat {
+                                RepeatMode::Off => "↻ 关",
+                                RepeatMode::All => "↻ 列表",
+                                RepeatMode::One => "↻ 单曲",
+                            };
+                            if btn_small(ui, repeat_label, &p).clicked() {
+                                head_actions.push(QueueHeadAction::CycleRepeat);
+                            }
+                            // 随机播放
+                            let shuffle_label = if self.data.settings.player_shuffle {
+                                "🔀 随机"
+                            } else {
+                                "🔀 顺序"
+                            };
+                            if btn_small(ui, shuffle_label, &p)
+                                .on_hover_text("随机播放：下一首从队列中随机选取（不重复当前曲目）")
+                                .clicked()
+                            {
+                                head_actions.push(QueueHeadAction::ToggleShuffle);
+                            }
                             ui.menu_button(
                                 RichText::new("列").size(11.5).color(p.text_secondary),
                                 |ui| {
@@ -864,6 +887,18 @@ impl MusicListApp {
             }
             QueueHeadAction::AddFiles => self.pick_files(AddTarget::Queue),
             QueueHeadAction::AddFolder => self.pick_folder(AddTarget::Queue),
+            QueueHeadAction::ToggleShuffle => {
+                self.data.settings.player_shuffle = !self.data.settings.player_shuffle;
+                self.mark_dirty();
+            }
+            QueueHeadAction::CycleRepeat => {
+                self.data.settings.player_repeat = match self.data.settings.player_repeat {
+                    RepeatMode::Off => RepeatMode::All,
+                    RepeatMode::All => RepeatMode::One,
+                    RepeatMode::One => RepeatMode::Off,
+                };
+                self.mark_dirty();
+            }
         }
     }
 
@@ -872,7 +907,13 @@ impl MusicListApp {
         let actions: Vec<RowAction> = if self.is_locked() {
             let filtered: Vec<RowAction> = actions
                 .into_iter()
-                .filter(|a| matches!(a, RowAction::Play(_) | RowAction::JumpMarker { .. }))
+                .filter(|a| matches!(
+                    a,
+                    RowAction::Play(_)
+                        | RowAction::JumpMarker { .. }
+                        | RowAction::StopAfterThis(_)
+                        | RowAction::PlayNext(_)
+                ))
                 .collect();
             if filtered.is_empty() {
                 self.block_edit("播放队列编辑");
@@ -905,6 +946,26 @@ impl MusicListApp {
                     if let Some(id) = self.data.player.queue.get(index).map(|t| t.id) {
                         self.jump_to_marker(id, time);
                     }
+                }
+                RowAction::StopAfterThis(index) => {
+                    // 若当前播放的不是这首，先播放它再标记停止；否则直接标记
+                    let target_id = self.data.player.queue.get(index).map(|t| t.id);
+                    let is_current = self
+                        .controller
+                        .now
+                        .as_ref()
+                        .map(|n| Some(n.item_id) == target_id)
+                        .unwrap_or(false);
+                    if !is_current {
+                        self.controller
+                            .play_player(self.engine.as_ref(), &self.data, index);
+                    }
+                    self.controller.request_stop_after_current();
+                    self.show_toast(ToastKind::Info, "播放完这首后停止");
+                }
+                RowAction::PlayNext(index) => {
+                    self.controller.next(self.engine.as_ref(), &self.data);
+                    let _ = index;
                 }
             }
         }

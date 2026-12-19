@@ -1,7 +1,7 @@
 //! 播放控制器：管理当前播放来源、自动切歌、音效触发与属性实时生效
 
 use crate::audio::engine::AudioEngine;
-use crate::model::{AppData, GroupPlayMode, SfxTriggerMode, TrackItem};
+use crate::model::{AppData, GroupPlayMode, RepeatMode, SfxTriggerMode, TrackItem};
 use std::time::{Duration, Instant};
 
 /// 将所属音乐组的组增益 / 组 EQ / 静音独奏 / 组淡入淡出合并到曲目（仅项目模式曲目）
@@ -91,6 +91,10 @@ pub struct PlaybackController {
     pending_group_advance: Option<(PlaySource, Instant)>,
     /// 当前组循环已播放次数（键为组 id，值为已完成的轮数）
     group_loops: std::collections::HashMap<u64, u32>,
+    /// 播放器：本次播放完当前曲目后停止（右键「播放完这首后停止」）
+    stop_after_current: bool,
+    /// 播放器播放历史（曲目 id，最近在后；会话级，不持久化）
+    play_history: Vec<u64>,
 }
 
 impl PlaybackController {
@@ -101,6 +105,8 @@ impl PlaybackController {
             last_error: None,
             pending_group_advance: None,
             group_loops: std::collections::HashMap::new(),
+            stop_after_current: false,
+            play_history: Vec::new(),
         }
     }
 
@@ -174,6 +180,14 @@ impl PlaybackController {
                     title: item.title.clone(),
                 });
                 self.paused = false;
+                // 播放历史：记录曲目 id（最近在后，上限 200）
+                if self.play_history.last().copied() != Some(item.id) {
+                    self.play_history.push(item.id);
+                    if self.play_history.len() > 200 {
+                        self.play_history.remove(0);
+                    }
+                }
+                self.stop_after_current = false;
                 true
             }
             Err(e) => {
@@ -242,8 +256,24 @@ impl PlaybackController {
             }
             PlaySource::Player { index } => {
                 let len = data.player.queue.len();
+                if len == 0 { return; }
+                let shuffle = data.settings.player_shuffle;
+                if shuffle && len > 1 {
+                    let candidates: Vec<usize> = (0..len).filter(|i| *i != index).collect();
+                    if let Ok(mut seed) = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.subsec_nanos() as u64)
+                    {
+                        seed ^= index as u64 * 6364136223846793005;
+                        let pick = candidates[(seed as usize) % candidates.len()];
+                        let _ = self.play_player(engine, data, pick);
+                        return;
+                    }
+                }
                 if index + 1 < len {
                     self.play_player(engine, data, index + 1);
+                } else if data.settings.player_repeat == RepeatMode::All {
+                    self.play_player(engine, data, 0);
                 } else {
                     self.stop(engine);
                 }
@@ -264,6 +294,25 @@ impl PlaybackController {
                 self.play_project(engine, data, project_id, program_id, target);
             }
             PlaySource::Player { index } => {
+                // 优先从播放历史回退（找到上一个不同曲目），否则回到队列前一首
+                let mut prev_id = None;
+                for &id in self.play_history.iter().rev() {
+                    let is_current = data.player.queue.get(index).map(|t| t.id) == Some(id);
+                    if is_current { continue; }
+                    // 只接受队列中存在的曲目
+                    if data.player.queue.iter().any(|t| t.id == id) {
+                        prev_id = Some(id);
+                        break;
+                    }
+                    let _ = index;
+                }
+                if let Some(id) = prev_id {
+                    if let Some(pos) = data.player.queue.iter().position(|t| t.id == id) {
+                        if self.play_player(engine, data, pos) {
+                            return;
+                        }
+                    }
+                }
                 let target = index.saturating_sub(1);
                 self.play_player(engine, data, target);
             }
@@ -379,13 +428,42 @@ impl PlaybackController {
                 self.stop_at_start_paused(engine, data);
             }
             PlaySource::Player { index } => {
+                if self.stop_after_current {
+                    self.stop_after_current = false;
+                    self.stop_at_start_paused(engine, data);
+                    return;
+                }
+                match data.settings.player_repeat {
+                    RepeatMode::One => {
+                        let _ = self.play_player(Some(engine), data, index);
+                        return;
+                    }
+                    RepeatMode::All | RepeatMode::Off => {}
+                }
                 let len = data.player.queue.len();
+                let shuffle = data.settings.player_shuffle;
+                if shuffle && len > 1 {
+                    let candidates: Vec<usize> = (0..len).filter(|i| *i != index).collect();
+                    let seed = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.subsec_nanos() as usize)
+                        .unwrap_or(0) ^ index;
+                    let pick = candidates[seed % candidates.len()];
+                    if self.play_player(Some(engine), data, pick) { return; }
+                }
                 let mut next = index + 1;
                 while next < len {
                     if self.play_player(Some(engine), data, next) {
                         return;
                     }
                     next += 1;
+                }
+                if data.settings.player_repeat == RepeatMode::All && len > 0 {
+                    let mut first = 0;
+                    while first < len {
+                        if self.play_player(Some(engine), data, first) { return; }
+                        first += 1;
+                    }
                 }
                 self.stop_at_start_paused(engine, data);
             }
@@ -402,6 +480,11 @@ impl PlaybackController {
             self.now = None;
             self.paused = false;
         }
+    }
+
+    /// 右键「播放完这首后停止」：标记在当前曲目结束后停止
+    pub fn request_stop_after_current(&mut self) {
+        self.stop_after_current = true;
     }
 
     pub fn seek(&mut self, engine: Option<&AudioEngine>, sec: f64) {

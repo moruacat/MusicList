@@ -32,6 +32,10 @@ pub enum RowAction {
     Delete(usize),
     MoveToGroup { index: usize, group_id: Option<u64> },
     JumpMarker { index: usize, time: f64 },
+    /// 播放器：播放完这首后停止
+    StopAfterThis(usize),
+    /// 播放器：立即播放下一首
+    PlayNext(usize),
 }
 
 pub struct TrackCols {
@@ -628,6 +632,15 @@ pub fn track_row_player(
         }
         if ui.button("打开波形视图…").clicked() {
             actions.push(RowAction::OpenWave(index));
+            ui.close_menu();
+        }
+        ui.separator();
+        if ui.button("播放完这首后停止").clicked() {
+            actions.push(RowAction::StopAfterThis(index));
+            ui.close_menu();
+        }
+        if ui.button("立即播放下一首").clicked() {
+            actions.push(RowAction::PlayNext(index));
             ui.close_menu();
         }
         ui.separator();

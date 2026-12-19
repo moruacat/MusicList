@@ -38,6 +38,18 @@ pub enum DuckMode {
     Hold,
 }
 
+/// 播放器队列重复模式（P2-M8）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum RepeatMode {
+    /// 不重复：播完列表即停止
+    #[default]
+    Off,
+    /// 列表循环：播完最后一首回到第一首
+    All,
+    /// 单曲循环：反复播放当前曲目
+    One,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AppMode {
     #[default]
@@ -1057,8 +1069,14 @@ pub struct AppSettings {
     #[serde(default)]
     pub audio_device: Option<String>,
     /// 是否启用数字键 1-9（含小键盘）触发当前页音效
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub sfx_keys_enabled: bool,
+    /// 播放器随机播放
+    #[serde(default)]
+    pub player_shuffle: bool,
+    /// 播放器重复模式
+    #[serde(default)]
+    pub player_repeat: RepeatMode,
     #[serde(default)]
     pub hotkeys: HotkeyConfig,
     /// 是否已完成初次启动引导
@@ -1229,6 +1247,8 @@ impl Default for AppSettings {
             last_program_id: None,
             audio_device: None,
             sfx_keys_enabled: true,
+            player_shuffle: false,
+            player_repeat: RepeatMode::Off,
             hotkeys: HotkeyConfig::default(),
             onboarded: false,
             recent_projects: Vec::new(),
@@ -1438,6 +1458,8 @@ mod tests {
         assert_eq!(data.settings.master_volume, 0.85);
         assert_eq!(data.settings.music_volume, 1.0);
         assert!(data.settings.sfx_keys_enabled);
+        assert!(!data.settings.player_shuffle);
+        assert_eq!(data.settings.player_repeat, RepeatMode::Off);
         assert_eq!(data.settings.hotkeys.play_pause, "Space");
         assert_eq!(data.settings.hotkeys.sfx_page_next, "ArrowDown");
         assert_eq!(data.settings.hotkeys.prev_track, "ArrowLeft");
@@ -1782,5 +1804,24 @@ mod tests {
         assert!(other.audible(false)); // 无独奏时正常
         other.muted = true;
         assert!(!other.audible(false));
+    }
+
+    #[test]
+    fn player_repeat_mode_and_shuffle_defaults() {
+        let d = AppData::default();
+        assert_eq!(d.settings.player_repeat, RepeatMode::Off);
+        assert!(!d.settings.player_shuffle);
+        // 旧数据缺字段时保持默认
+        let legacy: AppSettings = serde_json::from_str(r#"{"theme":"Dark"}"#).unwrap();
+        assert_eq!(legacy.player_repeat, RepeatMode::Off);
+        assert!(!legacy.player_shuffle);
+        // 序列化往返
+        let mut s = AppSettings::default();
+        s.player_repeat = RepeatMode::One;
+        s.player_shuffle = true;
+        let json = serde_json::to_string(&s).unwrap();
+        let back: AppSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.player_repeat, RepeatMode::One);
+        assert!(back.player_shuffle);
     }
 }
