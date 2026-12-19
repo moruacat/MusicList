@@ -32,6 +32,7 @@ pub enum Icon {
     Close,
     ChevronUp,
     ChevronDown,
+    ChevronLeft,
     ChevronRight,
     Grip,
     Folder,
@@ -144,6 +145,11 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             let h = s * 0.26;
             painter.line_segment([pos2(c.x - h * 0.5, c.y - h), pos2(c.x + h * 0.5, c.y)], stroke);
             painter.line_segment([pos2(c.x + h * 0.5, c.y), pos2(c.x - h * 0.5, c.y + h)], stroke);
+        }
+        Icon::ChevronLeft => {
+            let h = s * 0.26;
+            painter.line_segment([pos2(c.x + h * 0.5, c.y - h), pos2(c.x - h * 0.5, c.y)], stroke);
+            painter.line_segment([pos2(c.x - h * 0.5, c.y), pos2(c.x + h * 0.5, c.y + h)], stroke);
         }
         Icon::Folder => {
             let tab = Rect::from_min_max(

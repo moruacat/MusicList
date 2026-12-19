@@ -404,6 +404,14 @@ impl MusicListApp {
             ui.label(RichText::new("属性").size(15.0).strong().color(p.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(10.0);
+                let collapsed_icon = match self.data.settings.props_dock {
+                    PropsDock::Bottom => Icon::ChevronDown,
+                    PropsDock::Right => Icon::ChevronRight,
+                };
+                if icon_button(ui, collapsed_icon, 22.0, &p, false, "折叠属性面板").clicked() {
+                    self.data.settings.props_collapsed = true;
+                    self.mark_dirty();
+                }
                 if self.selected_item.is_some() || self.library_selected.is_some() {
                     if icon_button(ui, Icon::Close, 24.0, &p, false, "取消选择").clicked() {
                         self.clear_selection();
@@ -447,6 +455,34 @@ impl MusicListApp {
                 });
                 ui.add_space(16.0);
             });
+    }
+
+    /// 属性检查器折叠后的细条：右侧停靠为窄竖条，底部停靠为窄横条
+    pub fn ui_props_collapsed(&mut self, ui: &mut Ui, vertical: bool) {
+        let p = self.p;
+        let mut expand = false;
+        if vertical {
+            ui.vertical_centered(|ui| {
+                ui.add_space(10.0);
+                if icon_button(ui, Icon::ChevronLeft, 24.0, &p, false, "展开属性面板").clicked() {
+                    expand = true;
+                }
+                ui.add_space(6.0);
+                ui.label(RichText::new("属\n性").size(11.0).color(p.text_tertiary));
+            });
+        } else {
+            ui.add_space(6.0);
+            ui.horizontal_centered(|ui| {
+                if icon_button(ui, Icon::ChevronUp, 22.0, &p, false, "展开属性面板").clicked() {
+                    expand = true;
+                }
+                ui.label(RichText::new("属性（已折叠）").size(12.0).color(p.text_tertiary));
+            });
+        }
+        if expand {
+            self.data.settings.props_collapsed = false;
+            self.mark_dirty();
+        }
     }
 
     fn ui_props_body(&mut self, ui: &mut Ui) {

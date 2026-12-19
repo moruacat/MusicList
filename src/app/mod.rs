@@ -1374,6 +1374,34 @@ impl MusicListApp {
         self.data.settings.recent_projects.truncate(8);
     }
 
+    /// 打开指定项目并切换到项目工作区（顶栏最近项目 / 工作区切换共用）
+    pub fn open_project_workspace(&mut self, project_id: u64) {
+        let Some(first_program) = self
+            .data
+            .project(project_id)
+            .map(|p| p.programs.first().map(|g| g.id))
+        else {
+            return;
+        };
+        let same_project = self.selected_project == Some(project_id);
+        self.selected_project = Some(project_id);
+        if !same_project {
+            self.selected_program = first_program;
+            self.project_selection = SelectionSnapshot::default();
+            self.clear_selection();
+            self.selected_folder = None;
+            self.library_selected = None;
+            self.playlist_search.clear();
+            self.sb_page = 0;
+        } else if self.selected_program.is_none() {
+            self.selected_program = first_program;
+        }
+        self.expanded_projects.insert(project_id);
+        self.record_recent_project(project_id);
+        self.switch_mode(AppMode::Project);
+        self.mark_dirty();
+    }
+
     /// 命令行参数：打开音频文件（加入播放队列并播放）或项目文件
     fn handle_startup_args(&mut self) {
         let args: Vec<PathBuf> = std::env::args_os()
@@ -3088,20 +3116,33 @@ impl MusicListApp {
             ui.add_space(2.0);
             ui.label(RichText::new("MusicList").size(15.0).strong().color(p.text));
             ui.add_space(14.0);
-            // 模式切换：下拉式
+            // 工作区切换：首页 / 项目 / 播放器 + 最近项目
+            let recent: Vec<(u64, String)> = self
+                .data
+                .settings
+                .recent_projects
+                .iter()
+                .filter_map(|id| self.data.project(*id).map(|p| (*id, p.name.clone())))
+                .take(6)
+                .collect();
             let mut new_mode: Option<AppMode> = None;
-            egui::ComboBox::from_id_salt("mode_select")
-                .width(126.0)
+            let mut open_recent: Option<u64> = None;
+            ui.label(RichText::new("工作区").size(11.0).color(p.text_tertiary));
+            ui.add_space(2.0);
+            egui::ComboBox::from_id_salt("workspace_switch")
+                .width(116.0)
                 .selected_text(
                     RichText::new(match self.mode {
                         AppMode::Home => "首页",
-                        AppMode::Project => "项目模式",
-                        AppMode::Player => "播放器模式",
+                        AppMode::Project => "项目",
+                        AppMode::Player => "播放器",
                     })
                     .size(13.5)
                     .color(p.text),
                 )
                 .show_ui(ui, |ui| {
+                    ui.set_min_width(220.0);
+                    ui.label(RichText::new("切换工作区").size(11.0).color(p.text_tertiary));
                     if ui
                         .selectable_label(self.mode == AppMode::Home, "首页")
                         .clicked()
@@ -3123,9 +3164,94 @@ impl MusicListApp {
                         new_mode = Some(AppMode::Player);
                         ui.close_menu();
                     }
+                    ui.separator();
+                    ui.label(RichText::new("最近项目").size(11.0).color(p.text_tertiary));
+                    if recent.is_empty() {
+                        ui.label(RichText::new("暂无最近项目").size(11.5).color(p.text_tertiary));
+                    } else {
+                        for (pid, name) in &recent {
+                            let selected =
+                                self.mode == AppMode::Project && self.selected_project == Some(*pid);
+                            if ui
+                                .selectable_label(selected, format!("{name}  ·  项目 {pid}"))
+                                .clicked()
+                            {
+                                open_recent = Some(*pid);
+                                ui.close_menu();
+                            }
+                        }
+                    }
                 });
             if let Some(m) = new_mode {
                 self.switch_mode(m);
+            }
+            if let Some(pid) = open_recent {
+                self.open_project_workspace(pid);
+            }
+            ui.add_space(4.0);
+            // 布局菜单：底栏折叠 / 属性检查器停靠、折叠、重置宽度
+            let mut toggle_transport = false;
+            let mut set_dock: Option<crate::model::PropsDock> = None;
+            let mut toggle_props_collapsed = false;
+            let mut reset_props_width = false;
+            ui.menu_button(RichText::new("布局").size(12.0), |ui| {
+                ui.set_min_width(180.0);
+                let collapsed = self.data.settings.transport_collapsed;
+                if ui
+                    .button(if collapsed { "展开底栏" } else { "折叠底栏" })
+                    .clicked()
+                {
+                    toggle_transport = true;
+                    ui.close_menu();
+                }
+                ui.separator();
+                ui.label(RichText::new("属性面板（播放器）").size(11.0).color(p.text_tertiary));
+                let dock = self.data.settings.props_dock;
+                if ui
+                    .selectable_label(dock == crate::model::PropsDock::Right, "停靠右侧")
+                    .clicked()
+                {
+                    set_dock = Some(crate::model::PropsDock::Right);
+                    ui.close_menu();
+                }
+                if ui
+                    .selectable_label(dock == crate::model::PropsDock::Bottom, "停靠底部")
+                    .clicked()
+                {
+                    set_dock = Some(crate::model::PropsDock::Bottom);
+                    ui.close_menu();
+                }
+                if ui
+                    .button(if self.data.settings.props_collapsed {
+                        "展开属性面板"
+                    } else {
+                        "折叠属性面板"
+                    })
+                    .clicked()
+                {
+                    toggle_props_collapsed = true;
+                    ui.close_menu();
+                }
+                if ui.button("重置属性面板宽度").clicked() {
+                    reset_props_width = true;
+                    ui.close_menu();
+                }
+            });
+            if toggle_transport {
+                self.data.settings.transport_collapsed = !self.data.settings.transport_collapsed;
+                self.mark_dirty();
+            }
+            if let Some(dock) = set_dock {
+                self.data.settings.props_dock = dock;
+                self.mark_dirty();
+            }
+            if toggle_props_collapsed {
+                self.data.settings.props_collapsed = !self.data.settings.props_collapsed;
+                self.mark_dirty();
+            }
+            if reset_props_width {
+                self.data.settings.props_width = 324.0;
+                self.mark_dirty();
             }
             // 中央：命令面板直接入口（Ctrl+K）
             let win_w = ui.ctx().screen_rect().width();
@@ -3251,9 +3377,11 @@ impl MusicListApp {
         ui.painter()
             .line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, p.divider));
         ui.add_space(4.0);
+        let collapsed = self.data.settings.transport_collapsed;
         let avail_w = ui.available_width();
-        let right_w = 300.0;
-        let bar_h = 160.0;
+        let right_w = if collapsed { 0.0 } else { 300.0 };
+        let bar_h = if collapsed { 60.0 } else { 160.0 };
+        let toggle_w = 28.0;
         // 当前播放曲目的标记（时间轴显示 / 上下标记跳转）
         let playing_item_id = self.controller.now.as_ref().map(|n| n.item_id);
         let timeline_markers: Vec<(f64, String)> = playing_item_id
@@ -3272,7 +3400,8 @@ impl MusicListApp {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(10.0);
-            let left_w = (avail_w - 10.0 - 12.0 - right_w - 8.0).max(300.0);
+            let gap = if collapsed { 4.0 } else { 12.0 };
+            let left_w = (avail_w - 10.0 - gap - right_w - 8.0 - toggle_w).max(240.0);
             // 左侧：紧凑单行传输条（在底栏高度内垂直居中）
             ui.allocate_ui_with_layout(
                 egui::vec2(left_w, bar_h),
@@ -3490,7 +3619,8 @@ impl MusicListApp {
                     });
                 },
             );
-            ui.add_space(12.0);
+            ui.add_space(gap);
+            if !collapsed {
             // 右侧：混音器（音乐 / 音效 / 总输出三列：竖推子 + 电平条 + 静音/独奏 + 百分比输入）
             ui.allocate_ui_with_layout(
                 egui::vec2(right_w, bar_h),
@@ -3566,6 +3696,28 @@ impl MusicListApp {
                     }
                 },
             );
+            }
+            // 折叠 / 展开底栏
+            let mut toggle_collapse = false;
+            ui.allocate_ui_with_layout(
+                egui::vec2(toggle_w, bar_h),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    let icon = if collapsed {
+                        Icon::ChevronUp
+                    } else {
+                        Icon::ChevronDown
+                    };
+                    let tip = if collapsed { "展开底栏" } else { "折叠底栏" };
+                    if icon_button(ui, icon, 22.0, &p, false, tip).clicked() {
+                        toggle_collapse = true;
+                    }
+                },
+            );
+            if toggle_collapse {
+                self.data.settings.transport_collapsed = !self.data.settings.transport_collapsed;
+                self.mark_dirty();
+            }
             ui.add_space(8.0);
         });
     }
@@ -6076,12 +6228,54 @@ impl App for MusicListApp {
                     .line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0_f32, p.divider));
             });
 
+        let bar_h = if self.data.settings.transport_collapsed {
+            72.0
+        } else {
+            176.0
+        };
         egui::TopBottomPanel::bottom("bottombar")
-            .exact_height(176.0)
+            .exact_height(bar_h)
             .frame(Frame::new().fill(p.bar_bg))
             .show(ctx, |ui| {
                 self.ui_bottombar(ui);
             });
+
+        // 播放器模式：属性检查器停靠底部（可拖拽高度 / 可折叠）
+        if self.mode == AppMode::Player && self.data.settings.props_dock == PropsDock::Bottom {
+            if self.data.settings.props_collapsed {
+                egui::TopBottomPanel::bottom("props_bottom_player")
+                    .exact_height(34.0)
+                    .frame(Frame::new().fill(p.content_bg))
+                    .show(ctx, |ui| {
+                        self.ui_props_collapsed(ui, false);
+                        let r = ui.max_rect();
+                        ui.painter().line_segment(
+                            [r.left_top(), r.right_top()],
+                            Stroke::new(1.0_f32, p.divider),
+                        );
+                    });
+            } else {
+                let def_h = self.data.settings.props_bottom_height.clamp(160.0, 420.0);
+                let resp = egui::TopBottomPanel::bottom("props_bottom_player")
+                    .resizable(true)
+                    .default_height(def_h)
+                    .height_range(160.0..=420.0)
+                    .frame(Frame::new().fill(p.content_bg))
+                    .show(ctx, |ui| {
+                        self.ui_props_panel(ui);
+                        let r = ui.max_rect();
+                        ui.painter().line_segment(
+                            [r.left_top(), r.right_top()],
+                            Stroke::new(1.0_f32, p.divider),
+                        );
+                    });
+                let h = resp.response.rect.height();
+                if (h - self.data.settings.props_bottom_height).abs() > 0.5 {
+                    self.data.settings.props_bottom_height = h.clamp(160.0, 420.0);
+                    self.mark_dirty();
+                }
+            }
+        }
 
         if self.mode != AppMode::Home {
             egui::SidePanel::left("sidebar")
@@ -6096,25 +6290,66 @@ impl App for MusicListApp {
                         .line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0_f32, p.divider));
                 });
 
-            // 右侧面板：项目模式 = 音效板，播放器模式 = 属性
-            egui::SidePanel::right("right_panel")
-                .exact_width(324.0)
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(Frame::new().fill(p.content_bg))
-                .show(ctx, |ui| {
-                    match self.mode {
-                        AppMode::Project => {
+            // 右侧面板：项目模式 = 音效板；播放器模式 = 属性检查器（可停靠右侧 / 底部、可拖拽宽度）
+            match self.mode {
+                AppMode::Project => {
+                    egui::SidePanel::right("right_panel")
+                        .exact_width(324.0)
+                        .resizable(false)
+                        .show_separator_line(false)
+                        .frame(Frame::new().fill(p.content_bg))
+                        .show(ctx, |ui| {
                             self.ui_soundboard_panel(ui);
                             self.ui_project_audio_controls(ui);
+                            let r = ui.max_rect();
+                            ui.painter().line_segment(
+                                [r.left_top(), r.left_bottom()],
+                                Stroke::new(1.0_f32, p.divider),
+                            );
+                        });
+                }
+                AppMode::Player => {
+                    if self.data.settings.props_dock == PropsDock::Right {
+                        if self.data.settings.props_collapsed {
+                            egui::SidePanel::right("props_right_panel")
+                                .exact_width(44.0)
+                                .resizable(false)
+                                .show_separator_line(false)
+                                .frame(Frame::new().fill(p.content_bg))
+                                .show(ctx, |ui| {
+                                    self.ui_props_collapsed(ui, true);
+                                    let r = ui.max_rect();
+                                    ui.painter().line_segment(
+                                        [r.left_top(), r.left_bottom()],
+                                        Stroke::new(1.0_f32, p.divider),
+                                    );
+                                });
+                        } else {
+                            let def_w = self.data.settings.props_width.clamp(260.0, 520.0);
+                            let resp = egui::SidePanel::right("props_right_panel")
+                                .resizable(true)
+                                .default_width(def_w)
+                                .width_range(260.0..=520.0)
+                                .show_separator_line(false)
+                                .frame(Frame::new().fill(p.content_bg))
+                                .show(ctx, |ui| {
+                                    self.ui_props_panel(ui);
+                                    let r = ui.max_rect();
+                                    ui.painter().line_segment(
+                                        [r.left_top(), r.left_bottom()],
+                                        Stroke::new(1.0_f32, p.divider),
+                                    );
+                                });
+                            let w = resp.response.rect.width();
+                            if (w - self.data.settings.props_width).abs() > 0.5 {
+                                self.data.settings.props_width = w.clamp(260.0, 520.0);
+                                self.mark_dirty();
+                            }
                         }
-                        AppMode::Player => self.ui_props_panel(ui),
-                        AppMode::Home => {}
                     }
-                    let r = ui.max_rect();
-                    ui.painter()
-                        .line_segment([r.left_top(), r.left_bottom()], Stroke::new(1.0_f32, p.divider));
-                });
+                }
+                AppMode::Home => {}
+            }
         }
 
         egui::CentralPanel::default()

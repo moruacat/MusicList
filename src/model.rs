@@ -46,6 +46,17 @@ pub enum AppMode {
     Home,
 }
 
+/// 播放器模式属性检查器停靠位置
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PropsDock {
+    /// 停靠右侧（默认）
+    #[default]
+    Right,
+    /// 停靠底部
+    Bottom,
+}
+
 /// 单个曲目/音效的均衡器设置
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EqSettings {
@@ -603,6 +614,29 @@ pub struct AppSettings {
     /// 演出锁：锁定后禁止编辑（仅允许播放 / 音效 / 闪避 / GO）
     #[serde(default)]
     pub performance_lock: bool,
+    /// 底栏折叠为紧凑传输条
+    #[serde(default)]
+    pub transport_collapsed: bool,
+    /// 播放器模式属性检查器停靠位置
+    #[serde(default)]
+    pub props_dock: PropsDock,
+    /// 属性检查器停靠右侧时的宽度（逻辑点）
+    #[serde(default = "default_props_width")]
+    pub props_width: f32,
+    /// 属性检查器停靠底部时的高度（逻辑点）
+    #[serde(default = "default_props_bottom_height")]
+    pub props_bottom_height: f32,
+    /// 属性检查器是否折叠为细条
+    #[serde(default)]
+    pub props_collapsed: bool,
+}
+
+fn default_props_width() -> f32 {
+    324.0
+}
+
+fn default_props_bottom_height() -> f32 {
+    240.0
 }
 
 fn default_duck_amount() -> f32 {
@@ -662,6 +696,11 @@ impl Default for AppSettings {
             queue_hidden_cols: 0,
             lib_hidden_cols: 0,
             performance_lock: false,
+            transport_collapsed: false,
+            props_dock: PropsDock::Right,
+            props_width: default_props_width(),
+            props_bottom_height: default_props_bottom_height(),
+            props_collapsed: false,
         }
     }
 }
@@ -849,6 +888,12 @@ mod tests {
         assert_eq!(data.settings.duck_mode, DuckMode::Toggle);
         assert!(!data.settings.window_maximized);
         assert!(!data.settings.master_eq.enabled);
+        // P0 布局设置：旧数据无这些字段时取默认值
+        assert!(!data.settings.transport_collapsed);
+        assert_eq!(data.settings.props_dock, PropsDock::Right);
+        assert!((data.settings.props_width - 324.0).abs() < 1e-6);
+        assert!((data.settings.props_bottom_height - 240.0).abs() < 1e-6);
+        assert!(!data.settings.props_collapsed);
     }
 
     #[test]
