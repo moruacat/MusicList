@@ -133,6 +133,14 @@ pub struct DragState {
     pub label: String,
 }
 
+/// 各模式独立保存的曲目选择状态（切换模式不丢失选择）
+#[derive(Clone, Default)]
+pub struct SelectionSnapshot {
+    pub item: Option<u64>,
+    pub set: HashSet<u64>,
+    pub anchor: Option<u64>,
+}
+
 /// 拖到播放列表时的音乐组归属提示
 #[derive(Clone, Debug, PartialEq)]
 pub enum GroupDropHint {
@@ -273,6 +281,19 @@ pub struct MusicListApp {
     /// 上次捕获的窗口位置与大小（用于记忆）
     pub window_pos: Option<[f32; 2]>,
     pub window_size: Option<[f32; 2]>,
+    pub window_maximized: bool,
+    // 电平表与时间显示（M2）
+    pub meter_l: f32,
+    pub meter_r: f32,
+    pub meter_music: f32,
+    pub meter_sfx: f32,
+    pub meter_peak: f32,
+    pub meter_clip_until: Option<Instant>,
+    last_clip_seq: u64,
+    pub time_display_mode: u8,
+    // 模式会话选择记忆（M2）
+    pub project_selection: SelectionSnapshot,
+    pub player_selection: SelectionSnapshot,
     debug_shot: DebugShot,
 }
 
@@ -412,6 +433,17 @@ impl MusicListApp {
             duck_button_held: false,
             window_pos: None,
             window_size: None,
+            window_maximized: false,
+            meter_l: 0.0,
+            meter_r: 0.0,
+            meter_music: 0.0,
+            meter_sfx: 0.0,
+            meter_peak: 0.0,
+            meter_clip_until: None,
+            last_clip_seq: 0,
+            time_display_mode: 0,
+            project_selection: SelectionSnapshot::default(),
+            player_selection: SelectionSnapshot::default(),
             debug_shot: DebugShot {
                 output: std::env::var("MUSICLIST_SCREENSHOT").ok().filter(|s| !s.is_empty()).map(PathBuf::from),
                 delay: Duration::from_millis(
@@ -1055,6 +1087,7 @@ impl MusicListApp {
         if let Some(size) = self.window_size {
             self.data.settings.window_size = Some(size);
         }
+        self.data.settings.window_maximized = self.window_maximized;
         if let Err(e) = persist::save(&self.data) {
             self.show_toast(ToastKind::Error, format!("保存失败：{e}"));
             false
@@ -1222,14 +1255,36 @@ impl MusicListApp {
         if self.mode == mode {
             return;
         }
-        self.controller.stop(self.engine.as_ref());
-        if let Some(e) = &self.engine {
-            e.stop_all_sfx();
+        // 保留播放与各模式独立的选择状态（不再强制停止播放/清空选择）
+        let cur_sel = SelectionSnapshot {
+            item: self.selected_item,
+            set: self.selected_set.clone(),
+            anchor: self.select_anchor,
+        };
+        match self.mode {
+            AppMode::Project => self.project_selection = cur_sel,
+            AppMode::Player => self.player_selection = cur_sel,
+            AppMode::Home => {}
         }
         self.mode = mode;
         self.data.settings.last_mode = mode;
-        self.clear_selection();
-        self.library_selected = None;
+        let target = match mode {
+            AppMode::Project => self.project_selection.clone(),
+            AppMode::Player => self.player_selection.clone(),
+            AppMode::Home => SelectionSnapshot::default(),
+        };
+        self.selected_item = target.item;
+        self.selected_set = target.set;
+        self.select_anchor = target.anchor;
+        // 校验恢复的选择是否仍然存在
+        self.selected_set.retain(|id| self.data.find_track(*id).is_some());
+        if self
+            .selected_item
+            .map(|id| self.data.find_track(id).is_none())
+            .unwrap_or(false)
+        {
+            self.selected_item = self.selected_set.iter().next().copied();
+        }
         self.mark_dirty();
     }
 
@@ -2154,9 +2209,24 @@ impl MusicListApp {
             self.controller.poll(Some(engine), &self.data);
             self.music_status = engine.music_status();
             self.sfx_playing = engine.sfx_playing();
+            let m = engine.meter_levels();
+            self.meter_l += (m.left - self.meter_l) * 0.35;
+            self.meter_r += (m.right - self.meter_r) * 0.35;
+            self.meter_music += (m.music - self.meter_music) * 0.35;
+            self.meter_sfx += (m.sfx - self.meter_sfx) * 0.35;
+            self.meter_peak = (self.meter_peak * 0.985).max(m.left).max(m.right);
+            if m.clip_seq != self.last_clip_seq {
+                self.last_clip_seq = m.clip_seq;
+                self.meter_clip_until = Some(Instant::now() + Duration::from_millis(1500));
+            }
         } else {
             self.music_status = None;
             self.sfx_playing.clear();
+            self.meter_l = 0.0;
+            self.meter_r = 0.0;
+            self.meter_music = 0.0;
+            self.meter_sfx = 0.0;
+            self.meter_peak = 0.0;
         }
         if let Some(err) = self.controller.last_error.take() {
             self.show_toast(ToastKind::Error, err);
@@ -2648,7 +2718,7 @@ impl MusicListApp {
                     30.0,
                     &p,
                     self.show_device_popup,
-                    "音频输出设备",
+                    "音频输出与诊断",
                 )
                 .clicked()
                 {
@@ -2698,18 +2768,23 @@ impl MusicListApp {
         resp
     }
 
-    /// 一组音量：图标 + 标签 + 固定宽度滑块 + 可直接输入数字的固定宽度百分比
+    /// 一组音量：图标 + 标签 + 固定宽度滑块 + 可直接输入数字的固定宽度百分比（支持缩进）
     fn volume_group_vertical(
         ui: &mut Ui,
         p: &Palette,
         icon: Icon,
         label: &str,
         value: &mut f32,
+        indent: f32,
     ) -> bool {
         let mut changed = false;
         ui.horizontal(|ui| {
+            if indent > 0.0 {
+                ui.add_space(indent);
+            }
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.spacing_mut().interact_size.y = 18.0;
+            ui.spacing_mut().button_padding = egui::vec2(4.0, 0.0);
             let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
             paint_icon(ui.painter(), r, icon, p.text_secondary);
             ui.add_sized(
@@ -2740,232 +2815,203 @@ impl MusicListApp {
         let rect = ui.max_rect();
         ui.painter()
             .line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0_f32, p.divider));
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         let avail_w = ui.available_width();
-        let right_w = 236.0;
+        let right_w = 300.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(10.0);
-            let left_w = (avail_w - 10.0 - 12.0 - right_w - 8.0).max(320.0);
-            // 左侧：播放控制行 + 状态行
+            let left_w = (avail_w - 10.0 - 12.0 - right_w - 8.0).max(300.0);
+            // 左侧：紧凑单行传输条
             ui.allocate_ui_with_layout(
-                egui::vec2(left_w, 70.0),
-                Layout::top_down(Align::LEFT),
+                egui::vec2(left_w, 72.0),
+                Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    ui.horizontal(|ui| {
-                        let has_track =
-                            self.controller.now.is_some() && self.music_status.is_some();
-                        let paused = self.controller.paused;
-                        let prev = icon_button(ui, Icon::Prev, 32.0, &p, false, "上一首");
-                        let play = self.primary_play_button(
-                            ui,
-                            if has_track && !paused { Icon::Pause } else { Icon::Play },
-                        );
-                        let stop = icon_button(ui, Icon::Stop, 32.0, &p, false, "停止");
-                        let next = icon_button(ui, Icon::Next, 32.0, &p, false, "下一首");
-                        if prev.clicked() {
-                            self.controller.prev(self.engine.as_ref(), &self.data);
+                    let has_track = self.controller.now.is_some() && self.music_status.is_some();
+                    let paused = self.controller.paused;
+                    let prev = icon_button(ui, Icon::Prev, 28.0, &p, false, "上一首");
+                    let play = self.primary_play_button(
+                        ui,
+                        if has_track && !paused { Icon::Pause } else { Icon::Play },
+                    );
+                    let stop = icon_button(ui, Icon::Stop, 28.0, &p, false, "停止");
+                    let next = icon_button(ui, Icon::Next, 28.0, &p, false, "下一首");
+                    if prev.clicked() {
+                        self.controller.prev(self.engine.as_ref(), &self.data);
+                    }
+                    if play.on_hover_text("播放 / 暂停").clicked() {
+                        self.play_or_pause();
+                    }
+                    if stop.clicked() {
+                        self.controller.stop(self.engine.as_ref());
+                    }
+                    if next.clicked() {
+                        self.controller.next(self.engine.as_ref(), &self.data);
+                    }
+                    // 手动闪避
+                    let duck_mode = self.data.settings.duck_mode;
+                    let duck_active = self.duck_active();
+                    let duck_resp = duck_button(ui, &p, duck_active);
+                    self.duck_button_held = duck_resp.is_pointer_button_down_on();
+                    let duck_resp = duck_resp.on_hover_text(match duck_mode {
+                        DuckMode::Hold => "手动闪避：按住生效（快捷键：按住左 / 右 Alt）",
+                        DuckMode::Toggle => "手动闪避：点击切换开关（快捷键：按左 / 右 Alt 切换）",
+                    });
+                    if duck_mode == DuckMode::Toggle && duck_resp.clicked() {
+                        self.manual_duck = !self.manual_duck;
+                    }
+                    // 未保存指示（小圆点，可点击保存）
+                    if self.dirty {
+                        let (dr, dresp) = ui.allocate_exact_size(egui::vec2(14.0, 24.0), Sense::click());
+                        ui.painter().circle_filled(dr.center(), 4.5, p.warning);
+                        if dresp
+                            .on_hover_text("有尚未保存的修改，点击保存（Ctrl+S）")
+                            .clicked()
+                        {
+                            self.manual_save();
                         }
-                        if play.on_hover_text("播放 / 暂停").clicked() {
-                            self.play_or_pause();
-                        }
-                        if stop.clicked() {
-                            self.controller.stop(self.engine.as_ref());
-                        }
-                        if next.clicked() {
-                            self.controller.next(self.engine.as_ref(), &self.data);
-                        }
-                        let duck_mode = self.data.settings.duck_mode;
-                        let duck_active = self.duck_active();
-                        let duck_resp = duck_button(ui, &p, duck_active);
-                        self.duck_button_held = duck_resp.is_pointer_button_down_on();
-                        let duck_resp = duck_resp.on_hover_text(match duck_mode {
-                            DuckMode::Hold => "手动闪避：按住生效（快捷键：按住左 / 右 Alt）",
-                            DuckMode::Toggle => "手动闪避：点击切换开关（快捷键：按左 / 右 Alt 切换）",
-                        });
-                        if duck_mode == DuckMode::Toggle && duck_resp.clicked() {
-                            self.manual_duck = !self.manual_duck;
-                        }
-                        ui.add_space(8.0);
-                        let title = if let Some(now) = &self.controller.now {
-                            let mut t = now.title.clone();
-                            if matches!(now.source, crate::controller::PlaySource::Player { .. }) {
-                                if let Some(item) = self.data.find_track(now.item_id) {
-                                    if !item.artist.is_empty() {
-                                        t = format!("{} · {}", t, item.artist);
-                                    }
+                    }
+                    // 当前曲目 / 引擎错误
+                    let (title, title_color) = if let Some(err) = &self.engine_error {
+                        (format!("音频引擎不可用：{err}"), p.danger)
+                    } else if let Some(now) = &self.controller.now {
+                        let mut t = now.title.clone();
+                        if matches!(now.source, crate::controller::PlaySource::Player { .. }) {
+                            if let Some(item) = self.data.find_track(now.item_id) {
+                                if !item.artist.is_empty() {
+                                    t = format!("{} · {}", t, item.artist);
                                 }
                             }
-                            t
-                        } else {
-                            "未在播放".to_string()
-                        };
-                        let title_color = if self.controller.now.is_some() {
-                            p.text
-                        } else {
-                            p.text_tertiary
-                        };
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(150.0, 24.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.set_max_width(150.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(title).size(13.0).color(title_color),
-                                    )
-                                    .truncate(),
-                                );
-                            },
-                        );
-                        ui.add_space(2.0);
-                        let (pos, dur) = match &self.music_status {
-                            Some(s) => (s.pos_sec, s.duration_sec),
-                            None => (0.0, 0.0),
-                        };
-                        let time_w = 102.0;
-                        let jump_w = 96.0;
-                        let slider_w = (ui.available_width() - time_w - jump_w - 10.0).max(80.0);
-                        let mut new_pos = pos;
-                        let seekable = dur > 0.0 && has_track;
-                        let resp = ui
-                            .add_enabled_ui(seekable, |ui| {
-                                progress_slider(
-                                    ui,
-                                    &mut new_pos,
-                                    0.0,
-                                    dur.max(1.0),
-                                    slider_w,
-                                    &p,
-                                    p.accent,
-                                )
-                            })
-                            .inner;
-                        if resp.changed() && seekable {
-                            self.controller.seek(self.engine.as_ref(), new_pos);
                         }
-                        let time_text = if has_track && dur > 0.0 {
-                            format!("{} / {}", fmt_time(pos), fmt_time(dur))
-                        } else if has_track {
-                            format!("{} / --:--", fmt_time(pos))
-                        } else {
-                            "0:00 / 0:00".to_string()
-                        };
-                        ui.label(
+                        (t, p.text)
+                    } else {
+                        ("未在播放".to_string(), p.text_tertiary)
+                    };
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(128.0, 24.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.set_max_width(128.0);
+                            ui.add(
+                                egui::Label::new(RichText::new(title).size(12.5).color(title_color))
+                                    .truncate(),
+                            );
+                        },
+                    );
+                    let (pos, dur) = match &self.music_status {
+                        Some(s) => (s.pos_sec, s.duration_sec),
+                        None => (0.0, 0.0),
+                    };
+                    let time_w = 94.0;
+                    let jump_w = 86.0;
+                    let slider_w = (ui.available_width() - time_w - jump_w - 16.0).max(70.0);
+                    let mut new_pos = pos;
+                    let seekable = dur > 0.0 && has_track;
+                    let resp = ui
+                        .add_enabled_ui(seekable, |ui| {
+                            progress_slider(
+                                ui,
+                                &mut new_pos,
+                                0.0,
+                                dur.max(1.0),
+                                slider_w,
+                                &p,
+                                p.accent,
+                            )
+                        })
+                        .inner;
+                    if resp.changed() && seekable {
+                        self.controller.seek(self.engine.as_ref(), new_pos);
+                    }
+                    // 时间码：点击切换 已播 / 剩余 / 总时长
+                    let time_text = if has_track && dur > 0.0 {
+                        match self.time_display_mode % 3 {
+                            0 => format!("{} / {}", fmt_time(pos), fmt_time(dur)),
+                            1 => format!("-{}", fmt_time((dur - pos).max(0.0))),
+                            _ => fmt_time(dur),
+                        }
+                    } else if has_track {
+                        format!("{} / --:--", fmt_time(pos))
+                    } else {
+                        "0:00 / 0:00".to_string()
+                    };
+                    let time_resp = ui.add(
+                        egui::Label::new(
                             RichText::new(time_text)
                                 .size(12.0)
                                 .color(p.text_secondary)
                                 .monospace(),
-                        );
-                        ui.add_space(4.0);
-                        ui.add_enabled_ui(seekable, |ui| {
-                            ui.label(
-                                RichText::new("跳至")
-                                    .size(11.5)
-                                    .color(p.text_tertiary),
-                            );
-                            let mut jump = pos.clamp(0.0, dur.max(1.0));
-                            let resp = ui
-                                .add_sized(
-                                    egui::vec2(58.0, 18.0),
-                                    egui::DragValue::new(&mut jump)
-                                        .range(0.0..=dur.max(1.0))
-                                        .speed(1.0)
-                                        .fixed_decimals(0)
-                                        .suffix(" s"),
-                                )
-                                .on_hover_text("输入秒数（精确到秒）并回车，或拖动跳转");
-                            if resp.changed() {
-                                self.controller.seek(self.engine.as_ref(), jump);
-                            }
-                        });
-                    });
-                    ui.add_space(2.0);
-                    ui.horizontal(|ui| {
-                        let has_track =
-                            self.controller.now.is_some() && self.music_status.is_some();
-                        let paused = self.controller.paused;
-                        let (status, status_color) = if let Some(err) = &self.engine_error {
-                            (format!("音频引擎不可用：{err}"), p.danger)
-                        } else if has_track {
-                            (
-                                if paused {
-                                    "已暂停".to_string()
-                                } else {
-                                    "正在播放".to_string()
-                                },
-                                p.text_tertiary,
+                        )
+                        .sense(Sense::click()),
+                    );
+                    if time_resp
+                        .on_hover_text("点击切换时间显示：已播 / 剩余 / 总时长")
+                        .clicked()
+                    {
+                        self.time_display_mode = (self.time_display_mode + 1) % 3;
+                    }
+                    ui.add_enabled_ui(seekable, |ui| {
+                        ui.label(RichText::new("跳至").size(11.0).color(p.text_tertiary));
+                        let mut jump = pos.clamp(0.0, dur.max(1.0));
+                        let resp = ui
+                            .add_sized(
+                                egui::vec2(54.0, 18.0),
+                                egui::DragValue::new(&mut jump)
+                                    .range(0.0..=dur.max(1.0))
+                                    .speed(1.0)
+                                    .fixed_decimals(0)
+                                    .suffix(" s"),
                             )
-                        } else if self.scan.running {
-                            (
-                                format!("正在扫描音乐库… 已发现 {} 首", self.scan.scanned),
-                                p.accent,
-                            )
-                        } else {
-                            ("就绪".to_string(), p.text_tertiary)
-                        };
-                        ui.label(RichText::new(status).size(11.5).color(status_color));
-                        if self.dirty {
-                            let resp = ui.add(
-                                egui::Label::new(
-                                    RichText::new("● 未保存 · 点击保存")
-                                        .size(11.5)
-                                        .color(p.warning),
-                                )
-                                .sense(Sense::click()),
-                            );
-                            if resp
-                                .on_hover_text("有尚未保存的修改，点击保存（Ctrl+S）")
-                                .clicked()
-                            {
-                                self.manual_save();
-                            }
+                            .on_hover_text("输入秒数（精确到秒）并回车，或拖动跳转");
+                        if resp.changed() {
+                            self.controller.seek(self.engine.as_ref(), jump);
                         }
-                        if let Some(e) = &self.engine {
-                            ui.label(
-                                RichText::new(format!("· {} · {} Hz", e.device_name, e.sample_rate))
-                                    .size(11.5)
-                                    .color(p.text_tertiary),
-                            );
-                        }
-                        ui.label(
-                            RichText::new(format!(
-                                "· CPU {:.1}% · 内存 {}",
-                                self.cpu_usage,
-                                fmt_mem(self.mem_bytes)
-                            ))
-                            .size(11.5)
-                            .color(p.text_tertiary),
-                        );
                     });
                 },
             );
             ui.add_space(12.0);
-            // 右侧：三组音量竖向排列（固定宽度区域，避免输入框超出窗口）
+            // 右侧：输出电平表 + 三行音量（总音量在上，音乐/音效缩进在下）
             ui.allocate_ui_with_layout(
-                egui::vec2(right_w, 70.0),
-                Layout::top_down(Align::LEFT),
+                egui::vec2(right_w, 72.0),
+                Layout::left_to_right(Align::Center),
                 |ui| {
-                    ui.spacing_mut().item_spacing.y = 5.0;
-                    let mut sfx = self.data.settings.sfx_volume;
-                    if Self::volume_group_vertical(ui, &p, Icon::Sfx, "音效", &mut sfx) {
-                        self.data.settings.sfx_volume = sfx;
-                        self.sync_volumes();
-                        self.mark_dirty();
-                    }
-                    let mut music = self.data.settings.music_volume;
-                    if Self::volume_group_vertical(ui, &p, Icon::Music, "音乐", &mut music) {
-                        self.data.settings.music_volume = music;
-                        self.sync_volumes();
-                        self.mark_dirty();
-                    }
-                    let mut master = self.data.settings.master_volume;
-                    if Self::volume_group_vertical(ui, &p, Icon::Speaker, "总音量", &mut master) {
-                        self.data.settings.master_volume = master;
-                        self.sync_volumes();
-                        self.mark_dirty();
-                    }
+                    let now = Instant::now();
+                    let clip = self.meter_clip_until.map(|t| now < t).unwrap_or(false);
+                    output_meter(
+                        ui,
+                        &p,
+                        self.meter_l,
+                        self.meter_r,
+                        self.meter_peak,
+                        clip,
+                    );
+                    ui.add_space(8.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        let mut master = self.data.settings.master_volume;
+                        if Self::volume_group_vertical(
+                            ui, &p, Icon::Speaker, "总音量", &mut master, 0.0,
+                        ) {
+                            self.data.settings.master_volume = master;
+                            self.sync_volumes();
+                            self.mark_dirty();
+                        }
+                        let mut music = self.data.settings.music_volume;
+                        if Self::volume_group_vertical(
+                            ui, &p, Icon::Music, "音乐", &mut music, 14.0,
+                        ) {
+                            self.data.settings.music_volume = music;
+                            self.sync_volumes();
+                            self.mark_dirty();
+                        }
+                        let mut sfx = self.data.settings.sfx_volume;
+                        if Self::volume_group_vertical(ui, &p, Icon::Sfx, "音效", &mut sfx, 14.0) {
+                            self.data.settings.sfx_volume = sfx;
+                            self.sync_volumes();
+                            self.mark_dirty();
+                        }
+                    });
                 },
             );
             ui.add_space(8.0);
@@ -3139,14 +3185,14 @@ impl MusicListApp {
         let mut pick: Option<Option<String>> = None;
         let current = self.data.settings.audio_device.clone();
         let active_name = self.engine.as_ref().map(|e| e.device_name.clone());
-        egui::Window::new("音频输出设备")
+        egui::Window::new("音频输出与诊断")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(330.0)
+            .default_width(360.0)
             .anchor(Align2::RIGHT_TOP, [-16.0, 52.0])
             .show(ctx, |ui| {
-                ui.set_width(300.0);
+                ui.set_width(330.0);
                 ui.label(
                     RichText::new("选择音频输出设备（切换后当前播放会停止）")
                         .size(11.5)
@@ -3179,9 +3225,60 @@ impl MusicListApp {
                 ui.add_space(4.0);
                 if let Some(e) = &self.engine {
                     ui.label(
-                        RichText::new(format!("当前输出：{} · {} Hz", e.device_name, e.sample_rate))
+                        RichText::new(format!(
+                            "当前输出：{} · {} Hz · {} 声道",
+                            e.device_name, e.sample_rate, e.channels
+                        ))
+                        .size(11.5)
+                        .color(p.text_secondary),
+                    );
+                    let buf_text = match e.buffer_frames {
+                        Some(n) => {
+                            let ms = n as f32 / e.sample_rate.max(1) as f32 * 1000.0;
+                            format!("缓冲：{} 帧（约 {:.1} ms）", n, ms)
+                        }
+                        None => "缓冲：设备默认".to_string(),
+                    };
+                    ui.label(RichText::new(buf_text).size(11.5).color(p.text_secondary));
+                } else if let Some(err) = &self.engine_error {
+                    ui.label(
+                        RichText::new(format!("音频引擎不可用：{err}"))
                             .size(11.5)
-                            .color(p.text_secondary),
+                            .color(p.danger),
+                    );
+                }
+                ui.add_space(4.0);
+                hline(ui, &p);
+                ui.add_space(4.0);
+                ui.label(RichText::new("诊断").size(12.0).strong().color(p.text_secondary));
+                ui.label(
+                    RichText::new(format!(
+                        "CPU {:.1}% · 内存 {}",
+                        self.cpu_usage,
+                        fmt_mem(self.mem_bytes)
+                    ))
+                    .size(11.5)
+                    .color(p.text_tertiary),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "电平  音乐 {} · 音效 {} · 输出 L {} / R {}",
+                        fmt_meter_db(self.meter_music),
+                        fmt_meter_db(self.meter_sfx),
+                        fmt_meter_db(self.meter_l),
+                        fmt_meter_db(self.meter_r)
+                    ))
+                    .size(11.5)
+                    .color(p.text_tertiary),
+                );
+                if self.data.settings.auto_limit {
+                    ui.label(
+                        RichText::new(format!(
+                            "自动压制（限幅）：开启 · 阈值 {:.1} dB",
+                            self.data.settings.limit_threshold_db
+                        ))
+                        .size(11.5)
+                        .color(p.text_tertiary),
                     );
                 }
                 if btn_small(ui, "刷新设备列表", &p).clicked() {
@@ -4240,6 +4337,70 @@ fn mode_card(
     resp.clicked()
 }
 
+/// 输出电平表（L/R 双通道 + 峰值保持 + 削波/限幅保护指示）
+fn output_meter(ui: &mut Ui, p: &Palette, left: f32, right: f32, peak: f32, clip: bool) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(42.0, 50.0), Sense::hover());
+    let painter = ui.painter();
+    let bar_w = 11.0;
+    let gap = 4.0;
+    let top = rect.top() + 3.0;
+    let bottom = rect.bottom() - 2.0;
+    let h = (bottom - top).max(4.0);
+    let x0 = rect.left() + 2.0;
+    let x1 = x0 + bar_w + gap;
+    let to_h = |v: f32| -> f32 {
+        if v <= 0.0001 {
+            0.0
+        } else {
+            let db = 20.0 * v.max(0.0001).log10();
+            ((db + 48.0) / 48.0).clamp(0.0, 1.0) * h
+        }
+    };
+    for (x, val) in [(x0, left), (x1, right)] {
+        let bg = Rect::from_min_size(pos2(x, top), egui::vec2(bar_w, h));
+        painter.rect_filled(bg, CornerRadius::same(2), p.tile_bg);
+        let fh = to_h(val);
+        if fh > 0.5 {
+            let fr = Rect::from_min_max(pos2(x, bottom - fh), pos2(x + bar_w, bottom));
+            let color = if val >= 0.99 {
+                p.danger
+            } else if val >= 0.75 {
+                p.warning
+            } else {
+                p.accent
+            };
+            painter.rect_filled(fr, CornerRadius::same(2), color);
+        }
+        let ph = to_h(peak);
+        if ph > 0.5 {
+            painter.line_segment(
+                [pos2(x, bottom - ph), pos2(x + bar_w, bottom - ph)],
+                Stroke::new(1.5_f32, p.text),
+            );
+        }
+    }
+    let clip_center = pos2(x1 + bar_w + 6.0, top + 5.0);
+    painter.circle_filled(
+        clip_center,
+        3.5,
+        if clip { p.danger } else { p.border },
+    );
+    resp.on_hover_text(format!(
+        "输出电平  L {}  R {}{}",
+        fmt_meter_db(left),
+        fmt_meter_db(right),
+        if clip { "  · 削波/限幅保护" } else { "" }
+    ));
+}
+
+fn fmt_meter_db(v: f32) -> String {
+    if v <= 0.0001 {
+        "-∞ dB".to_string()
+    } else {
+        format!("{:.1} dB", 20.0 * v.max(0.0001).log10())
+    }
+}
+
 /// 底栏手动闪避按钮（激活时高亮；按住左/右 Alt 也会同步高亮）
 fn duck_button(ui: &mut Ui, p: &Palette, active: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(58.0, 28.0), Sense::click());
@@ -4285,12 +4446,14 @@ fn fmt_mem(bytes: u64) -> String {
 
 impl App for MusicListApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // 记录窗口位置与大小（退出时写入配置，用于下次启动恢复）
-        let (minimized, inner_rect, outer_rect) = ctx.input(|i| {
+        // 记录窗口位置、大小与最大化状态（最大化时不覆盖普通位置/大小）
+        let (minimized, maximized, inner_rect, outer_rect) = ctx.input(|i| {
             let vp = i.viewport();
-            (vp.minimized, vp.inner_rect, vp.outer_rect)
+            (vp.minimized, vp.maximized, vp.inner_rect, vp.outer_rect)
         });
-        if !minimized.unwrap_or(false) {
+        let is_maximized = maximized.unwrap_or(false);
+        self.window_maximized = is_maximized;
+        if !minimized.unwrap_or(false) && !is_maximized {
             if let Some(inner) = inner_rect {
                 if inner.width() >= 400.0 && inner.height() >= 300.0 {
                     let outer = outer_rect.unwrap_or(inner);
@@ -4354,7 +4517,7 @@ impl App for MusicListApp {
             });
 
         egui::TopBottomPanel::bottom("bottombar")
-            .exact_height(112.0)
+            .exact_height(84.0)
             .frame(Frame::new().fill(p.bar_bg))
             .show(ctx, |ui| {
                 self.ui_bottombar(ui);

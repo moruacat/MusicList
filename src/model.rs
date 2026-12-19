@@ -18,6 +18,16 @@ pub enum ThemeMode {
     Light,
 }
 
+/// 单曲 / 音效均衡器与总均衡器的主从关系
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TrackEqMode {
+    /// 叠加：与总均衡器共同作用（默认）
+    #[default]
+    Additive,
+    /// 覆盖：本曲均衡器替代总均衡器（旁路总均衡器）
+    Override,
+}
+
 /// 手动闪避（底栏按钮 / 左右 Alt）的触发方式
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DuckMode {
@@ -162,6 +172,9 @@ pub struct TrackItem {
     pub fade_out: f64,
     #[serde(default)]
     pub eq: EqSettings,
+    /// 均衡器模式：叠加（与总均衡器共同作用）/ 覆盖（替代总均衡器）
+    #[serde(default)]
+    pub eq_mode: TrackEqMode,
     /// 单曲循环（音效循环播放直到手动停止）
     #[serde(default)]
     pub loop_track: bool,
@@ -204,6 +217,7 @@ impl TrackItem {
             fade_in: 0.0,
             fade_out: 0.0,
             eq: EqSettings::default(),
+            eq_mode: TrackEqMode::Additive,
             loop_track: false,
             repeat_count: 1,
             auto_next: true,
@@ -550,6 +564,9 @@ pub struct AppSettings {
     /// 上次关闭时的窗口大小（内容区宽高，逻辑点）
     #[serde(default)]
     pub window_size: Option<[f32; 2]>,
+    /// 上次关闭时是否处于最大化
+    #[serde(default)]
+    pub window_maximized: bool,
 }
 
 fn default_duck_amount() -> f32 {
@@ -600,6 +617,7 @@ impl Default for AppSettings {
             duck_mode: DuckMode::Toggle,
             window_pos: None,
             window_size: None,
+            window_maximized: false,
         }
     }
 }
@@ -785,6 +803,7 @@ mod tests {
         assert!(data.settings.auto_limit);
         assert!((data.settings.limit_threshold_db + 1.0).abs() < 1e-6);
         assert_eq!(data.settings.duck_mode, DuckMode::Toggle);
+        assert!(!data.settings.window_maximized);
         assert!(!data.settings.master_eq.enabled);
     }
 

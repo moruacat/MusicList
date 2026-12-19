@@ -3,7 +3,7 @@
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::{AddTarget, DialogAction, DragSource, MusicListApp};
-use crate::model::{DuckMode, TrackItem, EQ_LABELS, EQ_PRESETS};
+use crate::model::{TrackItem, EQ_LABELS, EQ_PRESETS};
 use egui::{
     pos2, vec2, Align, Align2, CornerRadius, FontId, Layout, Rect, Response, RichText, Sense,
     Stroke, StrokeKind, Ui,
@@ -416,11 +416,9 @@ impl MusicListApp {
         let mut lim_db = self.data.settings.limit_threshold_db;
         let mut duck_enabled = self.data.settings.auto_duck;
         let mut duck_amount = self.data.settings.duck_amount;
-        let mut duck_mode = self.data.settings.duck_mode;
         let mut eq = self.data.settings.master_eq.clone();
         let mut lim_changed = false;
         let mut duck_changed = false;
-        let mut duck_mode_changed = false;
         let mut eq_changed = false;
 
         let avail_h = ui.available_height().max(80.0);
@@ -455,50 +453,13 @@ impl MusicListApp {
                                 lim_changed = true;
                             }
                         });
-                        // 音效压低音乐（闪避） + 手动闪避触发方式
-                        ui.horizontal(|ui| {
-                            if toggle(ui, &mut duck_enabled, "播放音效时压低音乐", &p)
-                                .on_hover_text("音效响起时自动降低音乐通道音量，音效结束后恢复；手动闪避可使用底栏「闪避」按钮或左/右 Alt")
-                                .changed()
-                            {
-                                duck_changed = true;
-                            }
-                            egui::ComboBox::from_id_salt("duck_mode_select")
-                                .selected_text(
-                                    RichText::new(match duck_mode {
-                                        DuckMode::Hold => "长按生效",
-                                        DuckMode::Toggle => "短按切换",
-                                    })
-                                    .size(11.0),
-                                )
-                                .width(78.0)
-                                .show_ui(ui, |ui| {
-                                    if ui
-                                        .selectable_label(
-                                            duck_mode == DuckMode::Hold,
-                                            "长按生效（按住时闪避，松开恢复）",
-                                        )
-                                        .clicked()
-                                    {
-                                        duck_mode = DuckMode::Hold;
-                                        duck_mode_changed = true;
-                                        ui.close_menu();
-                                    }
-                                    if ui
-                                        .selectable_label(
-                                            duck_mode == DuckMode::Toggle,
-                                            "短按切换（点击 / 按 Alt 开关闪避）",
-                                        )
-                                        .clicked()
-                                    {
-                                        duck_mode = DuckMode::Toggle;
-                                        duck_mode_changed = true;
-                                        ui.close_menu();
-                                    }
-                                })
-                                .response
-                                .on_hover_text("手动闪避触发方式（作用于底栏「闪避」按钮与左/右 Alt）");
-                        });
+                        // 音效压低音乐（闪避）
+                        if toggle(ui, &mut duck_enabled, "播放音效时压低音乐", &p)
+                            .on_hover_text("音效响起时自动降低音乐通道音量，音效结束后恢复；手动闪避按钮与左右 Alt 的触发方式可在设置中调整")
+                            .changed()
+                        {
+                            duck_changed = true;
+                        }
                         ui.horizontal(|ui| {
                             ui.add_sized(
                                 vec2(30.0, 18.0),
@@ -612,14 +573,6 @@ impl MusicListApp {
             self.data.settings.auto_duck = duck_enabled;
             self.data.settings.duck_amount = duck_amount.clamp(0.0, 1.0);
             self.sync_duck();
-            self.mark_dirty();
-        }
-        if duck_mode_changed {
-            self.data.settings.duck_mode = duck_mode;
-            if duck_mode == DuckMode::Hold {
-                self.manual_duck = false;
-                self.duck_button_held = false;
-            }
             self.mark_dirty();
         }
         if eq_changed {

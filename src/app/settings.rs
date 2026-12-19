@@ -5,7 +5,7 @@ use crate::app::integration;
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::{HotkeyTarget, MusicListApp, ToastKind};
-use crate::model::ThemeMode;
+use crate::model::{DuckMode, ThemeMode};
 use crate::persist;
 use egui::{vec2, Align2, CornerRadius, RichText, Sense, Stroke, StrokeKind, Ui};
 
@@ -72,6 +72,7 @@ impl MusicListApp {
         let mut toggle_portable = false;
         let mut register_assoc = false;
         let mut unregister_assoc = false;
+        let mut duck_mode_changed = false;
         let mut pick_device: Option<Option<String>> = None;
         let mut new_recording: Option<HotkeyTarget> = None;
         let recording = self.recording.clone();
@@ -246,6 +247,56 @@ impl MusicListApp {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new("总音量作用于全部声音；音乐与音效音量分别控制音乐通道与音效板。")
+                        .size(11.5)
+                        .color(p.text_tertiary),
+                );
+                ui.add_space(12.0);
+                hline(ui, &p);
+                ui.add_space(10.0);
+
+                // 手动闪避（Alt 功能）
+                ui.label(RichText::new("手动闪避").size(13.0).strong().color(p.text));
+                ui.add_space(6.0);
+                setting_row(ui, &p, "触发方式", |ui| {
+                    let cur = self.data.settings.duck_mode;
+                    egui::ComboBox::from_id_salt("settings_duck_mode")
+                        .selected_text(
+                            RichText::new(match cur {
+                                DuckMode::Hold => "长按生效（按住时闪避）",
+                                DuckMode::Toggle => "短按切换（点击 / 按 Alt 开关）",
+                            })
+                            .size(12.0),
+                        )
+                        .width(230.0)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(
+                                    cur == DuckMode::Hold,
+                                    "长按生效：按住按钮或左/右 Alt 时压低音乐，松开恢复",
+                                )
+                                .clicked()
+                            {
+                                self.data.settings.duck_mode = DuckMode::Hold;
+                                self.manual_duck = false;
+                                self.duck_button_held = false;
+                                duck_mode_changed = true;
+                                ui.close_menu();
+                            }
+                            if ui
+                                .selectable_label(
+                                    cur == DuckMode::Toggle,
+                                    "短按切换：点击按钮或按一次左/右 Alt 切换开/关",
+                                )
+                                .clicked()
+                            {
+                                self.data.settings.duck_mode = DuckMode::Toggle;
+                                duck_mode_changed = true;
+                                ui.close_menu();
+                            }
+                        });
+                });
+                ui.label(
+                    RichText::new("作用于底栏「闪避」按钮与左 / 右 Alt 快捷键；闪避幅度与音效压低音乐共用（项目属性 → 总控）。")
                         .size(11.5)
                         .color(p.text_tertiary),
                 );
@@ -462,6 +513,9 @@ impl MusicListApp {
         }
         if volume_changed {
             self.sync_volumes();
+            self.mark_dirty();
+        }
+        if duck_mode_changed {
             self.mark_dirty();
         }
         if save_clicked {

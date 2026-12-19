@@ -70,6 +70,9 @@ fn main() -> eframe::Result<()> {
         if let Some([x, y]) = pos {
             viewport = viewport.with_position([x, y]);
         }
+        if saved.settings.window_maximized {
+            viewport = viewport.with_maximized(true);
+        }
     }
     let options = eframe::NativeOptions {
         viewport,

@@ -3,7 +3,7 @@
 use crate::audio::decode::{to_stereo, TrackDecoder};
 use crate::audio::eq::{EqCoeffs, EqState};
 use crate::audio::resample::StereoResampler;
-use crate::model::TrackItem;
+use crate::model::{TrackEqMode, TrackItem};
 use arc_swap::ArcSwap;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,8 @@ pub struct TrackParams {
     pub gain: f32,
     pub eq_enabled: bool,
     pub eq: EqCoeffs,
+    /// 覆盖模式：本曲均衡器替代总均衡器（旁路总均衡器）
+    pub eq_override: bool,
     pub fade_in_sec: f32,
     pub fade_out_sec: f32,
     /// 绝对曲目时间结束点（None 表示使用总时长 / 文件结尾）
@@ -49,6 +51,7 @@ impl TrackParams {
             gain,
             eq_enabled: item.eq.enabled,
             eq,
+            eq_override: item.eq_mode == TrackEqMode::Override,
             fade_in_sec: item.fade_in.max(0.0) as f32,
             fade_out_sec: item.fade_out.max(0.0) as f32,
             end_sec: item.end_time,
@@ -75,6 +78,10 @@ pub struct TrackIo {
     /// 回调判定播放完毕
     pub finished: bool,
     pub eq_state: EqState,
+    /// 总均衡器滤波状态（按曲目应用；覆盖模式下旁路）
+    pub master_eq_state: EqState,
+    /// 总均衡器前级增益平滑值
+    pub master_gain_cur: f32,
     /// 平滑后的增益
     pub cur_gain: f32,
     /// 暂停平滑包络
@@ -133,6 +140,8 @@ impl TrackRuntime {
             eof: false,
             finished: false,
             eq_state: EqState::default(),
+            master_eq_state: EqState::default(),
+            master_gain_cur: 1.0,
             cur_gain: 0.0,
             pause_env: 1.0,
         }));
@@ -382,13 +391,22 @@ fn decoder_thread(mut dec: TrackDecoder, rx: Receiver<TrackCmd>, sh: TrackShared
 }
 
 /// 音频回调中渲染一条轨道（把样本累加到 out_l / out_r，长度为 frames）
-pub fn render_track(rt: &TrackRuntime, frames: usize, rate: f32, out_l: &mut [f32], out_r: &mut [f32]) {
+pub fn render_track(
+    rt: &TrackRuntime,
+    frames: usize,
+    rate: f32,
+    out_l: &mut [f32],
+    out_r: &mut [f32],
+    master_eq: Option<(&EqCoeffs, f32)>,
+) {
     let params = rt.params.load_full();
     let mut io = rt.io.lock().unwrap();
 
     if io.reset_dsp {
         io.pos = io.pending_pos.take().unwrap_or(0);
         io.eq_state.reset();
+        io.master_eq_state.reset();
+        io.master_gain_cur = 1.0;
         io.cur_gain = 0.0;
         io.pause_env = if rt.paused.load(Ordering::Relaxed) { 0.0 } else { 1.0 };
         io.reset_dsp = false;
@@ -435,6 +453,15 @@ pub fn render_track(rt: &TrackRuntime, frames: usize, rate: f32, out_l: &mut [f3
             io.eq_state.process_stereo(&params.eq, l, r)
         } else {
             (l, r)
+        };
+        // 主均衡器：默认与单曲均衡器叠加；单曲设为覆盖模式时旁路主均衡器
+        let (l, r) = match master_eq {
+            Some((mcoeffs, mgain)) if !params.eq_override => {
+                let (l, r) = io.master_eq_state.process_stereo(mcoeffs, l, r);
+                io.master_gain_cur += (mgain - io.master_gain_cur) * 0.05;
+                (l * io.master_gain_cur, r * io.master_gain_cur)
+            }
+            _ => (l, r),
         };
 
         // 淡入淡出包络
@@ -531,7 +558,7 @@ mod tests {
             let mut bl = vec![0.0; n];
             let mut br = vec![0.0; n];
             let pos_before = rt.position_sec();
-            render_track(rt, n, RATE as f32, &mut bl, &mut br);
+            render_track(rt, n, RATE as f32, &mut bl, &mut br, None);
             let consumed = ((rt.position_sec() - pos_before) * RATE as f64).round() as usize;
             if consumed > 0 {
                 let take = consumed.min(n);

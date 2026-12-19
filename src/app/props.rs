@@ -40,10 +40,15 @@ impl MusicListApp {
         });
         ui.add_space(6.0);
         hline(ui, &p);
-        egui::ScrollArea::vertical()
+        let mut scroll = egui::ScrollArea::vertical()
             .id_salt("props_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .auto_shrink([false, false]);
+        if let Ok(v) = std::env::var("MUSICLIST_PROPS_SCROLL") {
+            if let Ok(offset) = v.parse::<f32>() {
+                scroll = scroll.vertical_scroll_offset(offset);
+            }
+        }
+        scroll.show(ui, |ui| {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.add_space(14.0);
@@ -397,6 +402,47 @@ impl MusicListApp {
                 });
             });
             ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    vec2(30.0, 18.0),
+                    egui::Label::new(RichText::new("模式").size(12.0).color(p.text_secondary)),
+                );
+                egui::ComboBox::from_id_salt("eq_mode_top")
+                    .selected_text(
+                        RichText::new(match item.eq_mode {
+                            TrackEqMode::Additive => "叠加（与总均衡器共同作用）",
+                            TrackEqMode::Override => "覆盖（替代总均衡器）",
+                        })
+                        .size(11.5),
+                    )
+                    .width(198.0)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(
+                                item.eq_mode == TrackEqMode::Additive,
+                                "叠加：与总均衡器共同作用",
+                            )
+                            .clicked()
+                        {
+                            item.eq_mode = TrackEqMode::Additive;
+                            dirty = true;
+                            ui.close_menu();
+                        }
+                        if ui
+                            .selectable_label(
+                                item.eq_mode == TrackEqMode::Override,
+                                "覆盖：本曲均衡器替代总均衡器（旁路总均衡器）",
+                            )
+                            .clicked()
+                        {
+                            item.eq_mode = TrackEqMode::Override;
+                            dirty = true;
+                            ui.close_menu();
+                        }
+                    })
+                    .response
+                    .on_hover_text("叠加：本曲均衡器与总均衡器共同作用；覆盖：本曲均衡器替代总均衡器");
+            });
             ui.horizontal(|ui| {
                 ui.add_sized(
                     vec2(30.0, 18.0),
@@ -1099,6 +1145,44 @@ impl MusicListApp {
                                 item.eq.reset();
                                 dirty = true;
                             }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("模式").size(11.5).color(p.text_secondary));
+                            egui::ComboBox::from_id_salt("eq_mode_bottom")
+                                .selected_text(
+                                    RichText::new(match item.eq_mode {
+                                        TrackEqMode::Additive => "叠加",
+                                        TrackEqMode::Override => "覆盖",
+                                    })
+                                    .size(11.5),
+                                )
+                                .width(86.0)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(
+                                            item.eq_mode == TrackEqMode::Additive,
+                                            "叠加：与总均衡器共同作用",
+                                        )
+                                        .clicked()
+                                    {
+                                        item.eq_mode = TrackEqMode::Additive;
+                                        dirty = true;
+                                        ui.close_menu();
+                                    }
+                                    if ui
+                                        .selectable_label(
+                                            item.eq_mode == TrackEqMode::Override,
+                                            "覆盖：替代总均衡器（旁路总均衡器）",
+                                        )
+                                        .clicked()
+                                    {
+                                        item.eq_mode = TrackEqMode::Override;
+                                        dirty = true;
+                                        ui.close_menu();
+                                    }
+                                })
+                                .response
+                                .on_hover_text("叠加：与总均衡器共同作用；覆盖：本曲均衡器替代总均衡器");
                         });
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("前级").size(11.5).color(p.text_secondary));

@@ -1,6 +1,6 @@
 //! 音频引擎：cpal 输出流 + 混音器（音乐通道 + 多音效通道 + 三组音量）
 
-use crate::audio::eq::{EqCoeffs, EqState};
+use crate::audio::eq::EqCoeffs;
 use crate::audio::track::{db_to_lin, render_track, TrackRuntime};
 use crate::model::{EqSettings, TrackItem};
 use arc_swap::ArcSwap;
@@ -26,6 +26,17 @@ pub struct MusicStatus {
     pub duration_sec: f64,
 }
 
+/// 实时电平表快照（线性峰值 0..1+）
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MeterLevels {
+    pub left: f32,
+    pub right: f32,
+    pub music: f32,
+    pub sfx: f32,
+    /// 削波事件计数（增加表示触发过削波/限幅保护）
+    pub clip_seq: u64,
+}
+
 struct Mixer {
     music: Option<TrackRuntime>,
     sfx: Vec<TrackRuntime>,
@@ -34,9 +45,6 @@ struct Mixer {
     music_cur: f32,
     sfx_cur: f32,
     master_cur: f32,
-    /// 总均衡器滤波状态与平滑前级增益
-    eq_state: EqState,
-    eq_gain_cur: f32,
 }
 
 impl Mixer {
@@ -48,8 +56,6 @@ impl Mixer {
             music_cur: 0.0,
             sfx_cur: 0.0,
             master_cur: 0.0,
-            eq_state: EqState::default(),
-            eq_gain_cur: 1.0,
         }
     }
 }
@@ -73,6 +79,12 @@ struct EngineInner {
     /// 自动音量压制（限幅器）
     limiter_enabled: AtomicBool,
     limiter_threshold: AtomicU32,
+    /// 电平表（线性峰值）与削波事件计数
+    meter_left: AtomicU32,
+    meter_right: AtomicU32,
+    meter_music: AtomicU32,
+    meter_sfx: AtomicU32,
+    clip_seq: AtomicU64,
     sample_rate: u32,
 }
 
@@ -136,40 +148,62 @@ impl CallbackCtx {
             music_target *= load_f32(&inner.duck_gain);
         }
 
+        // 总均衡器：按曲目应用（单曲可设覆盖模式旁路总均衡器）
+        let eq_active = inner.master_eq_active.load(Ordering::Relaxed);
+        let eq_coeffs = inner.master_eq_coeffs.load_full();
+        let eq_gain = if eq_active {
+            load_f32(&inner.master_eq_gain)
+        } else {
+            1.0
+        };
+        let master_eq = if eq_active {
+            Some((eq_coeffs.as_ref(), eq_gain))
+        } else {
+            None
+        };
+
         // 音乐通道
         if let Some(track) = &mixer.music {
-            render_track(track, frames, rate, &mut t.mus_l, &mut t.mus_r);
+            render_track(
+                track,
+                frames,
+                rate,
+                &mut t.mus_l,
+                &mut t.mus_r,
+                master_eq,
+            );
         }
         mixer.music_cur += (music_target - mixer.music_cur) * 0.25;
 
         // 音效通道（含淡出中的旧轨道）
         for track in mixer.sfx.iter().chain(mixer.dying.iter()) {
-            render_track(track, frames, rate, &mut t.sfx_l, &mut t.sfx_r);
+            render_track(
+                track,
+                frames,
+                rate,
+                &mut t.sfx_l,
+                &mut t.sfx_r,
+                master_eq,
+            );
         }
         mixer.sfx_cur += (sfx_target - mixer.sfx_cur) * 0.25;
         mixer.master_cur += (master_target - mixer.master_cur) * 0.25;
 
-        // 合并音乐与音效，再经过总均衡器与前级增益
-        let eq_active = inner.master_eq_active.load(Ordering::Relaxed);
-        let eq_coeffs = inner.master_eq_coeffs.load_full();
-        let eq_target = if eq_active {
-            load_f32(&inner.master_eq_gain)
-        } else {
-            1.0
-        };
+        // 合并音乐与音效，并统计通道峰值
+        let mut peak_music = 0.0f32;
+        let mut peak_sfx = 0.0f32;
         for i in 0..frames {
-            let l = t.mus_l[i] * mixer.music_cur + t.sfx_l[i] * mixer.sfx_cur;
-            let r = t.mus_r[i] * mixer.music_cur + t.sfx_r[i] * mixer.sfx_cur;
-            mixer.eq_gain_cur += (eq_target - mixer.eq_gain_cur) * 0.05;
-            let (l, r) = if eq_active {
-                let (l, r) = mixer.eq_state.process_stereo(&eq_coeffs, l, r);
-                (l * mixer.eq_gain_cur, r * mixer.eq_gain_cur)
-            } else {
-                (l, r)
-            };
-            t.mus_l[i] = l;
-            t.mus_r[i] = r;
+            let ml = t.mus_l[i] * mixer.music_cur;
+            let mr = t.mus_r[i] * mixer.music_cur;
+            let sl = t.sfx_l[i] * mixer.sfx_cur;
+            let sr = t.sfx_r[i] * mixer.sfx_cur;
+            peak_music = peak_music.max(ml.abs()).max(mr.abs());
+            peak_sfx = peak_sfx.max(sl.abs()).max(sr.abs());
+            t.mus_l[i] = ml + sl;
+            t.mus_r[i] = mr + sr;
         }
+        store_f32(&inner.meter_music, peak_music);
+        store_f32(&inner.meter_sfx, peak_sfx);
 
         // 清理已结束的音乐轨道并发出事件
         if let Some(track) = &mixer.music {
@@ -196,10 +230,16 @@ impl CallbackCtx {
         let limiter_on = self.inner.limiter_enabled.load(Ordering::Relaxed);
         let threshold = load_f32(&self.inner.limiter_threshold).max(0.01);
         let mut lg = self.limit_gain;
+        let mut peak_l = 0.0f32;
+        let mut peak_r = 0.0f32;
+        let mut raw_over = false;
         let tmp = &self.tmp;
         for i in 0..frames {
             let mut l = tmp.mus_l[i] * master_cur;
             let mut r = tmp.mus_r[i] * master_cur;
+            if l.abs() > 0.999 || r.abs() > 0.999 {
+                raw_over = true;
+            }
             if limiter_on {
                 // 峰值限幅：超过阈值时立即衰减，低于阈值后平滑恢复
                 let peak = l.abs().max(r.abs());
@@ -220,6 +260,8 @@ impl CallbackCtx {
             }
             let l = l.clamp(-1.0, 1.0);
             let r = r.clamp(-1.0, 1.0);
+            peak_l = peak_l.max(l.abs());
+            peak_r = peak_r.max(r.abs());
             let base = i * channels;
             match channels {
                 0 => {}
@@ -236,6 +278,11 @@ impl CallbackCtx {
             }
         }
         self.limit_gain = lg;
+        store_f32(&self.inner.meter_left, peak_l);
+        store_f32(&self.inner.meter_right, peak_r);
+        if raw_over {
+            self.inner.clip_seq.fetch_add(1, Ordering::Relaxed);
+        }
     }
 }
 
@@ -269,6 +316,10 @@ pub struct AudioEngine {
     inner: Arc<EngineInner>,
     pub sample_rate: u32,
     pub device_name: String,
+    /// 输出通道数
+    pub channels: u16,
+    /// 固定缓冲帧数（设备默认时为 None）
+    pub buffer_frames: Option<u32>,
 }
 
 impl AudioEngine {
@@ -315,6 +366,11 @@ impl AudioEngine {
         let sample_rate = supported.sample_rate().0;
         let sample_format = supported.sample_format();
         let config: cpal::StreamConfig = supported.into();
+        let channels = config.channels;
+        let buffer_frames = match config.buffer_size {
+            cpal::BufferSize::Fixed(n) => Some(n),
+            cpal::BufferSize::Default => None,
+        };
         let inner = Arc::new(EngineInner {
             mixer: Mutex::new(Mixer::new()),
             master_vol: AtomicU32::new(1.0f32.to_bits()),
@@ -329,6 +385,11 @@ impl AudioEngine {
             duck_gain: AtomicU32::new(0.4f32.to_bits()),
             limiter_enabled: AtomicBool::new(true),
             limiter_threshold: AtomicU32::new(db_to_lin(-1.0).to_bits()),
+            meter_left: AtomicU32::new(0),
+            meter_right: AtomicU32::new(0),
+            meter_music: AtomicU32::new(0),
+            meter_sfx: AtomicU32::new(0),
+            clip_seq: AtomicU64::new(0),
             sample_rate,
         });
         let stream = match sample_format {
@@ -349,7 +410,20 @@ impl AudioEngine {
             inner,
             sample_rate,
             device_name,
+            channels,
+            buffer_frames,
         })
+    }
+
+    /// 读取实时电平表与削波事件计数
+    pub fn meter_levels(&self) -> MeterLevels {
+        MeterLevels {
+            left: load_f32(&self.inner.meter_left),
+            right: load_f32(&self.inner.meter_right),
+            music: load_f32(&self.inner.meter_music),
+            sfx: load_f32(&self.inner.meter_sfx),
+            clip_seq: self.inner.clip_seq.load(Ordering::Relaxed),
+        }
     }
 
     pub fn set_master_volume(&self, v: f32) {
@@ -364,7 +438,7 @@ impl AudioEngine {
         store_f32(&self.inner.sfx_vol, v.clamp(0.0, 1.5));
     }
 
-    /// 更新总均衡器（10 段 + 前级增益），作用于最终混音输出
+    /// 更新总均衡器（10 段 + 前级增益），按曲目应用；单曲覆盖模式会旁路总均衡器
     pub fn set_master_eq(&self, eq: &EqSettings) {
         let active = eq.enabled;
         let coeffs = if active {
