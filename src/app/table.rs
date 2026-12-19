@@ -359,13 +359,14 @@ pub struct PlayerCols {
     pub lp: f32,
 }
 
-pub fn player_cols(width: f32) -> PlayerCols {
+pub fn player_cols(width: f32, hidden: u16) -> PlayerCols {
     let idx = 38.0;
-    let artist = 112.0;
-    let album = 110.0;
-    let dur = 56.0;
-    let vol = 58.0;
-    let lp = 42.0;
+    let hide = |bit: u16, w: f32| if hidden & bit != 0 { 0.0 } else { w };
+    let artist = hide(1, 112.0);
+    let album = hide(2, 110.0);
+    let dur = hide(4, 56.0);
+    let vol = hide(8, 58.0);
+    let lp = hide(16, 42.0);
     let title = (width - 16.0 - idx - artist - album - dur - vol - lp - 6.0).max(100.0);
     PlayerCols {
         idx,
@@ -384,8 +385,9 @@ pub fn track_table_header_player(
     p: &Palette,
     width: f32,
     sort: Option<(u8, bool)>,
+    hidden: u16,
 ) -> Option<u8> {
-    let cols = player_cols(width);
+    let cols = player_cols(width, hidden);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
     let painter = ui.painter().clone();
     let font = FontId::proportional(11.5);
@@ -401,6 +403,9 @@ pub fn track_table_header_player(
     let mut clicked = None;
     let mut x = rect.left() + 4.0 + 16.0;
     for (text, w, left, col) in items {
+        if w <= 0.0 {
+            continue;
+        }
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
         if col > 0 {
             let resp = ui.interact(r, ui.id().with(("th_player", col)), Sense::click());
@@ -460,8 +465,9 @@ pub fn track_row_player(
     is_paused: bool,
     selected: bool,
     actions: &mut Vec<RowAction>,
+    hidden: u16,
 ) -> RowHit {
-    let cols = player_cols(width);
+    let cols = player_cols(width, hidden);
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
     let clicked = resp.clicked();
     let double = resp.double_clicked();
@@ -535,69 +541,79 @@ pub fn track_row_player(
     x += cols.title;
 
     // 艺术家
-    let artist = if item.artist.is_empty() { "—" } else { item.artist.as_str() };
-    let artist_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.artist, rect.height()));
-    let ac = painter.with_clip_rect(artist_rect.shrink2(vec2(0.0, 2.0)));
-    let ag = ac.layout_no_wrap(
-        artist.to_string(),
-        FontId::proportional(12.0),
-        if item.artist.is_empty() { p.text_tertiary } else { p.text_secondary },
-    );
-    ac.galley(
-        pos2(artist_rect.left() + 6.0, artist_rect.center().y - ag.size().y / 2.0),
-        ag,
-        if item.artist.is_empty() { p.text_tertiary } else { p.text_secondary },
-    );
+    if cols.artist > 0.0 {
+        let artist = if item.artist.is_empty() { "—" } else { item.artist.as_str() };
+        let artist_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.artist, rect.height()));
+        let ac = painter.with_clip_rect(artist_rect.shrink2(vec2(0.0, 2.0)));
+        let ag = ac.layout_no_wrap(
+            artist.to_string(),
+            FontId::proportional(12.0),
+            if item.artist.is_empty() { p.text_tertiary } else { p.text_secondary },
+        );
+        ac.galley(
+            pos2(artist_rect.left() + 6.0, artist_rect.center().y - ag.size().y / 2.0),
+            ag,
+            if item.artist.is_empty() { p.text_tertiary } else { p.text_secondary },
+        );
+    }
     x += cols.artist;
 
     // 专辑
-    let album = if item.album.is_empty() { "—" } else { item.album.as_str() };
-    let album_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.album, rect.height()));
-    let alc = painter.with_clip_rect(album_rect.shrink2(vec2(0.0, 2.0)));
-    let alg = alc.layout_no_wrap(
-        album.to_string(),
-        FontId::proportional(12.0),
-        if item.album.is_empty() { p.text_tertiary } else { p.text_secondary },
-    );
-    alc.galley(
-        pos2(album_rect.left() + 6.0, album_rect.center().y - alg.size().y / 2.0),
-        alg,
-        if item.album.is_empty() { p.text_tertiary } else { p.text_secondary },
-    );
+    if cols.album > 0.0 {
+        let album = if item.album.is_empty() { "—" } else { item.album.as_str() };
+        let album_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.album, rect.height()));
+        let alc = painter.with_clip_rect(album_rect.shrink2(vec2(0.0, 2.0)));
+        let alg = alc.layout_no_wrap(
+            album.to_string(),
+            FontId::proportional(12.0),
+            if item.album.is_empty() { p.text_tertiary } else { p.text_secondary },
+        );
+        alc.galley(
+            pos2(album_rect.left() + 6.0, album_rect.center().y - alg.size().y / 2.0),
+            alg,
+            if item.album.is_empty() { p.text_tertiary } else { p.text_secondary },
+        );
+    }
     x += cols.album;
 
     let font = FontId::proportional(12.0);
-    let dur = item
-        .duration
-        .map(fmt_time)
-        .unwrap_or_else(|| "—".to_string());
-    cell_text(painter, rect, x, cols.dur, &dur, font.clone(), p.text_secondary);
+    if cols.dur > 0.0 {
+        let dur = item
+            .duration
+            .map(fmt_time)
+            .unwrap_or_else(|| "—".to_string());
+        cell_text(painter, rect, x, cols.dur, &dur, font.clone(), p.text_secondary);
+    }
     x += cols.dur;
 
-    let vol = fmt_db(item.gain_db);
-    cell_text(
-        painter,
-        rect,
-        x,
-        cols.vol,
-        &vol,
-        font.clone(),
-        if item.gain_db.abs() > 0.05 {
-            p.text
-        } else {
-            p.text_tertiary
-        },
-    );
+    if cols.vol > 0.0 {
+        let vol = fmt_db(item.gain_db);
+        cell_text(
+            painter,
+            rect,
+            x,
+            cols.vol,
+            &vol,
+            font.clone(),
+            if item.gain_db.abs() > 0.05 {
+                p.text
+            } else {
+                p.text_tertiary
+            },
+        );
+    }
     x += cols.vol;
 
-    let (lp, lp_color) = if item.loop_track {
-        ("循环".to_string(), p.accent)
-    } else if item.repeat_count > 1 {
-        (format!("×{}", item.repeat_count), p.text_secondary)
-    } else {
-        ("—".to_string(), p.text_tertiary)
-    };
-    cell_text(painter, rect, x, cols.lp, &lp, font, lp_color);
+    if cols.lp > 0.0 {
+        let (lp, lp_color) = if item.loop_track {
+            ("循环".to_string(), p.accent)
+        } else if item.repeat_count > 1 {
+            (format!("×{}", item.repeat_count), p.text_secondary)
+        } else {
+            ("—".to_string(), p.text_tertiary)
+        };
+        cell_text(painter, rect, x, cols.lp, &lp, font, lp_color);
+    }
 
     resp.context_menu(|ui| {
         if ui.button("播放").clicked() {

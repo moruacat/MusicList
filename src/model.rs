@@ -281,6 +281,9 @@ pub struct Program {
     /// 不在音乐组内的歌曲是否自动播放下一首
     #[serde(default = "default_true")]
     pub auto_next_tracks: bool,
+    /// 已折叠（收起）的音乐组 id 列表（仅播放列表视图状态）
+    #[serde(default)]
+    pub collapsed_groups: Vec<u64>,
 }
 
 impl Program {
@@ -294,6 +297,7 @@ impl Program {
             groups: Vec::new(),
             auto_next_group: true,
             auto_next_tracks: true,
+            collapsed_groups: Vec::new(),
         }
     }
 
@@ -590,6 +594,12 @@ pub struct AppSettings {
     /// 混音器：独奏音效（音乐通道自动静音）
     #[serde(default)]
     pub sfx_solo: bool,
+    /// 播放器队列表格隐藏列位掩码（1 艺术家 / 2 专辑 / 4 时长 / 8 音量 / 16 循环）
+    #[serde(default)]
+    pub queue_hidden_cols: u16,
+    /// 音乐库表格隐藏列位掩码（1 艺术家 / 2 专辑 / 4 时长 / 8 文件夹）
+    #[serde(default)]
+    pub lib_hidden_cols: u16,
 }
 
 fn default_duck_amount() -> f32 {
@@ -646,6 +656,8 @@ impl Default for AppSettings {
             master_muted: false,
             music_solo: false,
             sfx_solo: false,
+            queue_hidden_cols: 0,
+            lib_hidden_cols: 0,
         }
     }
 }

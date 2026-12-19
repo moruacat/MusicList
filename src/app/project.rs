@@ -30,17 +30,19 @@ enum ListHeadAction {
 enum GroupAction {
     NewGroup,
     ToggleAutoNext(u64, bool),
+    ToggleCollapse(u64),
     OpenProps(u64),
     Rename(u64),
     Delete(u64),
 }
 
-/// 组头行：组名 + 组内自动下一首开关 + 属性菜单（组属性 / 重命名 / 删除）
+/// 组头行：折叠箭头 + 组名 + 组内自动下一首开关 + 属性菜单（组属性 / 重命名 / 删除）
 fn group_header_row(
     ui: &mut Ui,
     p: &Palette,
     width: f32,
     g: &MusicGroup,
+    collapsed: bool,
     actions: &mut Vec<GroupAction>,
 ) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
@@ -53,20 +55,48 @@ fn group_header_row(
         Stroke::new(1.0_f32, p.border),
         StrokeKind::Inside,
     );
+    // 折叠箭头：点击展开 / 收起该组
+    let arrow_rect = Rect::from_min_size(
+        pos2(rect.left() + 6.0, rect.center().y - 8.0),
+        vec2(16.0, 16.0),
+    );
+    let arrow = ui.interact(
+        arrow_rect,
+        ui.id().with(("grp_fold", g.id)),
+        Sense::click(),
+    );
     paint_icon(
         painter,
-        Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 7.0), vec2(14.0, 14.0)),
+        arrow_rect.shrink(2.0),
+        if collapsed {
+            Icon::ChevronRight
+        } else {
+            Icon::ChevronDown
+        },
+        if arrow.hovered() { p.text } else { p.text_secondary },
+    );
+    if arrow.clicked() {
+        actions.push(GroupAction::ToggleCollapse(g.id));
+    }
+    let _ = arrow.on_hover_text(if collapsed {
+        "展开该音乐组"
+    } else {
+        "收起该音乐组"
+    });
+    paint_icon(
+        painter,
+        Rect::from_min_size(pos2(rect.left() + 26.0, rect.center().y - 7.0), vec2(14.0, 14.0)),
         Icon::Folder,
         p.accent,
     );
     let name_clip = Rect::from_min_max(
-        pos2(rect.left() + 30.0, rect.top()),
-        pos2((rect.right() - 240.0).max(rect.left() + 60.0), rect.bottom()),
+        pos2(rect.left() + 46.0, rect.top()),
+        pos2((rect.right() - 240.0).max(rect.left() + 70.0), rect.bottom()),
     );
     let clipped = painter.with_clip_rect(name_clip);
     let galley = clipped.layout_no_wrap(g.name.clone(), FontId::proportional(12.5), p.text);
     clipped.galley(
-        pos2(rect.left() + 30.0, rect.center().y - galley.size().y / 2.0),
+        pos2(rect.left() + 46.0, rect.center().y - galley.size().y / 2.0),
         galley,
         p.text,
     );
@@ -107,6 +137,18 @@ fn group_header_row(
         });
     });
     resp.context_menu(|ui| {
+        if ui
+            .button(if collapsed {
+                "展开该音乐组"
+            } else {
+                "收起该音乐组"
+            })
+            .clicked()
+        {
+            actions.push(GroupAction::ToggleCollapse(g.id));
+            ui.close_menu();
+        }
+        ui.separator();
         if ui.button("组属性…").clicked() {
             actions.push(GroupAction::OpenProps(g.id));
             ui.close_menu();
@@ -388,13 +430,22 @@ impl MusicListApp {
                                 } else {
                                     let mut rendered_groups: HashSet<u64> = HashSet::new();
                                     let mut last_group: Option<u64> = None;
+                                    let mut skipping: Option<u64> = None;
                                     for (i, item) in program.playlist.iter().enumerate() {
-                                        visible_indices.push(i);
+                                        // 折叠组内的曲目跳过渲染
+                                        if let Some(sg) = skipping {
+                                            if item.group_id == Some(sg) {
+                                                continue;
+                                            }
+                                            skipping = None;
+                                        }
                                         if item.group_id != last_group {
                                             if let Some(g) = item
                                                 .group_id
                                                 .and_then(|gid| program.groups.iter().find(|g| g.id == gid))
                                             {
+                                                let collapsed =
+                                                    program.collapsed_groups.contains(&g.id);
                                                 ui.horizontal(|ui| {
                                                     ui.add_space(10.0);
                                                     let gr = group_header_row(
@@ -402,14 +453,21 @@ impl MusicListApp {
                                                         &p,
                                                         inner_w,
                                                         g,
+                                                        collapsed,
                                                         &mut group_actions,
                                                     );
                                                     group_rects.push((g.id, gr.rect));
                                                 });
                                                 rendered_groups.insert(g.id);
+                                                if collapsed {
+                                                    skipping = Some(g.id);
+                                                    last_group = item.group_id;
+                                                    continue;
+                                                }
                                             }
                                             last_group = item.group_id;
                                         }
+                                        visible_indices.push(i);
                                         let indent = if item.group_id.is_some() { 16.0 } else { 0.0 };
                                         let is_playing = playing_item == Some(item.id);
                                         let selected = self.is_selected(item.id);
@@ -449,6 +507,7 @@ impl MusicListApp {
                                                     &p,
                                                     inner_w,
                                                     g,
+                                                    program.collapsed_groups.contains(&g.id),
                                                     &mut group_actions,
                                                 );
                                                 group_rects.push((g.id, gr.rect));
@@ -748,6 +807,18 @@ impl MusicListApp {
                     if let Some(prog) = self.data.program_mut(pid, gid) {
                         if let Some(g) = prog.groups.iter_mut().find(|g| g.id == group_id) {
                             g.auto_next = v;
+                        }
+                    }
+                    self.mark_dirty();
+                }
+                GroupAction::ToggleCollapse(group_id) => {
+                    if let Some(prog) = self.data.program_mut(pid, gid) {
+                        if let Some(pos) =
+                            prog.collapsed_groups.iter().position(|g| *g == group_id)
+                        {
+                            prog.collapsed_groups.remove(pos);
+                        } else {
+                            prog.collapsed_groups.push(group_id);
                         }
                     }
                     self.mark_dirty();

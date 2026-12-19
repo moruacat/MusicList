@@ -36,11 +36,12 @@ struct LibCols {
     folder: f32,
 }
 
-fn lib_cols(width: f32) -> LibCols {
-    let dur = 56.0;
-    let folder = 96.0;
-    let artist = 120.0;
-    let album = 110.0;
+fn lib_cols(width: f32, hidden: u16) -> LibCols {
+    let hide = |bit: u16, w: f32| if hidden & bit != 0 { 0.0 } else { w };
+    let dur = hide(4, 56.0);
+    let folder = hide(8, 96.0);
+    let artist = hide(1, 120.0);
+    let album = hide(2, 110.0);
     let title = (width - dur - folder - artist - album - 12.0).max(100.0);
     LibCols {
         title,
@@ -66,8 +67,9 @@ fn library_header(
     p: &Palette,
     width: f32,
     sort: Option<(u8, bool)>,
+    hidden: u16,
 ) -> Option<u8> {
-    let cols = lib_cols(width);
+    let cols = lib_cols(width, hidden);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
     let painter = ui.painter().clone();
     let font = FontId::proportional(11.5);
@@ -81,6 +83,9 @@ fn library_header(
     let mut clicked = None;
     let mut x = rect.left() + 4.0;
     for (text, w, left, col) in items {
+        if w <= 0.0 {
+            continue;
+        }
         let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
         let resp = ui.interact(r, ui.id().with(("th_lib", col)), Sense::click());
         if resp.clicked() {
@@ -148,8 +153,9 @@ fn library_row(
     playing: bool,
     selected: bool,
     actions: &mut Vec<LibAction>,
+    hidden: u16,
 ) -> LibHit {
-    let cols = lib_cols(width);
+    let cols = lib_cols(width, hidden);
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
     let clicked = resp.clicked();
     let double = resp.double_clicked();
@@ -178,41 +184,49 @@ fn library_row(
     let title_color = if playing { p.accent } else { p.text };
     cell_clipped(painter, rect, x, cols.title, &entry.title, title_color);
     x += cols.title;
-    let artist = if entry.artist.is_empty() { "—" } else { &entry.artist };
-    cell_clipped(
-        painter,
-        rect,
-        x,
-        cols.artist,
-        artist,
-        if entry.artist.is_empty() { p.text_tertiary } else { p.text_secondary },
-    );
+    if cols.artist > 0.0 {
+        let artist = if entry.artist.is_empty() { "—" } else { &entry.artist };
+        cell_clipped(
+            painter,
+            rect,
+            x,
+            cols.artist,
+            artist,
+            if entry.artist.is_empty() { p.text_tertiary } else { p.text_secondary },
+        );
+    }
     x += cols.artist;
-    let album = if entry.album.is_empty() { "—" } else { &entry.album };
-    cell_clipped(
-        painter,
-        rect,
-        x,
-        cols.album,
-        album,
-        if entry.album.is_empty() { p.text_tertiary } else { p.text_secondary },
-    );
+    if cols.album > 0.0 {
+        let album = if entry.album.is_empty() { "—" } else { &entry.album };
+        cell_clipped(
+            painter,
+            rect,
+            x,
+            cols.album,
+            album,
+            if entry.album.is_empty() { p.text_tertiary } else { p.text_secondary },
+        );
+    }
     x += cols.album;
-    let dur = entry
-        .duration
-        .map(fmt_time)
-        .unwrap_or_else(|| "—".to_string());
-    let dur_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.dur, rect.height()));
-    painter.text(
-        dur_rect.center(),
-        Align2::CENTER_CENTER,
-        dur,
-        FontId::proportional(12.0),
-        p.text_secondary,
-    );
+    if cols.dur > 0.0 {
+        let dur = entry
+            .duration
+            .map(fmt_time)
+            .unwrap_or_else(|| "—".to_string());
+        let dur_rect = Rect::from_min_size(pos2(x, rect.top()), vec2(cols.dur, rect.height()));
+        painter.text(
+            dur_rect.center(),
+            Align2::CENTER_CENTER,
+            dur,
+            FontId::proportional(12.0),
+            p.text_secondary,
+        );
+    }
     x += cols.dur;
-    let folder = crate::app::sidebar::folder_display_name(&entry.folder);
-    cell_clipped(painter, rect, x, cols.folder, &folder, p.text_tertiary);
+    if cols.folder > 0.0 {
+        let folder = crate::app::sidebar::folder_display_name(&entry.folder);
+        cell_clipped(painter, rect, x, cols.folder, &folder, p.text_tertiary);
+    }
 
     let path = entry.path.clone();
     resp.context_menu(|ui| {
@@ -265,6 +279,9 @@ impl MusicListApp {
         let mut queue_area = Rect::NOTHING;
         let mut queue_row_rects: Vec<(u64, Rect)> = Vec::new();
         let mut queue_visible_indices: Vec<usize> = Vec::new();
+        // 列显示配置（表格底部统一写回，避免与队列数据的不可变借用冲突）
+        let mut queue_hidden = self.data.settings.queue_hidden_cols;
+        let mut lib_hidden = self.data.settings.lib_hidden_cols;
 
         // ---------- 播放队列卡片 ----------
         ui.horizontal(|ui| {
@@ -299,6 +316,34 @@ impl MusicListApp {
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(12.0);
+                            ui.menu_button(
+                                RichText::new("列").size(11.5).color(p.text_secondary),
+                                |ui| {
+                                    for (bit, label) in [
+                                        (1u16, "艺术家"),
+                                        (2, "专辑"),
+                                        (4, "时长"),
+                                        (8, "音量"),
+                                        (16, "循环"),
+                                    ] {
+                                        let mut vis = queue_hidden & bit == 0;
+                                        if ui.checkbox(&mut vis, label).changed() {
+                                            if vis {
+                                                queue_hidden &= !bit;
+                                            } else {
+                                                queue_hidden |= bit;
+                                            }
+                                        }
+                                    }
+                                    ui.separator();
+                                    if ui.button("显示全部列").clicked() {
+                                        queue_hidden = 0;
+                                        ui.close_menu();
+                                    }
+                                },
+                            )
+                            .response
+                            .on_hover_text("选择要显示的表格列");
                             if btn_small(ui, "清空队列", &p).clicked() {
                                 head_actions.push(QueueHeadAction::Clear);
                             }
@@ -351,7 +396,8 @@ impl MusicListApp {
                     let mut hdr_click: Option<u8> = None;
                     ui.horizontal(|ui| {
                         ui.add_space(10.0);
-                        hdr_click = track_table_header_player(ui, &p, inner_w, self.queue_sort);
+                        hdr_click =
+                            track_table_header_player(ui, &p, inner_w, self.queue_sort, queue_hidden);
                     });
                     if let Some(col) = hdr_click {
                         self.queue_sort = toggle_sort(self.queue_sort, col);
@@ -454,6 +500,7 @@ impl MusicListApp {
                                             paused,
                                             selected,
                                             &mut row_actions,
+                                            queue_hidden,
                                         );
                                         queue_row_rects.push((item.id, hit.rect));
                                         if hit.clicked {
@@ -572,6 +619,33 @@ impl MusicListApp {
                         }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(12.0);
+                            ui.menu_button(
+                                RichText::new("列").size(11.5).color(p.text_secondary),
+                                |ui| {
+                                    for (bit, label) in [
+                                        (1u16, "艺术家"),
+                                        (2, "专辑"),
+                                        (4, "时长"),
+                                        (8, "文件夹"),
+                                    ] {
+                                        let mut vis = lib_hidden & bit == 0;
+                                        if ui.checkbox(&mut vis, label).changed() {
+                                            if vis {
+                                                lib_hidden &= !bit;
+                                            } else {
+                                                lib_hidden |= bit;
+                                            }
+                                        }
+                                    }
+                                    ui.separator();
+                                    if ui.button("显示全部列").clicked() {
+                                        lib_hidden = 0;
+                                        ui.close_menu();
+                                    }
+                                },
+                            )
+                            .response
+                            .on_hover_text("选择要显示的表格列");
                             if btn(ui, "立即播放", &p).clicked() {
                                 lib_head.push("play_selected");
                             }
@@ -592,7 +666,7 @@ impl MusicListApp {
                     let mut lib_hdr_click: Option<u8> = None;
                     ui.horizontal(|ui| {
                         ui.add_space(10.0);
-                        lib_hdr_click = library_header(ui, &p, inner_w, self.library_sort);
+                        lib_hdr_click = library_header(ui, &p, inner_w, self.library_sort, lib_hidden);
                     });
                     if let Some(col) = lib_hdr_click {
                         self.library_sort = toggle_sort(self.library_sort, col);
@@ -690,6 +764,7 @@ impl MusicListApp {
                                             is_playing,
                                             selected,
                                             &mut lib_actions,
+                                            lib_hidden,
                                         );
                                         if hit.clicked {
                                             lib_actions.push(LibAction::Select(entry.path.clone()));
@@ -726,6 +801,15 @@ impl MusicListApp {
         }
         self.apply_queue_row_actions(row_actions);
         self.apply_lib_actions(lib_actions, lib_head);
+        // 列显示配置写回（仅在变化时）
+        if queue_hidden != self.data.settings.queue_hidden_cols {
+            self.data.settings.queue_hidden_cols = queue_hidden;
+            self.mark_dirty();
+        }
+        if lib_hidden != self.data.settings.lib_hidden_cols {
+            self.data.settings.lib_hidden_cols = lib_hidden;
+            self.mark_dirty();
+        }
     }
 
     fn apply_queue_head_action(&mut self, action: QueueHeadAction) {
