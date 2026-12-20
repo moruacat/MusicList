@@ -360,7 +360,7 @@ impl MusicListApp {
         let loop_none = items.iter().all(|t| !t.loop_track);
         ui.horizontal(|ui| {
             let mut lv = loop_all;
-            if toggle(ui, &mut lv, "循环", p).changed() {
+            if toggle(ui, &mut lv, &tr("循环"), p).changed() {
                 set_loop = Some(lv);
             }
             if !loop_all && !loop_none {
@@ -384,7 +384,7 @@ impl MusicListApp {
         });
         ui.horizontal_wrapped(|ui| {
             for m in AutoNextMode::ALL {
-                if btn_small(ui, &trf("全部{}", &[&m.label()]), p)
+                if btn_small(ui, &trf(&tr("全部{}"), &[&m.label()]), p)
                     .on_hover_text(m.hint())
                     .clicked()
                 {
@@ -808,7 +808,7 @@ impl MusicListApp {
             });
             ui.add_space(4.0);
             let mut has_end = item.end_time.is_some();
-            if toggle(ui, &mut has_end, "在指定时间结束", &p).changed() {
+            if toggle(ui, &mut has_end, &tr("在指定时间结束"), &p).changed() {
                 item.end_time = if has_end {
                     let d = if dur > 0.0 { dur } else { item.start_time + 60.0 };
                     Some(d.max(item.start_time + 0.1))
@@ -1034,7 +1034,7 @@ impl MusicListApp {
             if tab == 1 {
             section_title(ui, &p, "均衡器（10 段）");
             ui.horizontal(|ui| {
-                if toggle(ui, &mut item.eq.enabled, "启用", &p).changed() {
+                if toggle(ui, &mut item.eq.enabled, &tr("启用"), &p).changed() {
                     dirty = true;
                 }
                 egui::ComboBox::from_id_salt("eq_preset")
@@ -1750,7 +1750,7 @@ impl MusicListApp {
                                 item.repeat_count = rep.clamp(1, 99) as u32;
                                 dirty = true;
                             }
-                            if toggle(ui, &mut item.loop_track, "循环", &p).changed() {
+                            if toggle(ui, &mut item.loop_track, &tr("循环"), &p).changed() {
                                 if is_sfx {
                                     // 音效板：旧「循环」开关与 cue 触发模式保持同步
                                     if item.loop_track {
@@ -1805,7 +1805,7 @@ impl MusicListApp {
                             }
                         });
                         let mut has_end = item.end_time.is_some();
-                        if toggle(ui, &mut has_end, "指定结束点", &p).changed() {
+                        if toggle(ui, &mut has_end, &tr("指定结束点"), &p).changed() {
                             item.end_time = if has_end {
                                 let d = if dur > 0.0 { dur } else { item.start_time + 60.0 };
                                 Some(d.max(item.start_time + 0.1))
@@ -1993,7 +1993,7 @@ impl MusicListApp {
                                     .strong()
                                     .color(p.text_secondary),
                             );
-                            if toggle(ui, &mut item.eq.enabled, "启用", &p).changed() {
+                            if toggle(ui, &mut item.eq.enabled, &tr("启用"), &p).changed() {
                                 dirty = true;
                             }
                             egui::ComboBox::from_id_salt("eq_preset_bottom")

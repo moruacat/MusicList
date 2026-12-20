@@ -315,8 +315,8 @@ impl MusicListApp {
             empty_state(
                 ui,
                 Icon::Sfx,
-                "音效板",
-                "选择或创建一个节目后，这里会显示该节目的音效板",
+                &tr("音效板"),
+                &tr("选择或创建一个节目后，这里会显示该节目的音效板"),
                 &p,
             );
             return;
@@ -1307,7 +1307,7 @@ impl MusicListApp {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         ui.set_width((ui.available_width() - 12.0).max(200.0));
                         // 自动压制（限幅）
-                        if toggle(ui, &mut lim_enabled, "自动压制（音量过大时限制）", &p)
+                        if toggle(ui, &mut lim_enabled, &tr("自动压制（音量过大时限制）"), &p)
                             .on_hover_text(&tr("输出峰值超过阈值时自动压低，避免爆音与削波"))
                             .changed()
                         {
@@ -1328,7 +1328,7 @@ impl MusicListApp {
                             }
                         });
                         // 音效压低音乐（闪避）
-                        if toggle(ui, &mut duck_enabled, "播放音效时压低音乐", &p)
+                        if toggle(ui, &mut duck_enabled, &tr("播放音效时压低音乐"), &p)
                             .on_hover_text(&tr("音效响起时自动降低音乐通道音量，音效结束后恢复；手动闪避按钮与左右 Alt 的触发方式可在设置中调整"))
                             .changed()
                         {
@@ -1368,7 +1368,7 @@ impl MusicListApp {
                                     .strong()
                                     .color(p.text_secondary),
                             );
-                            if toggle(ui, &mut eq.enabled, "启用", &p).changed() {
+                            if toggle(ui, &mut eq.enabled, &tr("启用"), &p).changed() {
                                 eq_changed = true;
                             }
                             egui::ComboBox::from_id_salt("project_master_eq_preset")

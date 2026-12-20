@@ -143,10 +143,6 @@ pub fn reload(code: &str) -> Result<usize, String> {
     if let Ok(t) = std::fs::read_to_string(&user_path) { text = Some(t); }
     let text = text.ok_or_else(|| format!("未找到语言：{code}"))?;
     let lf = parse_locale(&text)?;
-    if std::env::var("MUSICLIST_DEBUG_I18N").is_ok() {
-        eprintln!("[i18n] reload code={code} count={} sample={:?}", lf.translations.len(),
-            lf.translations.get("标题"));
-    }
     *dict().lock().map_err(|e| e.to_string())? = lf.translations.clone();
     *lang_cell().lock().map_err(|e| e.to_string())? = code;
     Ok(lf.translations.len())

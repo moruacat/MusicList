@@ -150,7 +150,7 @@ fn group_header_row(
     );
     let cb = ui
         .scope_builder(egui::UiBuilder::new().max_rect(cb_rect), |ui| {
-            toggle(ui, &mut auto, "组内自动下一首", p)
+            toggle(ui, &mut auto, &tr("组内自动下一首"), p)
         })
         .inner;
     if cb.changed() {
@@ -215,8 +215,8 @@ impl MusicListApp {
                 empty_state(
                     ui,
                     Icon::Folder,
-                    "还没有项目",
-                    "新建项目时需要选择存储位置：引用模式（单个项目文件，引用原音频）或复制模式（项目文件夹，复制音频）",
+                    &tr("还没有项目"),
+                    &tr("新建项目时需要选择存储位置：引用模式（单个项目文件，引用原音频）或复制模式（项目文件夹，复制音频）"),
                     &p,
                 );
                 if btn_primary(ui, &tr("＋ 新建项目"), &p).clicked() {
@@ -322,7 +322,7 @@ impl MusicListApp {
                             ui.add_space(4.0);
                             // 音乐列表级：自动下一组（组结束后是否自动进入下一组）
                             let mut list_auto = program.auto_next_group;
-                            if toggle(ui, &mut list_auto, "自动下一组", &p)
+                            if toggle(ui, &mut list_auto, &tr("自动下一组"), &p)
                                 .on_hover_text(&tr("音乐列表级开关：音乐组结束后是否自动进入下一组；不在组内的歌曲由「清空列表」下方的「自动下一首」控制"))
                                 .changed()
                             {
@@ -383,7 +383,7 @@ impl MusicListApp {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.add_space(10.0);
                                 let mut auto_tracks = program.auto_next_tracks;
-                                if toggle(ui, &mut auto_tracks, "自动下一首", &p)
+                                if toggle(ui, &mut auto_tracks, &tr("自动下一首"), &p)
                                     .on_hover_text(&tr("不在音乐组内的歌曲播完后是否自动播放下一首"))
                                     .changed()
                                 {

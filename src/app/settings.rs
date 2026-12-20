@@ -312,12 +312,12 @@ impl MusicListApp {
                 ui.add_space(6.0);
                 // 过渡动画（P3-M12）
                 setting_row(ui, &p, "过渡动画", |ui| {
-                    if toggle(ui, &mut self.data.settings.animation_enabled, "启用界面过渡动画", &p).changed() {
+                    if toggle(ui, &mut self.data.settings.animation_enabled, &tr("启用界面过渡动画"), &p).changed() {
                         self.mark_dirty();
                     }
                 });
                 setting_row(ui, &p, "减少动态效果", |ui| {
-                    if toggle(ui, &mut self.data.settings.reduced_motion, "无障碍/低性能：动画立即完成", &p).changed() {
+                    if toggle(ui, &mut self.data.settings.reduced_motion, &tr("无障碍/低性能：动画立即完成"), &p).changed() {
                         self.mark_dirty();
                     }
                 });
@@ -868,7 +868,7 @@ impl MusicListApp {
                 ui.label(RichText::new(tr("vMix GT 字幕")).size(13.0).strong().color(p.text));
                 ui.add_space(6.0);
                 setting_row(ui, &p, "启用推送", |ui| {
-                    if toggle(ui, &mut self.data.settings.vmix.enabled, "播放时推送字幕到 vMix GT", &p).changed() {
+                    if toggle(ui, &mut self.data.settings.vmix.enabled, &tr("播放时推送字幕到 vMix GT"), &p).changed() {
                         // 指纹变化会在下一帧自动重建推送器
                     }
                 });
@@ -905,10 +905,10 @@ impl MusicListApp {
                     );
                 });
                 setting_row(ui, &p, "使用 TCP", |ui| {
-                    toggle(ui, &mut self.data.settings.vmix.use_tcp, "用 TCP API 替代 HTTP（默认 8089）", &p);
+                    toggle(ui, &mut self.data.settings.vmix.use_tcp, &tr("用 TCP API 替代 HTTP（默认 8089）"), &p);
                 });
                 setting_row(ui, &p, "停止时清空", |ui| {
-                    toggle(ui, &mut self.data.settings.vmix.clear_on_stop, "停止播放时清空两个字幕字段", &p);
+                    toggle(ui, &mut self.data.settings.vmix.clear_on_stop, &tr("停止播放时清空两个字幕字段"), &p);
                 });
                 setting_row(ui, &p, "最近推送", |ui| {
                     let st = self.vmix_sender.status();
@@ -1007,7 +1007,7 @@ impl MusicListApp {
                 }
                 ui.add_space(6.0);
                 setting_row(ui, &p, "自动保存", |ui| {
-                    if toggle(ui, &mut self.data.settings.auto_save, "修改后自动保存", &p).changed() {
+                    if toggle(ui, &mut self.data.settings.auto_save, &tr("修改后自动保存"), &p).changed() {
                         self.mark_dirty();
                     }
                 });
@@ -1179,7 +1179,7 @@ impl MusicListApp {
                 let cat_name = SETTINGS_CATEGORIES[cat as usize].0;
                 ui.horizontal(|ui| {
                     if !reset_confirm {
-                        if btn_small(ui, &format!("重置「{cat_name}」本页设置"), &p).clicked() {
+                        if btn_small(ui, &trf("重置「{cat_name}」本页设置", &[&cat_name]), &p).clicked() {
                             reset_confirm = true;
                         }
                     } else {

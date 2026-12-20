@@ -377,7 +377,8 @@ pub fn ui_lyrics_bar(
             );
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if btn_small(ui, if visible { "隐藏" } else { "显示" }, p).clicked() {
+            let toggle_label = if visible { tr("隐藏") } else { tr("显示") };
+            if btn_small(ui, &toggle_label, p).clicked() {
                 toggle_clicked = true;
             }
             if btn_small(ui, &tr("编辑歌词…"), p).clicked() {

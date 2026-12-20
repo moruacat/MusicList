@@ -37,6 +37,11 @@
   - 窄窗口折叠：设置窗口内容宽 < 640px 时左侧导航折叠为 52px 图标条（展开按钮 + 分类首字 + tooltip 全名），`MUSICLIST_MIN_SIZE` 钩子可覆盖最小窗口尺寸以回归验证。
   - 验证：75 项测试全过、build 无警告；真机截图确认字体更清晰、真粗体标题、重置按钮、窄窗口折叠条。
 
+- **完全本地化架构重写（v0.5 本地化批）**：用户要求"加语言无需改代码、语言名写在 JSON 里"。新增 `build.rs` 自动扫描 `locales/*.json` 并 `include_str!` 编译进二进制；JSON 新格式带 `languageName`/`englishName`/`code`/`translations`；`Language` 从枚举改 String code（兼容旧 ZhCN/EnUS）；`i18n.rs` 重写为动态发现（内置 + 数据目录 JSON 并集）、`available_languages()`/`trf()`（带占位符按序替换）；设置页语言下拉从元数据动态生成；命令面板分类/标题、表头、空状态、混音器标签等全部 `tr()` 化。
+  - 翻译：zh-CN/en-US 各 627 key，英文全翻译（0 空）；真机截图确认英文界面（Project/Soundboard/Music/SFX/Master/Auto Limiter/Duck Music/Performance Lock 等）。
+  - 加语言方法：在 locales/ 放一个带 languageName/code/translations 的 JSON，重新编译即可；数据目录同名 JSON 可覆盖/新增且热加载。
+  - 验证：81 项测试全过、JSON 合法、英文界面截图核对。
+
 - **BUG 修复（v0.5 打磨批）**：歌词打点空白字符无需单独敲键（`LyricLine.char_is_blank` + `skip_blanks_forward`，空白字继承相邻字时间、光标自动跳过）；属性面板歌词列表与编辑器画布在播放/打点推进时自动滚动到当前行（`scroll_to_rect`，仅当当前行滚出可视区时触发，不打断手动滚动）。新增 2 项空白跳过测试，79 项全过；真机截图确认 12 行歌词播放到第 9 行时列表自动跟随高亮。
 
 - **进展（v0.5 第三十二批 / P3-M12：动画基础与减少动态效果）**：

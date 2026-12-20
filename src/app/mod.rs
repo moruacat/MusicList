@@ -4967,7 +4967,8 @@ impl MusicListApp {
                 }
                 // 演出锁：一键锁定编辑，仅保留播放 / 音效 / 闪避
                 let locked = self.data.settings.performance_lock;
-                if btn_small(ui, if locked { "已锁定" } else { "演出锁" }, &p)
+                let lock_label = if locked { tr("已锁定") } else { tr("演出锁") };
+                if btn_small(ui, &lock_label, &p)
                     .on_hover_text(if locked {
                         "演出锁已开启：曲目、节目与音效的编辑已禁用，点击可解锁"
                     } else {
@@ -4994,7 +4995,7 @@ impl MusicListApp {
                 }
                 // 缺失文件：有曲目路径不存在时提示，点击打开重链弹窗
                 if missing_n > 0
-                    && btn_small(ui, &format!("缺失 {missing_n} 个文件"), &p)
+                    && btn_small(ui, &i18n::trf("缺失 {missing_n} 个文件", &[&missing_n]), &p)
                         .on_hover_text(&tr("有曲目文件路径不存在，点击打开缺失文件重链"))
                         .clicked()
                 {
@@ -5315,7 +5316,7 @@ impl MusicListApp {
                     if mixer_strip(
                         ui,
                         &p,
-                        "音乐",
+                        &tr("音乐"),
                         &mut music,
                         self.meter_music,
                         self.meter_music_peak,
@@ -5335,7 +5336,7 @@ impl MusicListApp {
                     if mixer_strip(
                         ui,
                         &p,
-                        "音效",
+                        &tr("音效"),
                         &mut sfx,
                         self.meter_sfx,
                         self.meter_sfx_peak,
@@ -5354,7 +5355,7 @@ impl MusicListApp {
                     if mixer_strip(
                         ui,
                         &p,
-                        "总输出",
+                        &tr("总输出"),
                         &mut master,
                         self.meter_l.max(self.meter_r),
                         self.meter_peak,
@@ -5757,7 +5758,7 @@ impl MusicListApp {
                         // 播放
                         ui.label(RichText::new(tr("播放")).size(12.0).strong().color(p.accent));
                         ui.add_space(3.0);
-                        if toggle(ui, &mut group.auto_next, "组内自动下一首", &p)
+                        if toggle(ui, &mut group.auto_next, &tr("组内自动下一首"), &p)
                             .on_hover_text(&tr("开启后组内曲目播完自动播放组内下一首"))
                             .changed()
                         {
@@ -5823,11 +5824,11 @@ impl MusicListApp {
                             }
                         });
                         ui.horizontal(|ui| {
-                            if toggle(ui, &mut group.muted, "静音 (M)", &p).changed() {
+                            if toggle(ui, &mut group.muted, &tr("静音 (M)"), &p).changed() {
                                 changed = true;
                                 audio_changed = true;
                             }
-                            if toggle(ui, &mut group.solo, "独奏 (S)", &p).changed() {
+                            if toggle(ui, &mut group.solo, &tr("独奏 (S)"), &p).changed() {
                                 changed = true;
                                 audio_changed = true;
                             }
@@ -5867,7 +5868,7 @@ impl MusicListApp {
                                     });
                             });
                         });
-                        if toggle(ui, &mut group.eq.enabled, "启用组均衡器", &p).changed() {
+                        if toggle(ui, &mut group.eq.enabled, &tr("启用组均衡器"), &p).changed() {
                             changed = true;
                             audio_changed = true;
                         }
@@ -6284,7 +6285,7 @@ impl MusicListApp {
                             auto_search = true;
                         }
                         if found_count > 0
-                            && btn_small(ui, &format!("应用全部找到项（{found_count}）"), &p).clicked()
+                            && btn_small(ui, &i18n::trf("应用全部找到项（{found_count}）", &[&found_count]), &p).clicked()
                         {
                             apply_all = true;
                         }

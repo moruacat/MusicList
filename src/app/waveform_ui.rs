@@ -772,7 +772,8 @@ impl MusicListApp {
 
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if btn_primary(ui, if playing { "暂停" } else { "播放" }, &p).clicked() {
+                    let play_label = if playing { tr("暂停") } else { tr("播放") };
+                    if btn_primary(ui, &play_label, &p).clicked() {
                         toggle_play = true;
                     }
                     if btn(ui, &tr("起点 → 播放头  ["), &p).clicked() {

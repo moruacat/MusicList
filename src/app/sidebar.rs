@@ -301,10 +301,10 @@ impl MusicListApp {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let w = ui.available_width() - 8.0;
                     let bw = ((w - 6.0) / 2.0).max(60.0);
-                    if side_wide_button(ui, &p, egui::vec2(bw, 28.0), Icon::Plus, "新建项目", true) {
+                    if side_wide_button(ui, &p, egui::vec2(bw, 28.0), Icon::Plus, &tr("新建项目"), true) {
                         actions.push(SideAction::NewProject);
                     }
-                    if side_wide_button(ui, &p, egui::vec2(bw, 28.0), Icon::Folder, "打开项目", false) {
+                    if side_wide_button(ui, &p, egui::vec2(bw, 28.0), Icon::Folder, &tr("打开项目"), false) {
                         actions.push(SideAction::OpenProject);
                     }
                 });
