@@ -663,6 +663,91 @@ impl MusicListApp {
                 });
                 ui.add_space(6.0);
 
+                // vMix GT 字幕推送（P3-M10）
+                ui.label(RichText::new(tr("vMix GT 字幕")).size(13.0).strong().color(p.text));
+                ui.add_space(6.0);
+                setting_row(ui, &p, "启用推送", |ui| {
+                    if toggle(ui, &mut self.data.settings.vmix.enabled, "播放时推送字幕到 vMix GT", &p).changed() {
+                        // 指纹变化会在下一帧自动重建推送器
+                    }
+                });
+                setting_row(ui, &p, "主机", |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.data.settings.vmix.host)
+                            .desired_width(160.0)
+                            .font(egui::TextStyle::Body),
+                    );
+                    let mut port = self.data.settings.vmix.port as i32;
+                    if ui.add(egui::DragValue::new(&mut port).range(1..=65535).prefix(":")).changed() {
+                        self.data.settings.vmix.port = port as u16;
+                    }
+                });
+                setting_row(ui, &p, "GT Title Input", |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.data.settings.vmix.input)
+                            .desired_width(200.0)
+                            .font(egui::TextStyle::Body),
+                    );
+                });
+                setting_row(ui, &p, "播放字段", |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.data.settings.vmix.now_field)
+                            .desired_width(120.0)
+                            .font(egui::TextStyle::Body),
+                    );
+                });
+                setting_row(ui, &p, "歌名字段", |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.data.settings.vmix.lyric_field)
+                            .desired_width(120.0)
+                            .font(egui::TextStyle::Body),
+                    );
+                });
+                setting_row(ui, &p, "使用 TCP", |ui| {
+                    toggle(ui, &mut self.data.settings.vmix.use_tcp, "用 TCP API 替代 HTTP（默认 8089）", &p);
+                });
+                setting_row(ui, &p, "停止时清空", |ui| {
+                    toggle(ui, &mut self.data.settings.vmix.clear_on_stop, "停止播放时清空两个字幕字段", &p);
+                });
+                setting_row(ui, &p, "最近推送", |ui| {
+                    let st = self.vmix_sender.status();
+                    if st.sent_count == 0 && st.last_message.is_empty() {
+                        ui.label(RichText::new("尚未推送").size(11.0).color(p.text_tertiary));
+                    } else {
+                        let color = if st.last_ok { p.success } else { p.danger };
+                        ui.label(
+                            RichText::new(format!("{} 次 · {}", st.sent_count, st.last_message))
+                                .size(11.0)
+                                .color(color),
+                        );
+                    }
+                });
+                setting_row(ui, &p, "连接测试", |ui| {
+                    if btn(ui, "测试连接", &p).clicked() {
+                        let cfg = self.data.settings.vmix.clone();
+                        let cell = self.vmix_test_result.clone();
+                        if let Ok(mut g) = cell.lock() { *g = None; }
+                        std::thread::spawn(move || {
+                            let result = crate::app::vmix::test_connection(&cfg)
+                                .map(|_| "连接成功，已发送测试文本".to_string());
+                            if let Ok(mut g) = cell.lock() { *g = Some(result); }
+                        });
+                    }
+                    if let Ok(cell) = self.vmix_test_result.lock() {
+                        if let Some(result) = cell.as_ref() {
+                            match result {
+                                Ok(msg) => {
+                                    ui.label(RichText::new(msg.clone()).size(11.0).color(p.success));
+                                }
+                                Err(e) => {
+                                    ui.label(RichText::new(format!("失败：{e}")).size(11.0).color(p.danger));
+                                }
+                            }
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+
                 // 数据
                 ui.label(RichText::new(tr("数据")).size(13.0).strong().color(p.text));
                 ui.add_space(6.0);

@@ -1317,6 +1317,51 @@ pub struct AppSettings {
     /// 歌词条是否启用逐字高亮
     #[serde(default = "default_true")]
     pub lyrics_karaoke: bool,
+    /// vMix GT 字幕推送配置（P3-M10）
+    #[serde(default)]
+    pub vmix: VmixConfig,
+}
+
+/// vMix GT 字幕推送配置
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct VmixConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_vmix_host")]
+    pub host: String,
+    #[serde(default = "default_vmix_port")]
+    pub port: u16,
+    #[serde(default = "default_vmix_input")]
+    pub input: String,
+    #[serde(default = "default_vmix_now_field")]
+    pub now_field: String,
+    #[serde(default = "default_vmix_lyric_field")]
+    pub lyric_field: String,
+    #[serde(default)]
+    pub use_tcp: bool,
+    #[serde(default = "default_true")]
+    pub clear_on_stop: bool,
+}
+
+fn default_vmix_host() -> String { "127.0.0.1".into() }
+fn default_vmix_port() -> u16 { 8088 }
+fn default_vmix_input() -> String { "GT Title".into() }
+fn default_vmix_now_field() -> String { "NowPlaying".into() }
+fn default_vmix_lyric_field() -> String { "Lyric".into() }
+
+impl Default for VmixConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: default_vmix_host(),
+            port: default_vmix_port(),
+            input: default_vmix_input(),
+            now_field: default_vmix_now_field(),
+            lyric_field: default_vmix_lyric_field(),
+            use_tcp: false,
+            clear_on_stop: true,
+        }
+    }
 }
 
 fn default_props_width() -> f32 {
@@ -1437,6 +1482,7 @@ impl Default for AppSettings {
             props_collapsed: false,
             lyrics_panel_visible: true,
             lyrics_karaoke: true,
+            vmix: VmixConfig::default(),
         }
     }
 }

@@ -2,6 +2,7 @@ pub mod home;
 pub mod i18n;
 pub mod lyrics;
 pub mod lyrics_ui;
+pub mod vmix;
 pub mod commands;
 pub mod diag_log;
 #[allow(dead_code)]
@@ -422,6 +423,15 @@ pub struct MusicListApp {
     pub inline_wave: Option<props::InlineWave>,
     /// 歌词编辑器会话（P3-M9）
     pub lyric_editor: Option<lyrics_ui::LyricEditorState>,
+    /// vMix GT 字幕推送器（P3-M10）
+    pub vmix_sender: vmix::VmixSender,
+    /// vMix 配置指纹（检测设置变更重建推送器）
+    vmix_fingerprint: String,
+    /// 上次推送的播放标题/歌词（去抖，仅变化时推送）
+    vmix_last_now: String,
+    vmix_last_lyric: String,
+    /// vMix 测试连接结果（后台线程写入，UI 非阻塞读取）
+    pub vmix_test_result: std::sync::Arc<std::sync::Mutex<Option<Result<String, String>>>>,
     /// 播放器表格视图排序：列索引 + 是否升序（不修改数据）
     pub queue_sort: Option<(u8, bool)>,
     pub library_sort: Option<(u8, bool)>,
@@ -511,6 +521,8 @@ impl MusicListApp {
         let sys_pid = Pid::from_u32(std::process::id());
         sys.refresh_process(sys_pid);
         let mem_bytes = sys.process(sys_pid).map(|p| p.memory()).unwrap_or(0);
+        let vmix_sender = vmix::VmixSender::new(&data.settings.vmix);
+        let vmix_fingerprint = vmix::VmixSender::fingerprint(&data.settings.vmix);
         let mut app = Self {
             data,
             mode,
@@ -638,6 +650,11 @@ impl MusicListApp {
             missing_checked: Instant::now(),
             inline_wave: None,
             lyric_editor: None,
+            vmix_sender,
+            vmix_fingerprint,
+            vmix_last_now: String::new(),
+            vmix_last_lyric: String::new(),
+            vmix_test_result: std::sync::Arc::new(std::sync::Mutex::new(None)),
             queue_sort: None,
             library_sort: None,
             jump_value: 0.0,
@@ -3033,6 +3050,49 @@ impl MusicListApp {
             line: lyrics::current_line(&item.lyrics, pos, item.lyrics_offset_ms),
         };
         Some((item.lyrics.clone(), state, pos, item.lyrics_offset_ms))
+    }
+
+    /// vMix GT 字幕推送（P3-M10）：配置变更重建推送器，仅在文本变化时推送。
+    fn push_vmix(&mut self) {
+        let fp = vmix::VmixSender::fingerprint(&self.data.settings.vmix);
+        if fp != self.vmix_fingerprint {
+            self.vmix_sender = vmix::VmixSender::new(&self.data.settings.vmix);
+            self.vmix_fingerprint = fp;
+            self.vmix_last_now.clear();
+            self.vmix_last_lyric.clear();
+        }
+        let cfg = self.data.settings.vmix.clone();
+        if !cfg.enabled {
+            return;
+        }
+        let now_title = self.controller.now.as_ref().map(|n| {
+            let artist = self.data.find_track(n.item_id).map(|t| t.artist.clone()).unwrap_or_default();
+            if artist.is_empty() { n.title.clone() } else { format!("{} - {}", n.title, artist) }
+        }).unwrap_or_default();
+        let has_music = self.controller.now.is_some() && self.music_status.is_some();
+
+        // 当前播放字段
+        if now_title != self.vmix_last_now {
+            if has_music || cfg.clear_on_stop {
+                self.vmix_sender.send(&cfg.now_field, &now_title);
+            }
+            self.vmix_last_now = now_title.clone();
+        }
+
+        // 歌词字段：当前句，仅文本变化时推送
+        let lyric_text = if has_music {
+            self.current_lyrics().and_then(|(lines, state, _, _)| {
+                state.line.and_then(|i| lines.get(i)).map(|l| l.text.clone())
+            }).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if lyric_text != self.vmix_last_lyric {
+            if has_music || cfg.clear_on_stop {
+                self.vmix_sender.send(&cfg.lyric_field, &lyric_text);
+            }
+            self.vmix_last_lyric = lyric_text.clone();
+        }
     }
 
     /// 绘制歌词编辑器弹窗
@@ -8060,6 +8120,7 @@ impl App for MusicListApp {
             self.handle_shortcuts(ctx);
         }
         self.poll_engine();
+        self.push_vmix();
         self.handle_remote_commands();
         self.poll_background();
         // 缺失文件检测：每 5 秒节流刷新（文件可能被移动或磁盘重新连接）

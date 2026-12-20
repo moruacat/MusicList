@@ -329,6 +329,11 @@ TrackItem.lyrics: Vec<LyricLine>
 **验收**
 - 开启后播放/切歌/歌词行进时，vMix GT 对应字段同步变化；关闭或 vMix 不可达时界面无卡顿并给出状态提示。
 
+- **进展（v0.5 第二十四批 / P3-M10：vMix GT 字幕集成）**：
+  - 新增 `app/vmix.rs`：`VmixSender`（后台线程 + 无界通道，worker 按字段去重只保留每个字段最新值，合并高频更新）、`VmixConfig` 指纹检测重建、`url_encode` percent 编码、`set_text_path` 构造 HTTP GET SetText、`send_set_text`（TcpStream 2 秒超时，HTTP 200/201 校验，TCP API 备选）、`test_connection`。
+  - `AppSettings.vmix = VmixConfig`（serde default：关闭、127.0.0.1:8088、GT Title、NowPlaying/Lyric、HTTP、停止清空）；App 接入 `push_vmix`（播放标题按艺术家拼接、歌词当前句，仅文本变化时推送、停止按配置清空、指纹变化重建推送器）；设置页新增 vMix 配置区（启用/主机/端口/Input/字段名/TCP/停止清空/最近推送状态/测试连接后台线程非阻塞）。
+  - 验证：68 项单元测试全过（新增 url 编码/路径/禁用推送器测试）；mock HTTP 服务集成验证——播放后 `NowPlaying=测试歌曲`、`Lyric=第一行歌词` 均推送，4.2s 歌词行进推送 `Lyric=第二行歌词`，无重复刷屏；i18n 中英补 2 个 key。
+
 ### 4.5.3 丝滑过渡动画
 **目标**：在不影响音频与操作响应的前提下，为界面状态变化增加统一、克制的过渡动画。
 
