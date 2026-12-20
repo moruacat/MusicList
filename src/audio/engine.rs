@@ -806,7 +806,7 @@ impl AudioEngine {
 
     pub fn stop_all_sfx(&self) {
         let mut mixer = self.inner.mixer.lock().unwrap();
-        let drained: Vec<TrackRuntime> = mixer.sfx.drain(..).collect();
+        let drained: Vec<TrackRuntime> = std::mem::take(&mut mixer.sfx);
         for t in drained {
             t.stop_fade.store(true, Ordering::Relaxed);
             mixer.dying.push(t);

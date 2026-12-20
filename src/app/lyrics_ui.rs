@@ -571,13 +571,7 @@ pub fn ui_lyrics_editor(
                                 CornerRadius::same(3),
                                 p.selection,
                             );
-                        } else if is_cursor {
-                            ui.painter().rect_filled(
-                                rect,
-                                CornerRadius::same(3),
-                                p.hover,
-                            );
-                        } else if resp.hovered() {
+                        } else if is_cursor || resp.hovered() {
                             ui.painter().rect_filled(
                                 rect,
                                 CornerRadius::same(3),

@@ -131,13 +131,13 @@ pub fn format_text(
     let _ = writeln!(out, "==================");
     let _ = writeln!(out, "版本: {app_version}");
     let _ = writeln!(out, "生成时间 (UTC): {generated_at}");
-    let _ = writeln!(out, "");
+    let _ = writeln!(out);
     for sec in sections {
         let _ = writeln!(out, "[{}]", sec.title);
         for line in &sec.lines {
             let _ = writeln!(out, "  {line}");
         }
-        let _ = writeln!(out, "");
+        let _ = writeln!(out);
     }
     let _ = writeln!(out, "[日志]");
     if logs.is_empty() {

@@ -372,7 +372,7 @@ impl PlaybackController {
             0
         };
         // 交叉淡化：给新轨设置淡入；gapless 时 0 秒淡入（无缝）
-        let fade = if cross > 0.0 { Some(cross as f32) } else { Some(0.0) };
+        let fade = if cross > 0.0 { Some(cross) } else { Some(0.0) };
         let Some(next) = data.player.queue.get(next_idx) else { return };
         let eff = apply_replay_gain(data, next);
         if let Ok(()) = engine.play_music_fade(&eff, fade) {

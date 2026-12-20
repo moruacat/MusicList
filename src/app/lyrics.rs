@@ -41,7 +41,7 @@ pub struct MlrcDoc {
 fn parse_timestamp_inner(s: &str) -> Option<f64> {
     let s = s.trim();
     // 允许 mm:ss.xx 或 mm:ss:xx（部分 LRC 用冒号分隔百分秒）
-    let mut parts = s.split(|c| c == ':' || c == '.');
+    let mut parts = s.split([':', '.']);
     let mm: f64 = parts.next()?.trim().parse().ok()?;
     let ss: f64 = parts.next()?.trim().parse().ok()?;
     let frac = match parts.next() {
@@ -224,8 +224,8 @@ pub fn validate_with_duration(lines: &[LyricLine], duration: Option<f64>) -> Vec
     let mut last = -1.0;
     for (i, line) in lines.iter().enumerate() {
         let n = i + 1;
-        if !(line.time >= 0.0) {
-            issues.push(format!("第 {n} 行时间为负数"));
+        if line.time < 0.0 || !line.time.is_finite() {
+            issues.push(format!("第 {n} 行时间无效"));
         }
         if line.time < last - 1e-6 {
             issues.push(format!("第 {n} 行时间早于上一行"));

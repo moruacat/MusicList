@@ -461,7 +461,7 @@ pub fn render_track(
         io.cur_gain = 0.0;
         io.pause_env = if rt.paused.load(Ordering::Relaxed) { 0.0 } else { 1.0 };
         io.fadeout_pos = 0;
-        io.fadeout_total = ((rt.fadeout_sec.load(Ordering::Relaxed) as f32) * rate as f32) as u64;
+        io.fadeout_total = ((rt.fadeout_sec.load(Ordering::Relaxed) as f32) * rate) as u64;
         io.reset_dsp = false;
     }
 

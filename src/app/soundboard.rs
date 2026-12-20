@@ -119,9 +119,7 @@ fn soundboard_button(
     let radius = CornerRadius::same(8);
     let bg = if playing {
         p.selection
-    } else if fading {
-        p.pressed
-    } else if pressed || dragging {
+    } else if fading || pressed || dragging {
         p.pressed
     } else if hovered {
         p.tile_hover
@@ -593,24 +591,31 @@ impl MusicListApp {
             self.soundboard_slot_rects = slot_rects;
             if total == 0 {
                 ui.add_space(8.0);
+                let full = "音效板是空的：点击「添加音效」，或把音频文件 / 曲目拖到任意格子";
                 ui.horizontal(|ui| {
                     ui.add_space(14.0);
-                    ui.label(
-                        RichText::new("音效板是空的：点击「添加音效」，或把音频文件 / 曲目拖到任意格子")
-                            .size(11.0)
-                            .color(p.text_tertiary),
-                    );
+                    ui.add(
+                        egui::Label::new(RichText::new(full).size(11.0).color(p.text_tertiary))
+                            .truncate()
+                            .sense(egui::Sense::hover()),
+                    )
+                    .on_hover_text(full);
                 });
             }
             ui.add_space(8.0);
+            let hint = if self.data.settings.sfx_keys_enabled {
+                "1-9 触发当前页 · ↑↓/PageUp/PageDown/滚轮翻页 · 点击格子在下方属性中改模式/颜色/备注"
+            } else {
+                "↑↓/PageUp/PageDown 或滚轮翻页 · 数字键触发已在设置中关闭"
+            };
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
-                let hint = if self.data.settings.sfx_keys_enabled {
-                    "1-9 触发当前页 · ↑↓/PageUp/PageDown/滚轮翻页 · 点击格子在下方属性中改模式/颜色/备注"
-                } else {
-                    "↑↓/PageUp/PageDown 或滚轮翻页 · 数字键触发已在设置中关闭"
-                };
-                ui.label(RichText::new(hint).size(10.5).color(p.text_tertiary));
+                ui.add(
+                    egui::Label::new(RichText::new(hint).size(10.5).color(p.text_tertiary))
+                        .truncate()
+                        .sense(egui::Sense::hover()),
+                )
+                .on_hover_text(hint);
             });
         }
 
@@ -884,13 +889,14 @@ impl MusicListApp {
                     return true;
                 }
                 let haystack = format!(
-                    "{} {} {} {} {} {}",
+                    "{} {} {} {} {} {}-{}",
                     t.title,
                     t.cue_notes,
                     mode.label(),
                     mode.short(),
                     program.page_name(pg),
-                    format!("{}-{}", pg + 1, local)
+                    pg + 1,
+                    local
                 )
                 .to_lowercase();
                 haystack.contains(&query)

@@ -3187,12 +3187,19 @@ impl MusicListApp {
                 }
             }
             lyrics_ui::EditorAction::JumpCharTime => {
-                if let Some(st) = self.lyric_editor.as_ref() {
-                    let t = st.lines.get(st.selected).and_then(|l| l.char_times.get(st.char_cursor))
-                        .copied()
-                        .or_else(|| st.lines.get(st.selected).map(|l| l.time))
-                        .unwrap_or(0.0);
-                    self.editor_seek_to(t);
+                // 点字仅选中目标；只有编辑曲目正在播放时才把播放头移到该字时间，
+                // 避免用户单纯想选字时意外起播。
+                let editing_id = self.lyric_editor.as_ref().map(|s| s.track_id);
+                let is_playing = self.controller.now.as_ref().map(|n| n.item_id) == editing_id
+                    && self.music_status.is_some();
+                if is_playing {
+                    if let Some(st) = self.lyric_editor.as_ref() {
+                        let t = st.lines.get(st.selected).and_then(|l| l.char_times.get(st.char_cursor))
+                            .copied()
+                            .or_else(|| st.lines.get(st.selected).map(|l| l.time))
+                            .unwrap_or(0.0);
+                        self.editor_seek_to(t);
+                    }
                 }
             }
             lyrics_ui::EditorAction::None => {}
@@ -3937,8 +3944,6 @@ impl MusicListApp {
                         return;
                     }
                     self.add_paths_to_soundboard(all);
-                } else if into_playlist && !into_soundboard {
-                    self.drop_into_playlist(files, folders);
                 } else {
                     self.drop_into_playlist(files, folders);
                 }

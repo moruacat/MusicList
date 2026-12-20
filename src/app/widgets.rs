@@ -320,9 +320,7 @@ fn text_button_impl(
         BtnStyle::Primary => {
             let bg = if !enabled {
                 p.accent.gamma_multiply(0.4)
-            } else if pressed {
-                p.accent_hover
-            } else if hovered {
+            } else if pressed || hovered {
                 p.accent_hover
             } else {
                 p.accent
