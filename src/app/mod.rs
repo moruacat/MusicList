@@ -1,5 +1,7 @@
 pub mod home;
 pub mod i18n;
+pub mod lyrics;
+pub mod lyrics_ui;
 pub mod commands;
 pub mod diag_log;
 #[allow(dead_code)]
@@ -418,6 +420,8 @@ pub struct MusicListApp {
     missing_checked: Instant,
     /// 内嵌波形图缓存（标记与选区选项卡右侧）
     pub inline_wave: Option<props::InlineWave>,
+    /// 歌词编辑器会话（P3-M9）
+    pub lyric_editor: Option<lyrics_ui::LyricEditorState>,
     /// 播放器表格视图排序：列索引 + 是否升序（不修改数据）
     pub queue_sort: Option<(u8, bool)>,
     pub library_sort: Option<(u8, bool)>,
@@ -633,6 +637,7 @@ impl MusicListApp {
             missing_dialog: None,
             missing_checked: Instant::now(),
             inline_wave: None,
+            lyric_editor: None,
             queue_sort: None,
             library_sort: None,
             jump_value: 0.0,
@@ -749,6 +754,11 @@ impl MusicListApp {
         if let Ok(id) = std::env::var("MUSICLIST_OPEN_WAVE") {
             if let Ok(id) = id.parse::<u64>() {
                 self.open_wave_editor(id);
+            }
+        }
+        if let Ok(id) = std::env::var("MUSICLIST_SHOW_LYRICS") {
+            if let Ok(id) = id.parse::<u64>() {
+                self.open_lyric_editor(id);
             }
         }
         if let Ok(v) = std::env::var("MUSICLIST_WAVE_VIEW") {
@@ -2893,6 +2903,271 @@ impl MusicListApp {
         }
         let target = time.clamp(0.0, item.duration.unwrap_or(time).max(0.0));
         self.controller.seek(self.engine.as_ref(), target);
+    }
+
+    /// 打开歌词编辑器（P3-M9）：优先用已存歌词，否则自动查找同目录同名歌词文件
+    pub fn open_lyric_editor(&mut self, id: u64) {
+        let Some(item) = self.data.find_track(id).cloned() else {
+            return;
+        };
+        let mut lines = item.lyrics.clone();
+        let mut source = item.lyrics_source_path.clone();
+        if lines.is_empty() {
+            if let Some(path) = lyrics::find_sidecar(&item.path) {
+                match Self::load_lyrics_from_path(&path) {
+                    Ok(loaded) => {
+                        lines = loaded;
+                        source = path.to_string_lossy().to_string();
+                        self.show_toast(ToastKind::Success, format!("已自动加载歌词：{}", path.display()));
+                    }
+                    Err(e) => {
+                        self.show_toast(ToastKind::Error, format!("歌词加载失败：{e}"));
+                    }
+                }
+            }
+        }
+        self.lyric_editor = Some(lyrics_ui::LyricEditorState::new(
+            id,
+            item.title.clone(),
+            lines,
+            source,
+        ));
+    }
+
+    /// 从路径加载歌词（按扩展名分派 .lrc / .mlrc.json）
+    fn load_lyrics_from_path(path: &Path) -> Result<Vec<LyricLine>, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let name = path.to_string_lossy().to_ascii_lowercase();
+        if name.ends_with(".mlrc.json") {
+            let doc = lyrics::parse_mlrc(&text)?;
+            Ok(doc.lines)
+        } else {
+            Ok(lyrics::parse_lrc(&text).lines)
+        }
+    }
+
+    /// 保存歌词编辑器内容回曲目
+    pub fn save_lyric_editor(&mut self) {
+        let Some(st) = self.lyric_editor.take() else { return };
+        let mut st = st;
+        st.validate();
+        if !st.validation.is_empty() {
+            // 校验不通过则保留编辑器，提示用户
+            self.show_toast(ToastKind::Error, format!("歌词校验失败：{}", st.validation.join("；")));
+            self.lyric_editor = Some(st);
+            return;
+        }
+        let track_id = st.track_id;
+        if let Some(item) = self.data.find_track_mut(track_id) {
+            item.lyrics = st.lines.clone();
+            item.lyrics_source_path = st.source_path.clone();
+        }
+        self.mark_dirty();
+        self.show_toast(ToastKind::Success, format!("歌词已保存（{} 行）", st.lines.len()));
+    }
+
+    /// 处理歌词编辑器键盘操作。返回是否消费了按键。
+    fn handle_lyric_editor_keys(&mut self, ctx: &egui::Context) -> bool {
+        let Some(st) = self.lyric_editor.as_mut() else {
+            return false;
+        };
+        // 输入框聚焦时不拦截
+        if ctx.memory(|m| m.focused().is_some()) {
+            return false;
+        }
+        let pos = self.music_status.as_ref().map(|m| m.pos_sec).unwrap_or(0.0);
+        let mut consumed = false;
+        let mut close = false;
+        ctx.input(|i| {
+            if i.key_pressed(egui::Key::Space) {
+                st.stamp(pos);
+                consumed = true;
+            }
+            if i.key_pressed(egui::Key::ArrowUp) {
+                st.selected = st.selected.saturating_sub(1);
+                st.char_cursor = 0;
+                consumed = true;
+            }
+            if i.key_pressed(egui::Key::ArrowDown) {
+                st.selected = (st.selected + 1).min(st.lines.len().saturating_sub(1));
+                st.char_cursor = 0;
+                consumed = true;
+            }
+            if i.key_pressed(egui::Key::ArrowLeft) {
+                st.char_cursor = st.char_cursor.saturating_sub(1);
+                consumed = true;
+            }
+            if i.key_pressed(egui::Key::ArrowRight) {
+                let n = st.lines.get(st.selected).map(|l| l.char_count()).unwrap_or(0);
+                st.char_cursor = (st.char_cursor + 1).min(n);
+                consumed = true;
+            }
+            if i.key_pressed(egui::Key::Backspace) {
+                st.undo_stamp();
+                consumed = true;
+            }
+            if i.key_pressed(egui::Key::Enter) {
+                // Enter 确认：跳到下一句首字
+                st.selected = (st.selected + 1).min(st.lines.len().saturating_sub(1));
+                st.char_cursor = 0;
+                consumed = true;
+            }
+            if i.key_pressed(egui::Key::Escape) {
+                close = true;
+                consumed = true;
+            }
+        });
+        if close {
+            self.save_lyric_editor();
+        }
+        consumed
+    }
+
+    /// 当前播放曲目的歌词视图数据（行、当前行、位置、偏移）
+    fn current_lyrics(&self) -> Option<(Vec<LyricLine>, lyrics_ui::LyricBarState, f64, i32)> {
+        let now_id = self.controller.now.as_ref().map(|n| n.item_id)?;
+        let item = self.data.find_track(now_id)?;
+        if item.lyrics.is_empty() {
+            return None;
+        }
+        let pos = self.music_status.as_ref().map(|m| m.pos_sec).unwrap_or(0.0);
+        let state = lyrics_ui::LyricBarState {
+            line: lyrics::current_line(&item.lyrics, pos, item.lyrics_offset_ms),
+        };
+        Some((item.lyrics.clone(), state, pos, item.lyrics_offset_ms))
+    }
+
+    /// 绘制歌词编辑器弹窗
+    fn ui_lyric_editor_window(&mut self, ctx: &egui::Context) {
+        if self.lyric_editor.is_none() {
+            return;
+        }
+        let p = self.p;
+        let pos = self.music_status.as_ref().map(|m| m.pos_sec).unwrap_or(0.0);
+        let mut action = lyrics_ui::EditorAction::None;
+        let mut import_lrc = false;
+        let mut import_mlrc = false;
+        let mut export_lrc = false;
+        let mut export_mlrc = false;
+        let mut window_open = true;
+        egui::Window::new("歌词编辑器")
+            .id(egui::Id::new("lyric_editor_window"))
+            .open(&mut window_open)
+            .resizable(true)
+            .default_size(egui::vec2(560.0, 560.0))
+            .min_size(egui::vec2(420.0, 380.0))
+            .vscroll(false)
+            .show(ctx, |ui| {
+                if let Some(st) = self.lyric_editor.as_mut() {
+                    action = lyrics_ui::ui_lyrics_editor(ui, &p, st, pos);
+                }
+            });
+        match action {
+            lyrics_ui::EditorAction::Close => self.lyric_editor = None,
+            lyrics_ui::EditorAction::Save => self.save_lyric_editor(),
+            lyrics_ui::EditorAction::ImportLrc => import_lrc = true,
+            lyrics_ui::EditorAction::ImportMlrc => import_mlrc = true,
+            lyrics_ui::EditorAction::ExportLrc => export_lrc = true,
+            lyrics_ui::EditorAction::ExportMlrc => export_mlrc = true,
+            lyrics_ui::EditorAction::AutoFind => self.auto_find_lyrics(),
+            lyrics_ui::EditorAction::None => {}
+        }
+        if !window_open {
+            self.lyric_editor = None;
+        }
+        if import_lrc {
+            self.import_lyrics(false);
+        }
+        if import_mlrc {
+            self.import_lyrics(true);
+        }
+        if export_lrc {
+            self.export_lyrics(false);
+        }
+        if export_mlrc {
+            self.export_lyrics(true);
+        }
+    }
+
+    /// 自动查找歌词（重新扫描曲目同目录）
+    fn auto_find_lyrics(&mut self) {
+        let Some(st) = self.lyric_editor.as_ref() else { return };
+        let track_id = st.track_id;
+        let Some(item) = self.data.find_track(track_id).cloned() else { return };
+        if let Some(path) = lyrics::find_sidecar(&item.path) {
+            match Self::load_lyrics_from_path(&path) {
+                Ok(loaded) => {
+                    if let Some(st) = self.lyric_editor.as_mut() {
+                        st.lines = loaded.clone();
+                        st.text_buf = loaded.iter().map(|l| l.text.clone()).collect();
+                        st.selected = 0;
+                        st.char_cursor = 0;
+                        st.source_path = path.to_string_lossy().to_string();
+                    }
+                    self.show_toast(ToastKind::Success, format!("已查找并载入 {} 行歌词", loaded.len()));
+                }
+                Err(e) => self.show_toast(ToastKind::Error, format!("歌词加载失败：{e}")),
+            }
+        } else {
+            self.show_toast(ToastKind::Info, "同目录未找到 .mlrc.json / .lrc 歌词文件");
+        }
+    }
+
+    /// 导入歌词文件（private = true 载入私有格式，false 载入 LRC）
+    fn import_lyrics(&mut self, private: bool) {
+        let mut fd = rfd::FileDialog::new();
+        fd = fd.add_filter(if private { "私有歌词" } else { "LRC 歌词" }, if private { &["json"] } else { &["lrc"] });
+        let Some(path) = fd.pick_file() else { return };
+        match Self::load_lyrics_from_path(&path) {
+            Ok(loaded) => {
+                if let Some(st) = self.lyric_editor.as_mut() {
+                    st.lines = loaded.clone();
+                    st.text_buf = loaded.iter().map(|l| l.text.clone()).collect();
+                    st.selected = 0;
+                    st.char_cursor = 0;
+                    st.source_path = path.to_string_lossy().to_string();
+                }
+                self.show_toast(ToastKind::Success, format!("已导入 {} 行歌词", loaded.len()));
+            }
+            Err(e) => self.show_toast(ToastKind::Error, format!("歌词导入失败：{e}")),
+        }
+    }
+
+    /// 导出歌词文件
+    fn export_lyrics(&mut self, private: bool) {
+        let Some(st) = self.lyric_editor.as_ref() else { return };
+        let mut st = st.clone();
+        st.sync_text();
+        let (text, filter_name, ext) = if private {
+            let doc = lyrics::MlrcDoc {
+                version: 1,
+                title: st.title.clone(),
+                artist: String::new(),
+                album: String::new(),
+                offset_ms: 0,
+                lines: st.lines.clone(),
+            };
+            (lyrics::export_mlrc(&doc).unwrap_or_default(), "私有歌词", "json")
+        } else {
+            let doc = lyrics::LrcDoc {
+                title: st.title.clone(),
+                artist: String::new(),
+                album: String::new(),
+                offset_ms: 0,
+                lines: st.lines.clone(),
+            };
+            (lyrics::export_lrc(&doc), "LRC 歌词", "lrc")
+        };
+        let suggested = format!("{}.{}", st.title, ext);
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name(&suggested)
+            .add_filter(filter_name, &[ext])
+            .save_file()
+        else { return };
+        match std::fs::write(&path, text) {
+            Ok(()) => self.show_toast(ToastKind::Success, format!("歌词已导出到 {}", path.display())),
+            Err(e) => self.show_toast(ToastKind::Error, format!("歌词导出失败：{e}")),
+        }
     }
 
     /// 跳转到上一个 / 下一个标记（dir < 0 上一个，dir > 0 下一个）
@@ -7755,12 +8030,18 @@ impl App for MusicListApp {
 
         // 快捷键录制优先处理
         let recording = self.handle_hotkey_recording(ctx);
-        let quick_active = if recording {
+        // 歌词编辑器打开时优先消费打点按键（空格/方向/退格等）
+        let lyric_active = if recording {
+            false
+        } else {
+            self.handle_lyric_editor_keys(ctx)
+        };
+        let quick_active = if recording || lyric_active {
             false
         } else {
             self.handle_quick_index(ctx)
         };
-        if !recording && !quick_active {
+        if !recording && !lyric_active && !quick_active {
             self.handle_shortcuts(ctx);
         }
         self.poll_engine();
@@ -7785,6 +8066,34 @@ impl App for MusicListApp {
                 ui.painter()
                     .line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0_f32, p.divider));
             });
+
+        // 歌词条（P3-M9）：仅当前曲目有歌词且开启显示时占位
+        let mut lyric_toggle = false;
+        let mut lyric_editor_open = false;
+        let lyric_view = self.current_lyrics();
+        if let Some((lines, state, pos, offset)) = lyric_view {
+            let visible = self.data.settings.lyrics_panel_visible;
+            let karaoke = self.data.settings.lyrics_karaoke;
+            let p = self.p;
+            let resp = egui::TopBottomPanel::bottom("lyrics_bar")
+                .exact_height(34.0)
+                .frame(Frame::new().fill(p.card_bg))
+                .show(ctx, |ui| {
+                    lyrics_ui::ui_lyrics_bar(ui, &p, &lines, state, pos, offset, karaoke, visible)
+                });
+            let (t, e) = resp.inner;
+            lyric_toggle = t;
+            lyric_editor_open = e;
+        }
+        if lyric_toggle {
+            self.data.settings.lyrics_panel_visible = !self.data.settings.lyrics_panel_visible;
+            self.mark_dirty();
+        }
+        if lyric_editor_open {
+            if let Some(id) = self.controller.now.as_ref().map(|n| n.item_id) {
+                self.open_lyric_editor(id);
+            }
+        }
 
         let bar_h = if self.data.settings.transport_collapsed {
             72.0
@@ -7935,6 +8244,7 @@ impl App for MusicListApp {
         self.ui_group_props(ctx);
         self.ui_recovery(ctx);
         self.ui_missing_dialog(ctx);
+        self.ui_lyric_editor_window(ctx);
         if self.show_palette {
             self.ui_command_palette(ctx);
         }

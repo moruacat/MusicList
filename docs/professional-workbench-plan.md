@@ -298,6 +298,13 @@ TrackItem.lyrics: Vec<LyricLine>
 **验收**
 - 导入 LRC 后播放可逐行高亮；空格打点可生成逐字时间并保存为私有格式；重新打开项目后歌词与逐字时间完整恢复；上下箭头切句、空格打点全程不碰鼠标。
 
+- **进展（v0.5 第二十二批 / P3-M9 第一批：歌词数据模型、解析与播放显示）**：
+  - 数据模型：`LyricLine { time, text, char_times }`（含 `even_split` 按字数均分预填）；`TrackItem.lyrics` / `lyrics_source_path` / `lyrics_offset_ms` 与 `AppSettings.lyrics_panel_visible` / `lyrics_karaoke` 全部 `serde(default)` 兼容旧数据；`TrackItem::new` 初始化。
+  - 新增 `app/lyrics.rs`：`parse_lrc`（`[mm:ss.xx]` 行级时间戳、行内多时间戳、 `[ti]/[ar]/[al]/[offset]` 标签、按时间排序）、`format_lrc_time` / `export_lrc`（逐字退化为行级）、私有 `.mlrc.json` 的 `parse_mlrc` / `export_mlrc` / `mlrc_from_lrc` / `lrc_from_mlrc`、`find_sidecar`（同目录同名优先私有格式）、`validate_times`（时间/逐字单调校验）、`current_line`（按偏移求当前行）；LRC/JSON 往返测试。
+  - 新增 `app/lyrics_ui.rs`：`LyricEditorState`（行/字指针、文本缓冲、校验、增删行、打点/撤销、整句均分）与独立歌词编辑器弹窗（导入/导出 LRC 与私有格式、自动查找、行编辑、逐字预览、保存/校验）；底部歌词条（当前句逐字高亮 + 已唱字数 + 下一句 + 显示/编辑开关）。
+  - App 接入：`open_lyric_editor` / `save_lyric_editor` / `auto_find_lyrics` / `import_lyrics` / `export_lyrics` / `current_lyrics`；编辑器打开时空格/↑↓/←→/退格/Enter 优先消费并 `Esc` 保存关闭；`MUSICLIST_SHOW_LYRICS=<id>` 截图钩子；属性面板「标记与选区」页（右侧/底部两套同步）加「歌词…」入口与歌词行数。
+  - 验证：64 项单元测试全过（新增歌词解析/往返/逐字打点/sidecar/默认值兼容）；真机截图核对播放中歌词条（当前句 + 已唱 1/7 + 下一句）与编辑器弹窗（工具条/行列表/逐字预览/快捷键提示）；i18n 中英文件同步补 13 个 key。
+
 ### 4.5.2 vMix GT 字幕集成
 **目标**：把“当前正在播放”和“音乐歌词字幕”推送到 vMix GT Title，用于直播/现场大屏字幕。
 

@@ -186,6 +186,48 @@ pub struct TrackMarker {
     pub name: String,
 }
 
+/// 歌词行（P3-M9）：行时间 + 逐字起始时间
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LyricLine {
+    /// 行起始时间（秒）
+    #[serde(default)]
+    pub time: f64,
+    /// 行文本
+    #[serde(default)]
+    pub text: String,
+    /// 逐字起始时间（绝对秒，第 i 项对应第 i 个字符；空表示未打点）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub char_times: Vec<f64>,
+}
+
+impl LyricLine {
+    pub fn new(time: f64, text: String) -> Self {
+        Self {
+            time,
+            text,
+            char_times: Vec::new(),
+        }
+    }
+
+    /// 字符数（按 Unicode 标量计，中文每字 1）
+    pub fn char_count(&self) -> usize {
+        self.text.chars().count()
+    }
+
+    /// 按行时长把时间均分到每个字（用于导入 LRC 后快速预填）
+    pub fn even_split(&mut self, next_time: Option<f64>) {
+        let n = self.char_count();
+        if n == 0 {
+            self.char_times.clear();
+            return;
+        }
+        let end = next_time.unwrap_or(self.time + 2.0);
+        let span = (end - self.time).max(0.0);
+        let step = span / n as f64;
+        self.char_times = (0..n).map(|i| self.time + step * i as f64).collect();
+    }
+}
+
 /// 音效板 cue 触发模式
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -548,6 +590,15 @@ pub struct TrackItem {
     /// ReplayGain 峰值（线性 0..1，用于放大时的峰值保护）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_peak: Option<f32>,
+    /// 歌词行（P3-M9；旧数据默认空）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lyrics: Vec<LyricLine>,
+    /// 歌词来源路径（导入时的 .lrc / .mlrc.json 文件）
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lyrics_source_path: String,
+    /// 歌词时间偏移（毫秒，正值表示歌词提前显示）
+    #[serde(default)]
+    pub lyrics_offset_ms: i32,
 }
 
 impl TrackItem {
@@ -585,6 +636,9 @@ impl TrackItem {
             hotkey: None,
             replay_gain_db: None,
             replay_peak: None,
+            lyrics: Vec::new(),
+            lyrics_source_path: String::new(),
+            lyrics_offset_ms: 0,
         }
     }
 
@@ -1257,6 +1311,12 @@ pub struct AppSettings {
     /// 属性检查器是否折叠为细条
     #[serde(default)]
     pub props_collapsed: bool,
+    /// 是否显示歌词条（播放器/项目模式底部）
+    #[serde(default = "default_true")]
+    pub lyrics_panel_visible: bool,
+    /// 歌词条是否启用逐字高亮
+    #[serde(default = "default_true")]
+    pub lyrics_karaoke: bool,
 }
 
 fn default_props_width() -> f32 {
@@ -1375,6 +1435,8 @@ impl Default for AppSettings {
             props_width: default_props_width(),
             props_bottom_height: default_props_bottom_height(),
             props_collapsed: false,
+            lyrics_panel_visible: true,
+            lyrics_karaoke: true,
         }
     }
 }
@@ -1472,6 +1534,40 @@ impl AppData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lyrics_fields_legacy_and_roundtrip() {
+        // 旧数据缺歌词字段时按默认加载
+        let old = r#"{"id":1,"title":"旧曲","path":"a.mp3"}"#;
+        let item: TrackItem = serde_json::from_str(old).unwrap();
+        assert!(item.lyrics.is_empty());
+        assert!(item.lyrics_source_path.is_empty());
+        assert_eq!(item.lyrics_offset_ms, 0);
+
+        // 带歌词的数据往返
+        let mut t = TrackItem::new(2, PathBuf::from("b.mp3"));
+        t.lyrics.push(LyricLine::new(1.5, "第一行".into()));
+        t.lyrics[0].char_times = vec![1.5, 1.7];
+        t.lyrics_offset_ms = -200;
+        let json = serde_json::to_string(&t).unwrap();
+        let back: TrackItem = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.lyrics.len(), 1);
+        assert_eq!(back.lyrics[0].char_times, vec![1.5, 1.7]);
+        assert_eq!(back.lyrics_offset_ms, -200);
+
+        // 设置缺字段时歌词开关默认开启
+        let settings: AppSettings = serde_json::from_str("{}").unwrap();
+        assert!(settings.lyrics_panel_visible);
+        assert!(settings.lyrics_karaoke);
+    }
+
+    #[test]
+    fn lyric_line_even_split() {
+        let mut line = LyricLine::new(0.0, "abcd".into());
+        line.even_split(Some(4.0));
+        assert_eq!(line.char_count(), 4);
+        assert_eq!(line.char_times, vec![0.0, 1.0, 2.0, 3.0]);
+    }
 
     #[test]
     fn eq_presets_are_within_range() {

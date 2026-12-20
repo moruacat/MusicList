@@ -184,5 +184,17 @@
   "无法打开文件：{e}": "",
   "无法识别音频格式：{e}": "",
   "文件中没有音频轨道": "",
-  "峰值 = {p}": ""
+  "峰值 = {p}": "",
+  "无歌词": "No lyrics",
+  "歌词已隐藏": "Lyrics hidden",
+  "编辑歌词…": "Edit Lyrics…",
+  "歌词编辑器": "Lyrics Editor",
+  "导入 LRC": "Import LRC",
+  "导入私有格式": "Import native format",
+  "导出 LRC": "Export LRC",
+  "导出私有格式": "Export native format",
+  "自动查找": "Auto-find",
+  "行文本": "Line text",
+  "保存并关闭": "Save & Close",
+  "校验": "Validate"
 }

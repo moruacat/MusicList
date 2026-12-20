@@ -569,6 +569,7 @@ impl MusicListApp {
             let mut play_clicked = false;
             let mut open_wave = false;
             let mut add_marker = false;
+            let mut open_lyric = false;
             let mut jump_marker: Option<f64> = None;
             let mut remove_marker_idx: Option<usize> = None;
             let tab = self.props_tab;
@@ -832,8 +833,14 @@ impl MusicListApp {
                     {
                         open_wave = true;
                     }
+                    if btn_small(ui, "歌词…", &p)
+                        .on_hover_text("打开歌词编辑器，导入/导出歌词并逐字打点")
+                        .clicked()
+                    {
+                        open_lyric = true;
+                    }
                     ui.label(
-                        RichText::new(format!("{} 个", item.markers.len()))
+                        RichText::new(format!("{} 个标记 · {} 行歌词", item.markers.len(), item.lyrics.len()))
                             .size(11.0)
                             .color(p.text_tertiary),
                     );
@@ -1176,6 +1183,9 @@ impl MusicListApp {
             if open_wave {
                 self.open_wave_editor(id);
             }
+            if open_lyric {
+                self.open_lyric_editor(id);
+            }
             if add_marker {
                 self.add_marker_at_playhead(id);
             }
@@ -1410,6 +1420,7 @@ impl MusicListApp {
         let mut play_clicked = false;
         let mut open_wave = false;
         let mut add_marker = false;
+        let mut open_lyric = false;
         let mut jump_marker: Option<f64> = None;
         let mut remove_marker_idx: Option<usize> = None;
         let tab = self.props_tab;
@@ -1801,8 +1812,14 @@ impl MusicListApp {
                                 {
                                     open_wave = true;
                                 }
+                                if btn_small(ui, "歌词…", &p)
+                                    .on_hover_text("打开歌词编辑器，导入/导出歌词并逐字打点")
+                                    .clicked()
+                                {
+                                    open_lyric = true;
+                                }
                                 ui.label(
-                                    RichText::new(format!("{} 个", item.markers.len()))
+                                    RichText::new(format!("{} 个标记 · {} 行歌词", item.markers.len(), item.lyrics.len()))
                                         .size(11.0)
                                         .color(p.text_tertiary),
                                 );
@@ -1986,6 +2003,9 @@ impl MusicListApp {
         }
         if open_wave {
             self.open_wave_editor(id);
+        }
+        if open_lyric {
+            self.open_lyric_editor(id);
         }
         if add_marker {
             self.add_marker_at_playhead(id);

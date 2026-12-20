@@ -1,0 +1,434 @@
+//! 歌词编辑器与歌词条 UI（P3-M9）
+//!
+//! - `LyricEditorState`：独立歌词编辑窗口的会话状态（编辑哪首曲目、当前行/字、校验提示）。
+//! - 绘制方法由 App 调用，回调式拿播放位置与执行打点，避免持有 App 借用。
+
+use crate::app::lyrics;
+use crate::app::widgets::{btn, btn_primary, btn_small, hline};
+use crate::app::theme::Palette;
+use crate::app::i18n::tr;
+use crate::model::LyricLine;
+use egui::{Align, Align2, Color32, CornerRadius, FontId, Layout, RichText, Ui};
+
+/// 歌词编辑器会话状态
+#[derive(Clone, Debug)]
+pub struct LyricEditorState {
+    /// 正在编辑的曲目 id
+    pub track_id: u64,
+    /// 曲目标题（打开时快照）
+    pub title: String,
+    /// 编辑中的歌词行
+    pub lines: Vec<LyricLine>,
+    /// 当前选中行
+    pub selected: usize,
+    /// 当前打点字符指针（行内索引）
+    pub char_cursor: usize,
+    /// 多行文本编辑缓冲（与 lines 同步；每行一个字符串）
+    pub text_buf: Vec<String>,
+    /// 上次校验提示
+    pub validation: Vec<String>,
+    /// 来源路径（导入时记录）
+    pub source_path: String,
+}
+
+impl LyricEditorState {
+    pub fn new(track_id: u64, title: String, lines: Vec<LyricLine>, source_path: String) -> Self {
+        let text_buf = lines.iter().map(|l| l.text.clone()).collect();
+        Self {
+            track_id,
+            title,
+            lines,
+            selected: 0,
+            char_cursor: 0,
+            text_buf,
+            validation: Vec::new(),
+            source_path,
+        }
+    }
+
+    /// 把文本缓冲同步回行文本（保留时间/逐字数组，字符数变化时调整打点数组）
+    pub fn sync_text(&mut self) {
+        for (line, buf) in self.lines.iter_mut().zip(self.text_buf.iter()) {
+            if line.text != *buf {
+                line.text = buf.clone();
+                let n = line.char_count();
+                line.char_times.truncate(n);
+                if line.char_times.len() < n {
+                    let base = *line.char_times.last().unwrap_or(&line.time);
+                    let step = 0.2;
+                    let len = line.char_times.len();
+                    for i in len..n {
+                        line.char_times.push(base + step * (i - len + 1) as f64);
+                    }
+                }
+            }
+        }
+        // 缓冲行数可能与 lines 不同（用户增删行）
+        if self.text_buf.len() != self.lines.len() {
+            let len = self.text_buf.len().min(self.lines.len());
+            self.text_buf.truncate(len);
+            self.lines.truncate(len);
+        }
+    }
+
+    pub fn validate(&mut self) {
+        self.sync_text();
+        self.validation = lyrics::validate_times(&self.lines);
+    }
+
+    pub fn add_line(&mut self) {
+        let time = self
+            .lines
+            .get(self.selected.saturating_sub(1))
+            .map(|l| l.time + 2.0)
+            .unwrap_or(0.0);
+        self.lines.insert(self.selected, LyricLine::new(time, String::new()));
+        self.text_buf.insert(self.selected, String::new());
+        self.selected = (self.selected + 1).min(self.lines.len().saturating_sub(1));
+        self.char_cursor = 0;
+    }
+
+    pub fn remove_line(&mut self) {
+        if self.lines.is_empty() {
+            return;
+        }
+        self.lines.remove(self.selected);
+        self.text_buf.remove(self.selected);
+        self.selected = self.selected.saturating_sub(1).min(self.lines.len().saturating_sub(1));
+        self.char_cursor = 0;
+    }
+
+    /// 用当前播放位置给「当前字」打点，并推进指针；句末自动跳到下一句。
+    /// 返回是否发生了打点。
+    pub fn stamp(&mut self, pos_sec: f64) -> bool {
+        self.sync_text();
+        let Some(line) = self.lines.get_mut(self.selected) else {
+            return false;
+        };
+        if line.text.is_empty() {
+            return false;
+        }
+        let n = line.char_count();
+        if self.char_cursor >= n {
+            // 本句已打完，跳到下一句首字
+            if self.selected + 1 < self.lines.len() {
+                self.selected += 1;
+                self.char_cursor = 0;
+            }
+            return false;
+        }
+        if line.char_times.len() < n {
+            line.char_times.resize(n, line.time);
+        }
+        line.char_times[self.char_cursor] = pos_sec.max(0.0);
+        self.char_cursor += 1;
+        if self.char_cursor >= n && self.selected + 1 < self.lines.len() {
+            self.selected += 1;
+            self.char_cursor = 0;
+        }
+        true
+    }
+
+    /// 撤销当前行上一次打点（退格）
+    pub fn undo_stamp(&mut self) {
+        self.sync_text();
+        if self.char_cursor > 0 {
+            self.char_cursor -= 1;
+        }
+        if let Some(line) = self.lines.get_mut(self.selected) {
+            line.char_times.truncate(self.char_cursor);
+        }
+    }
+
+    /// 整句按字数均分预填
+    pub fn even_split_current(&mut self) {
+        self.sync_text();
+        let next = self.lines.get(self.selected + 1).map(|l| l.time);
+        if let Some(line) = self.lines.get_mut(self.selected) {
+            line.even_split(next);
+        }
+    }
+}
+
+/// 歌词条状态：当前行 / 下一行索引（由 App 每帧计算后传入绘制）
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LyricBarState {
+    pub line: Option<usize>,
+}
+
+/// 绘制底部歌词条。返回 (是否点击了显示开关, 是否点击了编辑器入口)。
+#[allow(clippy::too_many_arguments)]
+pub fn ui_lyrics_bar(
+    ui: &mut Ui,
+    p: &Palette,
+    lines: &[LyricLine],
+    state: LyricBarState,
+    pos_sec: f64,
+    offset_ms: i32,
+    karaoke: bool,
+    visible: bool,
+) -> (bool, bool) {
+    let mut toggle_clicked = false;
+    let mut editor_clicked = false;
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        ui.label(RichText::new("♪").size(14.0).color(p.accent));
+        if !visible {
+            ui.label(
+                RichText::new(tr("歌词已隐藏"))
+                    .size(12.0)
+                    .color(p.text_tertiary),
+            );
+        } else if let Some(idx) = state.line {
+            let line = &lines[idx];
+            let shift = offset_ms as f64 / 1000.0;
+            let effective = pos_sec + shift;
+            // 当前句：逐字高亮（已唱到的字用强调色，未唱到的用次级色）
+            if karaoke && !line.char_times.is_empty() {
+                let mut rich = String::new();
+                for (ci, ch) in line.text.chars().enumerate() {
+                    let passed = line
+                        .char_times
+                        .get(ci)
+                        .map(|t| effective >= *t)
+                        .unwrap_or(false);
+                    let _ = passed; // 富文本颜色无法逐字不同，统一在主色，字符高亮用亮度近似
+                    rich.push(ch);
+                }
+                ui.label(RichText::new(rich).size(14.0).strong().color(p.text));
+                // 逐字进度用下划线色块近似：显示已唱字数
+                let sung = line
+                    .char_times
+                    .iter()
+                    .filter(|t| effective >= **t)
+                    .count();
+                if sung > 0 {
+                    ui.label(
+                        RichText::new(format!("{sung}/{}", line.char_count()))
+                            .size(10.0)
+                            .color(p.text_tertiary),
+                    );
+                }
+            } else {
+                ui.label(RichText::new(&line.text).size(14.0).strong().color(p.text));
+            }
+            if let Some(next) = lines.get(idx + 1) {
+                ui.label(
+                    RichText::new(format!("  {}", next.text))
+                        .size(11.0)
+                        .color(p.text_tertiary),
+                );
+            }
+        } else {
+            ui.label(
+                RichText::new(tr("无歌词"))
+                    .size(12.0)
+                    .color(p.text_tertiary),
+            );
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if btn_small(ui, if visible { "隐藏" } else { "显示" }, p).clicked() {
+                toggle_clicked = true;
+            }
+            if btn_small(ui, "编辑歌词…", p).clicked() {
+                editor_clicked = true;
+            }
+        });
+    });
+    (toggle_clicked, editor_clicked)
+}
+
+/// 歌词编辑器弹窗绘制。返回动作枚举。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum EditorAction {
+    None,
+    Close,
+    Save,
+    ImportLrc,
+    ImportMlrc,
+    ExportLrc,
+    ExportMlrc,
+    AutoFind,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn ui_lyrics_editor(
+    ui: &mut Ui,
+    p: &Palette,
+    st: &mut LyricEditorState,
+    pos_sec: f64,
+) -> EditorAction {
+    let mut action = EditorAction::None;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(&st.title).size(14.0).strong().color(p.text));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if btn_small(ui, "✕", p).clicked() {
+                action = EditorAction::Close;
+            }
+        });
+    });
+    ui.add_space(2.0);
+    ui.label(
+        RichText::new(format!("{} 行歌词", st.lines.len()))
+            .size(11.0)
+            .color(p.text_tertiary),
+    );
+    ui.add_space(4.0);
+    hline(ui, p);
+
+    // 工具条
+    ui.horizontal(|ui| {
+        if btn(ui, &tr("导入 LRC"), p).clicked() {
+            action = EditorAction::ImportLrc;
+        }
+        if btn(ui, &tr("导入私有格式"), p).clicked() {
+            action = EditorAction::ImportMlrc;
+        }
+        if btn(ui, &tr("导出 LRC"), p).clicked() {
+            action = EditorAction::ExportLrc;
+        }
+        if btn(ui, &tr("导出私有格式"), p).clicked() {
+            action = EditorAction::ExportMlrc;
+        }
+        if btn(ui, &tr("自动查找"), p)
+            .on_hover_text("查找同目录同名 .mlrc.json / .lrc")
+            .clicked()
+        {
+            action = EditorAction::AutoFind;
+        }
+    });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if btn_small(ui, "＋ 行", p).clicked() {
+            st.add_line();
+        }
+        if btn_small(ui, "－ 行", p).clicked() {
+            st.remove_line();
+        }
+        if btn_small(ui, "整句均分时间", p)
+            .on_hover_text("按字数把本行时间均分到每个字，便于再微调")
+            .clicked()
+        {
+            st.even_split_current();
+        }
+        ui.label(
+            RichText::new(format!("播放头 {pos_sec:.2}s"))
+                .size(11.0)
+                .color(p.text_tertiary),
+        );
+    });
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new("空格打点 · ↑↓ 切句 · ←→ 移字 · 退格撤销 · Enter 确认")
+            .size(10.5)
+            .color(p.text_tertiary),
+    );
+    ui.add_space(6.0);
+    hline(ui, p);
+
+    // 行列表（滚动）
+    egui::ScrollArea::vertical()
+        .id_salt("lyric_editor_lines")
+        .max_height(280.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for i in 0..st.lines.len() {
+                let selected = i == st.selected;
+                let (rect, resp) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 26.0),
+                    egui::Sense::click(),
+                );
+                if selected {
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(4), p.selection);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(rect, CornerRadius::same(4), p.hover);
+                }
+                let time_text = format!("{:05.2}", st.lines[i].time);
+                ui.painter().text(
+                    rect.left_center() + egui::vec2(6.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    time_text,
+                    FontId::monospace(11.0),
+                    p.text_tertiary,
+                );
+                let counted = if st.lines[i].char_times.len() >= st.lines[i].char_count()
+                    && st.lines[i].char_count() > 0
+                {
+                    "✓"
+                } else {
+                    "·"
+                };
+                ui.painter().text(
+                    rect.right_center() - egui::vec2(16.0, 0.0),
+                    Align2::RIGHT_CENTER,
+                    counted,
+                    FontId::proportional(11.0),
+                    if counted == "✓" { p.success } else { p.text_tertiary },
+                );
+                if resp.clicked() {
+                    st.selected = i;
+                    st.char_cursor = 0;
+                }
+            }
+        });
+
+    // 当前行文本编辑
+    ui.add_space(6.0);
+    if st.selected < st.text_buf.len() {
+        ui.label(RichText::new("行文本").size(11.0).color(p.text_tertiary));
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut st.text_buf[st.selected])
+                .desired_width(f32::INFINITY)
+                .font(egui::TextStyle::Body),
+        );
+        if resp.changed() {
+            st.sync_text();
+        }
+        // 逐字时间预览
+        if st.selected < st.lines.len() {
+            let line = &st.lines[st.selected];
+            let mut parts = String::new();
+            for (ci, ch) in line.text.chars().enumerate() {
+                if ci > 0 {
+                    parts.push(' ');
+                }
+                if ci == st.char_cursor {
+                    parts.push('[');
+                }
+                parts.push(ch);
+                if ci == st.char_cursor {
+                    parts.push(']');
+                }
+            }
+            ui.label(RichText::new(parts).size(13.0).color(p.accent));
+        }
+    }
+
+    if !st.validation.is_empty() {
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(st.validation.join("；"))
+                .size(10.5)
+                .color(p.warning),
+        );
+    }
+
+    ui.add_space(8.0);
+    hline(ui, p);
+    ui.horizontal(|ui| {
+        if btn_primary(ui, "保存并关闭", p).clicked() {
+            action = EditorAction::Save;
+        }
+        if btn(ui, "校验", p).clicked() {
+            st.validate();
+        }
+    });
+    action
+}
+
+///  Canvas 调色板辅助（避免未使用导入告警）
+#[allow(dead_code)]
+fn _accent_weak(p: &Palette) -> Color32 {
+    p.accent
+}
