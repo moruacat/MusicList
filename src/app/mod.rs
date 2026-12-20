@@ -2926,12 +2926,10 @@ impl MusicListApp {
                 }
             }
         }
-        self.lyric_editor = Some(lyrics_ui::LyricEditorState::new(
-            id,
-            item.title.clone(),
-            lines,
-            source,
-        ));
+        let duration = item.duration.or_else(|| item.effective_end());
+        let mut st = lyrics_ui::LyricEditorState::new(id, item.title.clone(), lines, source);
+        st.duration = duration;
+        self.lyric_editor = Some(st);
     }
 
     /// 从路径加载歌词（按扩展名分派 .lrc / .mlrc.json）
@@ -3168,6 +3166,23 @@ impl MusicListApp {
             Ok(()) => self.show_toast(ToastKind::Success, format!("歌词已导出到 {}", path.display())),
             Err(e) => self.show_toast(ToastKind::Error, format!("歌词导出失败：{e}")),
         }
+    }
+
+    /// 跳转到歌词行时间（P3-M9）：播放本曲并 seek 到行时间；考虑歌词偏移。
+    pub fn jump_to_lyric_line(&mut self, item_id: u64, time: f64) {
+        let Some(item) = self.data.find_track(item_id).cloned() else { return };
+        if self.data.is_sfx(item_id) {
+            return;
+        }
+        // 行时间 = 显示时间 - 偏移；seek 用绝对曲目时间
+        let shifted = time - item.lyrics_offset_ms as f64 / 1000.0;
+        let target = shifted.clamp(0.0, item.duration.unwrap_or(shifted).max(0.0));
+        let is_current = self.controller.now.as_ref().map(|n| n.item_id) == Some(item_id)
+            && self.music_status.is_some();
+        if !is_current {
+            self.play_track_by_id(item_id);
+        }
+        self.controller.seek(self.engine.as_ref(), target);
     }
 
     /// 跳转到上一个 / 下一个标记（dir < 0 上一个，dir > 0 下一个）

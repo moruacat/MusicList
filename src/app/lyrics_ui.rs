@@ -25,8 +25,12 @@ pub struct LyricEditorState {
     pub char_cursor: usize,
     /// 多行文本编辑缓冲（与 lines 同步；每行一个字符串）
     pub text_buf: Vec<String>,
-    /// 上次校验提示
+    /// 上次校验错误（阻断保存）
     pub validation: Vec<String>,
+    /// 未打点行提示（不阻断保存）
+    pub unpainted: Vec<usize>,
+    /// 曲目时长（校验行时间上限用）
+    pub duration: Option<f64>,
     /// 来源路径（导入时记录）
     pub source_path: String,
 }
@@ -42,6 +46,8 @@ impl LyricEditorState {
             char_cursor: 0,
             text_buf,
             validation: Vec::new(),
+            unpainted: Vec::new(),
+            duration: None,
             source_path,
         }
     }
@@ -73,7 +79,8 @@ impl LyricEditorState {
 
     pub fn validate(&mut self) {
         self.sync_text();
-        self.validation = lyrics::validate_times(&self.lines);
+        self.validation = lyrics::validate_with_duration(&self.lines, self.duration);
+        self.unpainted = lyrics::unpainted_lines(&self.lines);
     }
 
     pub fn add_line(&mut self) {
@@ -183,32 +190,27 @@ pub fn ui_lyrics_bar(
             let line = &lines[idx];
             let shift = offset_ms as f64 / 1000.0;
             let effective = pos_sec + shift;
-            // 当前句：逐字高亮（已唱到的字用强调色，未唱到的用次级色）
+            // 当前句：逐字高亮（已唱字强调色、未唱字次级色），用 LayoutJob 单控件多色
             if karaoke && !line.char_times.is_empty() {
-                let mut rich = String::new();
+                let mut job = egui::text::LayoutJob::default();
+                let font_id = FontId::proportional(14.0);
                 for (ci, ch) in line.text.chars().enumerate() {
                     let passed = line
                         .char_times
                         .get(ci)
                         .map(|t| effective >= *t)
                         .unwrap_or(false);
-                    let _ = passed; // 富文本颜色无法逐字不同，统一在主色，字符高亮用亮度近似
-                    rich.push(ch);
-                }
-                ui.label(RichText::new(rich).size(14.0).strong().color(p.text));
-                // 逐字进度用下划线色块近似：显示已唱字数
-                let sung = line
-                    .char_times
-                    .iter()
-                    .filter(|t| effective >= **t)
-                    .count();
-                if sung > 0 {
-                    ui.label(
-                        RichText::new(format!("{sung}/{}", line.char_count()))
-                            .size(10.0)
-                            .color(p.text_tertiary),
+                    job.append(
+                        &ch.to_string(),
+                        0.0,
+                        egui::TextFormat {
+                            font_id: font_id.clone(),
+                            color: if passed { p.accent } else { p.text_secondary },
+                            ..Default::default()
+                        },
                     );
                 }
+                ui.label(job);
             } else {
                 ui.label(RichText::new(&line.text).size(14.0).strong().color(p.text));
             }
@@ -311,8 +313,14 @@ pub fn ui_lyrics_editor(
         {
             st.even_split_current();
         }
+        let cursor_info = if st.lines.is_empty() {
+            "—".to_string()
+        } else {
+            format!("句 {}/{} · 字 {}/{}", st.selected + 1, st.lines.len(), st.char_cursor + 1,
+                st.lines.get(st.selected).map(|l| l.char_count()).unwrap_or(0))
+        };
         ui.label(
-            RichText::new(format!("播放头 {pos_sec:.2}s"))
+            RichText::new(format!("播放头 {pos_sec:.2}s · {cursor_info}"))
                 .size(11.0)
                 .color(p.text_tertiary),
         );
@@ -408,9 +416,20 @@ pub fn ui_lyrics_editor(
     if !st.validation.is_empty() {
         ui.add_space(4.0);
         ui.label(
-            RichText::new(st.validation.join("；"))
+            RichText::new(format!("校验：{}", st.validation.join("；")))
                 .size(10.5)
                 .color(p.warning),
+        );
+    }
+    if !st.unpainted.is_empty() {
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(format!(
+                "未打点：{}（空格可逐字打点）",
+                st.unpainted.iter().map(|n| n.to_string()).collect::<Vec<_>>().join("、")
+            ))
+            .size(10.5)
+            .color(p.text_tertiary),
         );
     }
 

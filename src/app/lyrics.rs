@@ -209,27 +209,59 @@ pub fn find_sidecar(audio_path: &Path) -> Option<PathBuf> {
 }
 
 /// 校验时间单调性，返回第一条非法描述的向量（空表示合法）。
+#[allow(dead_code)]
 pub fn validate_times(lines: &[LyricLine]) -> Vec<String> {
+    validate_with_duration(lines, None)
+}
+
+/// 完整校验（P3-M9 第二批）：
+/// - 时间单调、逐字单调
+/// - 行时间超过曲目时长（若有 duration）
+/// - 未打点句提示（有文本但无逐字时间）
+/// - 逐字时间超出本行/下一行区间提示
+pub fn validate_with_duration(lines: &[LyricLine], duration: Option<f64>) -> Vec<String> {
     let mut issues = Vec::new();
     let mut last = -1.0;
     for (i, line) in lines.iter().enumerate() {
+        let n = i + 1;
         if !(line.time >= 0.0) {
-            issues.push(format!("第 {} 行时间为负数", i + 1));
+            issues.push(format!("第 {n} 行时间为负数"));
         }
         if line.time < last - 1e-6 {
-            issues.push(format!("第 {} 行时间早于上一行", i + 1));
+            issues.push(format!("第 {n} 行时间早于上一行"));
+        }
+        if let Some(dur) = duration {
+            if dur > 0.0 && line.time > dur + 1e-6 {
+                issues.push(format!("第 {n} 行时间 {:.2}s 超过曲目时长 {:.2}s", line.time, dur));
+            }
         }
         last = line.time;
         let mut last_char = -1.0;
         for c in &line.char_times {
             if *c < last_char - 1e-6 {
-                issues.push(format!("第 {} 行逐字时间不单调", i + 1));
+                issues.push(format!("第 {n} 行逐字时间不单调"));
                 break;
             }
             last_char = *c;
         }
+        // 逐字时间不得早于本行时间太多（容差 0.5s，兼容提前打点）
+        if let Some(&first) = line.char_times.first() {
+            if first < line.time - 0.5 {
+                issues.push(format!("第 {n} 行首个逐字时间早于行时间"));
+            }
+        }
     }
     issues
+}
+
+/// 未打点的行号（1 起）——作为提示，不阻断保存（LRC 导入后逐句补打点是正常流程）。
+pub fn unpainted_lines(lines: &[LyricLine]) -> Vec<usize> {
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.char_count() > 0 && l.char_times.is_empty())
+        .map(|(i, _)| i + 1)
+        .collect()
 }
 
 /// 根据播放位置（秒）与偏移（毫秒）找到当前行索引。
@@ -343,6 +375,22 @@ mod tests {
         // offset +500ms：pos=1.5 时第二行已生效
         assert_eq!(current_line(&lines, 1.5, 500), Some(1));
         assert_eq!(current_line(&[], 3.0, 0), None);
+    }
+
+    #[test]
+    fn validate_with_duration_and_unpainted() {
+        let lines = vec![
+            LyricLine::new(1.0, "未打点".into()),
+            LyricLine::new(30.0, "超时长".into(), ),
+        ];
+        let issues = validate_with_duration(&lines, Some(20.0));
+        assert!(issues.iter().any(|s| s.contains("超过曲目时长")), "{issues:?}");
+        assert_eq!(unpainted_lines(&lines), vec![1, 2]);
+
+        let mut painted = LyricLine::new(1.0, "ab".into());
+        painted.char_times = vec![1.0, 1.5];
+        assert!(unpainted_lines(&[painted.clone()]).is_empty());
+        assert!(validate_with_duration(&[painted], Some(20.0)).is_empty());
     }
 
     #[test]

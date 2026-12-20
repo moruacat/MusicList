@@ -27,6 +27,88 @@ fn section_title(ui: &mut Ui, p: &Palette, title: &str) {
     ui.add_space(2.0);
 }
 
+/// 歌词行列表（P3-M9 第二批）：显示行时间/文本/逐字进度，点击行返回其时间供跳转。
+/// `current` 为当前播放行索引（高亮）。
+fn ui_lyric_list(
+    ui: &mut Ui,
+    p: &Palette,
+    item: &TrackItem,
+    current: Option<usize>,
+    active_pos: f64,
+) -> Option<f64> {
+    let mut jump: Option<f64> = None;
+    if item.lyrics.is_empty() {
+        ui.label(
+            RichText::new("尚无歌词，点「歌词…」导入或编辑")
+                .size(11.0)
+                .color(p.text_tertiary),
+        );
+        return None;
+    }
+    let max_h = 150.0;
+    egui::ScrollArea::vertical()
+        .id_salt("props_lyric_list")
+        .max_height(max_h)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for (i, line) in item.lyrics.iter().enumerate() {
+                let is_cur = current == Some(i);
+                let (rect, resp) = ui.allocate_exact_size(
+                    vec2(ui.available_width(), 24.0),
+                    Sense::click(),
+                );
+                if is_cur {
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(4), p.selection);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(rect, CornerRadius::same(4), p.hover);
+                }
+                // 行时间
+                ui.painter().text(
+                    rect.left_center() + vec2(6.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    super::widgets::fmt_time(line.time),
+                    FontId::monospace(11.0),
+                    if is_cur { p.accent } else { p.text_tertiary },
+                );
+                // 逐字进度点：已唱 ● / 未唱 ○
+                let painted = !line.char_times.is_empty();
+                let sung = line
+                    .char_times
+                    .iter()
+                    .filter(|t| active_pos >= **t)
+                    .count();
+                let marker = if painted {
+                    format!(" {sung}/{}", line.char_count())
+                } else {
+                    " ·".to_string()
+                };
+                ui.painter().text(
+                    rect.right_center() - vec2(6.0, 0.0),
+                    Align2::RIGHT_CENTER,
+                    marker,
+                    FontId::proportional(10.5),
+                    if painted { p.success } else { p.text_tertiary },
+                );
+                // 文本（截断显示）
+                let text_rect = Rect::from_min_max(
+                    pos2(rect.left() + 48.0, rect.top()),
+                    pos2(rect.right() - 48.0, rect.bottom()),
+                );
+                if text_rect.width() > 20.0 {
+                    let label = egui::Label::new(RichText::new(&line.text).size(11.5)
+                        .color(if is_cur { p.text } else { p.text_secondary }))
+                        .truncate();
+                    ui.put(text_rect, label);
+                }
+                if resp.clicked() {
+                    jump = Some(line.time);
+                }
+            }
+        });
+    jump
+}
+
 /// 属性面板选项卡栏：属性 / 均衡器 / 标记与选区
 fn props_tab_bar(ui: &mut Ui, p: &Palette, tab: &mut u8, lead: f32) {
     ui.horizontal(|ui| {
@@ -571,6 +653,7 @@ impl MusicListApp {
             let mut add_marker = false;
             let mut open_lyric = false;
             let mut jump_marker: Option<f64> = None;
+            let mut jump_lyric: Option<f64> = None;
             let mut remove_marker_idx: Option<usize> = None;
             let tab = self.props_tab;
 
@@ -879,6 +962,19 @@ impl MusicListApp {
                 ui.add_space(10.0);
                 hline(ui, &p);
                 ui.add_space(10.0);
+
+                // 歌词列表（点击行跳转到行时间）
+                section_title(ui, &p, "歌词（点击行跳转）");
+                let lyric_current = self.controller.now.as_ref()
+                    .filter(|n| n.item_id == id)
+                    .and_then(|_| {
+                        let pos = self.music_status.as_ref().map(|m| m.pos_sec).unwrap_or(0.0);
+                        crate::app::lyrics::current_line(&item.lyrics, pos, item.lyrics_offset_ms)
+                    });
+                let lyric_pos = self.music_status.as_ref().map(|m| m.pos_sec).unwrap_or(0.0);
+                if let Some(t) = ui_lyric_list(ui, &p, &item, lyric_current, lyric_pos) {
+                    jump_lyric = Some(t);
+                }
             }
             } // end tab 2 标记与选区
 
@@ -1192,6 +1288,9 @@ impl MusicListApp {
             if let Some(t) = jump_marker {
                 self.jump_to_marker(id, t);
             }
+            if let Some(t) = jump_lyric {
+                self.jump_to_lyric_line(id, t);
+            }
             if let Some(mi) = remove_marker_idx {
                 self.remove_marker(id, mi);
             }
@@ -1422,6 +1521,7 @@ impl MusicListApp {
         let mut add_marker = false;
         let mut open_lyric = false;
         let mut jump_marker: Option<f64> = None;
+        let mut jump_lyric: Option<f64> = None;
         let mut remove_marker_idx: Option<usize> = None;
         let tab = self.props_tab;
 
@@ -1850,6 +1950,18 @@ impl MusicListApp {
                                     }
                                 });
                             }
+                            ui.add_space(8.0);
+                            section_title(ui, &p, "歌词（点击行跳转）");
+                            let lyric_current = self.controller.now.as_ref()
+                                .filter(|n| n.item_id == id)
+                                .and_then(|_| {
+                                    let pos = self.music_status.as_ref().map(|m| m.pos_sec).unwrap_or(0.0);
+                                    crate::app::lyrics::current_line(&item.lyrics, pos, item.lyrics_offset_ms)
+                                });
+                            let lyric_pos = self.music_status.as_ref().map(|m| m.pos_sec).unwrap_or(0.0);
+                            if let Some(t) = ui_lyric_list(ui, &p, &item, lyric_current, lyric_pos) {
+                                jump_lyric = Some(t);
+                            }
                         }
                     });
                     });
@@ -2012,6 +2124,9 @@ impl MusicListApp {
         }
         if let Some(t) = jump_marker {
             self.jump_to_marker(id, t);
+        }
+        if let Some(t) = jump_lyric {
+            self.jump_to_lyric_line(id, t);
         }
         if let Some(mi) = remove_marker_idx {
             self.remove_marker(id, mi);
