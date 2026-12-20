@@ -25,6 +25,7 @@ pub mod theme;
 pub mod waveform_ui;
 pub mod widgets;
 
+use crate::app::i18n::trf;
 use i18n::tr;
 use crate::audio::decode::is_audio_file;
 use crate::audio::engine::{AudioEngine, MusicStatus, SfxStatus};
@@ -453,7 +454,7 @@ impl MusicListApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut data = persist::load();
         // 本地化：释放语言文件模板并加载当前语言
-        if let Err(e) = i18n::reload(data.settings.language) {
+        if let Err(e) = i18n::reload(&data.settings.language) {
             eprintln!("[i18n] 加载失败：{e}");
         }
         let p = theme::apply(&cc.egui_ctx, data.settings.theme);
@@ -517,7 +518,7 @@ impl MusicListApp {
         }
         let (probe_tx, probe_rx) = channel();
         let applied_theme = data.settings.theme;
-        let applied_language = data.settings.language;
+        let applied_language = data.settings.language.clone();
         let audio_devices = AudioEngine::list_devices();
         let onboarding_choice = if mode == AppMode::Player {
             AppMode::Player
@@ -893,11 +894,11 @@ impl MusicListApp {
                         if ago < 60 {
                             format!("{ago} 秒前")
                         } else if ago < 3600 {
-                            format!("{} 分钟前", ago / 60)
+                            trf("{} 分钟前", &[&(ago / 60)])
                         } else if ago < 86400 {
-                            format!("{} 小时前", ago / 3600)
+                            trf("{} 小时前", &[&(ago / 3600)])
                         } else {
-                            format!("{} 天前", ago / 86400)
+                            trf("{} 天前", &[&(ago / 86400)])
                         }
                     } else {
                         label
@@ -1070,7 +1071,7 @@ impl MusicListApp {
         if !self.history.can_undo() {
             self.history_checked_rev = self.data_rev;
             self.history_pending = false;
-            self.show_toast(ToastKind::Info, "没有可撤销的操作");
+            self.show_toast(ToastKind::Info, tr("没有可撤销的操作"));
             return;
         }
         let current = self.history_state.clone();
@@ -1079,7 +1080,7 @@ impl MusicListApp {
             self.apply_snapshot(prev);
             self.history_checked_rev = self.data_rev;
             self.history_pending = false;
-            self.show_toast(ToastKind::Info, "已撤销");
+            self.show_toast(ToastKind::Info, tr("已撤销"));
         }
     }
 
@@ -1092,7 +1093,7 @@ impl MusicListApp {
         if !self.history.can_redo() {
             self.history_checked_rev = self.data_rev;
             self.history_pending = false;
-            self.show_toast(ToastKind::Info, "没有可重做的操作");
+            self.show_toast(ToastKind::Info, tr("没有可重做的操作"));
             return;
         }
         let current = self.history_state.clone();
@@ -1101,7 +1102,7 @@ impl MusicListApp {
             self.apply_snapshot(next);
             self.history_checked_rev = self.data_rev;
             self.history_pending = false;
-            self.show_toast(ToastKind::Info, "已重做");
+            self.show_toast(ToastKind::Info, tr("已重做"));
         }
     }
 
@@ -1208,7 +1209,7 @@ impl MusicListApp {
                     ui.label(RichText::new(tr("命令面板")).size(13.0).strong().color(p.text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new("Ctrl+K 开关 · ↑↓ 选择 · Enter 执行 · Esc 关闭")
+                            RichText::new(tr("Ctrl+K 开关 · ↑↓ 选择 · Enter 执行 · Esc 关闭"))
                                 .size(10.5)
                                 .color(p.text_tertiary),
                         );
@@ -1217,7 +1218,7 @@ impl MusicListApp {
                 ui.add_space(4.0);
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.palette_query)
-                        .hint_text("输入命令名称或关键词…")
+                        .hint_text(&tr("输入命令名称或关键词…"))
                         .desired_width(f32::INFINITY),
                 );
                 if self.palette_focus {
@@ -1230,7 +1231,7 @@ impl MusicListApp {
                 if filtered.is_empty() {
                     self.palette_selected = 0;
                     ui.label(
-                        RichText::new("没有匹配的命令")
+                        RichText::new(tr("没有匹配的命令"))
                             .size(12.0)
                             .color(p.text_tertiary),
                     );
@@ -1271,7 +1272,7 @@ impl MusicListApp {
                                 painter.text(
                                     egui::pos2(rect.left() + 10.0, rect.center().y),
                                     Align2::LEFT_CENTER,
-                                    c.category,
+                                    &c.category,
                                     FontId::proportional(10.5),
                                     cat_color,
                                 );
@@ -1414,7 +1415,7 @@ impl MusicListApp {
                 if self.data.settings.duck_mode == DuckMode::Toggle {
                     self.manual_duck = !self.manual_duck;
                 } else {
-                    self.show_toast(ToastKind::Info, "当前为长按闪避模式，请按住闪避按钮或左右 Alt");
+                    self.show_toast(ToastKind::Info, tr("当前为长按闪避模式，请按住闪避按钮或左右 Alt"));
                 }
             }
             A::ToggleAutoDuck => {
@@ -1446,7 +1447,7 @@ impl MusicListApp {
                     Some(id) if !self.data.is_sfx(id) && self.data.find_track(id).is_some() => {
                         self.open_wave_editor(id);
                     }
-                    _ => self.show_toast(ToastKind::Info, "请先选中一首音乐曲目"),
+                    _ => self.show_toast(ToastKind::Info, &tr("请先选中一首音乐曲目")),
                 }
             }
         }
@@ -1476,7 +1477,7 @@ impl MusicListApp {
     /// 手动保存（Ctrl+S 或点击「未保存」指示器）
     pub fn manual_save(&mut self) {
         if self.save_now() {
-            self.show_toast(ToastKind::Success, "已保存");
+            self.show_toast(ToastKind::Success, tr("已保存"));
         }
     }
 
@@ -1937,7 +1938,7 @@ impl MusicListApp {
     pub fn open_project_from_folder(&mut self, dir: &Path) -> Result<(), String> {
         let json_path = dir.join("project.json");
         if !json_path.is_file() {
-            return Err(format!("该文件夹中没有 project.json：{}", dir.display()));
+            return Err(trf("该文件夹中没有 project.json：{}", &[&dir.display()]));
         }
         let storage = ProjectStorage::Folder {
             dir: dir.to_string_lossy().to_string(),
@@ -2321,7 +2322,7 @@ impl MusicListApp {
             scan::collect_audio_files(&dir, &mut files);
             files.sort();
             if files.is_empty() {
-                self.show_toast(ToastKind::Info, "该文件夹中没有找到支持的音频文件");
+                self.show_toast(ToastKind::Info, tr("该文件夹中没有找到支持的音频文件"));
                 return;
             }
             match target {
@@ -2356,7 +2357,7 @@ impl MusicListApp {
         let Some(dir) = rfd::FileDialog::new().pick_folder() else { return };
         let folder = dir.to_string_lossy().to_string();
         if self.data.player.folders.iter().any(|f| f == &folder) {
-            self.show_toast(ToastKind::Info, "该文件夹已在音乐库中");
+            self.show_toast(ToastKind::Info, tr("该文件夹已在音乐库中"));
             return;
         }
         self.data.player.folders.push(folder.clone());
@@ -2370,7 +2371,7 @@ impl MusicListApp {
             return;
         }
         if folders.is_empty() {
-            self.show_toast(ToastKind::Info, "音乐库还没有文件夹");
+            self.show_toast(ToastKind::Info, tr("音乐库还没有文件夹"));
             return;
         }
         if clear_existing {
@@ -2492,7 +2493,7 @@ impl MusicListApp {
             sec.add(
                 "缓冲",
                 e.buffer_frames
-                    .map(|n| format!("{} 帧（约 {:.1} ms）", n, n as f32 / e.sample_rate.max(1) as f32 * 1000.0))
+                    .map(|n| trf("{} 帧（约 {:.1} ms）", &[&n, &(n as f32 / e.sample_rate.max(1) as f32 * 1000.0)]))
                     .unwrap_or_else(|| "设备默认".into()),
             );
         } else {
@@ -2527,9 +2528,9 @@ impl MusicListApp {
         // 电平 / 播放状态
         let mut sec = ReportSection::new("播放状态");
         let mode_text = match self.mode {
-            AppMode::Home => "首页", AppMode::Project => "项目", AppMode::Player => "播放器",
+            AppMode::Home => tr("首页"), AppMode::Project => tr("项目"), AppMode::Player => tr("播放器"),
         };
-        sec.add("模式", mode_text.to_string());
+        sec.add("模式", mode_text);
         sec.add("当前曲目", self.controller.now.as_ref().map(|n| n.title.clone()).unwrap_or_else(|| "未在播放".into()));
         sec.add("暂停", if self.controller.paused { "是" } else { "否" }.to_string());
         sec.add("电平", format!("音乐 {}（峰值 {}）· 音效 {}（峰值 {}）· L {} / R {}（保持峰值 {}）",
@@ -2551,7 +2552,7 @@ impl MusicListApp {
                 else { format!("{}:{}", self.data.settings.osc_send_host, self.data.settings.osc_send_port) })
         } else { "关闭".into() });
         sec.add("MIDI", if self.data.settings.midi_enabled {
-            format!("启用 · 设备 {}", if self.data.settings.midi_device.is_empty() { "第一个可用".into() } else { self.data.settings.midi_device.clone() })
+            trf("启用 · 设备 {}", &[&if self.data.settings.midi_device.is_empty() { "第一个可用".into() } else { self.data.settings.midi_device.clone() }])
         } else { "关闭".into() });
         sections.push(sec);
 
@@ -2562,7 +2563,7 @@ impl MusicListApp {
         sec.add("自动保存", if self.data.settings.auto_save { "开" } else { "关" }.to_string());
         sec.add("演出锁", if self.data.settings.performance_lock { "开" } else { "关" }.to_string());
         for p in backups.iter().take(5) {
-            sec.note(format!("备份：{}", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+            sec.note(trf("备份：{}", &[&p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()]));
         }
         sections.push(sec);
 
@@ -2591,7 +2592,7 @@ impl MusicListApp {
         if let Some(path) = path {
             match std::fs::write(&path, content.as_bytes()) {
                 Ok(()) => self.show_toast(ToastKind::Success,
-                    format!("已导出诊断报告：{}", path.file_name().unwrap_or_default().to_string_lossy())),
+                    trf("已导出诊断报告：{}", &[&path.file_name().unwrap_or_default().to_string_lossy()])),
                 Err(e) => self.show_toast(ToastKind::Error, format!("写入诊断报告失败：{e}")),
             }
         }
@@ -2663,7 +2664,7 @@ impl MusicListApp {
                 self.midi_receiver = Some(receiver);
                 self.midi_connected = Some(device);
                 self.remote_rx = Some(rx);
-                self.show_toast(ToastKind::Success, "MIDI 输入已连接");
+                self.show_toast(ToastKind::Success, tr("MIDI 输入已连接"));
             }
             Err(e) => self.show_toast(ToastKind::Error, format!("MIDI 连接失败：{e}")),
         }
@@ -2920,7 +2921,7 @@ impl MusicListApp {
             t.markers.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
         }
         self.mark_dirty();
-        self.show_toast(ToastKind::Success, format!("已在 {} 添加标记", fmt_time(time)));
+        self.show_toast(ToastKind::Success, trf("已在 {} 添加标记", &[&fmt_time(time)]));
     }
 
     pub fn remove_marker(&mut self, item_id: u64, index: usize) {
@@ -2962,7 +2963,7 @@ impl MusicListApp {
                     Ok(loaded) => {
                         lines = loaded;
                         source = path.to_string_lossy().to_string();
-                        self.show_toast(ToastKind::Success, format!("已自动加载歌词：{}", path.display()));
+                        self.show_toast(ToastKind::Success, trf("已自动加载歌词：{}", &[&path.display()]));
                     }
                     Err(e) => {
                         self.show_toast(ToastKind::Error, format!("歌词加载失败：{e}"));
@@ -2999,7 +3000,7 @@ impl MusicListApp {
         st.validate();
         if !st.validation.is_empty() {
             // 校验不通过则保留编辑器，提示用户
-            self.show_toast(ToastKind::Error, format!("歌词校验失败：{}", st.validation.join("；")));
+            self.show_toast(ToastKind::Error, trf("歌词校验失败：{}", &[&st.validation.join("；")]));
             self.lyric_editor = Some(st);
             return;
         }
@@ -3009,7 +3010,7 @@ impl MusicListApp {
             item.lyrics_source_path = st.source_path.clone();
         }
         self.mark_dirty();
-        self.show_toast(ToastKind::Success, format!("歌词已保存（{} 行）", st.lines.len()));
+        self.show_toast(ToastKind::Success, trf("歌词已保存（{} 行）", &[&st.lines.len()]));
     }
 
     /// 处理歌词编辑器键盘操作。返回是否消费了按键。
@@ -3149,7 +3150,7 @@ impl MusicListApp {
         let mut export_lrc = false;
         let mut export_mlrc = false;
         let mut window_open = true;
-        egui::Window::new("歌词编辑器")
+        egui::Window::new(tr("歌词编辑器"))
             .id(egui::Id::new("lyric_editor_window"))
             .open(&mut window_open)
             .resizable(true)
@@ -3233,12 +3234,12 @@ impl MusicListApp {
                         st.set_lines(loaded.clone());
                         st.source_path = path.to_string_lossy().to_string();
                     }
-                    self.show_toast(ToastKind::Success, format!("已查找并载入 {} 行歌词，点「下一步：打节奏」开始打点", loaded.len()));
+                    self.show_toast(ToastKind::Success, trf("已查找并载入 {} 行歌词，点「下一步：打节奏」开始打点", &[&loaded.len()]));
                 }
                 Err(e) => self.show_toast(ToastKind::Error, format!("歌词加载失败：{e}")),
             }
         } else {
-            self.show_toast(ToastKind::Info, "同目录未找到 .mlrc.json / .lrc 歌词文件");
+            self.show_toast(ToastKind::Info, tr("同目录未找到 .mlrc.json / .lrc 歌词文件"));
         }
     }
 
@@ -3253,7 +3254,7 @@ impl MusicListApp {
                     st.set_lines(loaded.clone());
                     st.source_path = path.to_string_lossy().to_string();
                 }
-                self.show_toast(ToastKind::Success, format!("已导入 {} 行歌词，点「下一步：打节奏」开始打点", loaded.len()));
+                self.show_toast(ToastKind::Success, trf("已导入 {} 行歌词，点「下一步：打节奏」开始打点", &[&loaded.len()]));
             }
             Err(e) => self.show_toast(ToastKind::Error, format!("歌词导入失败：{e}")),
         }
@@ -3291,7 +3292,7 @@ impl MusicListApp {
             .save_file()
         else { return };
         match std::fs::write(&path, text) {
-            Ok(()) => self.show_toast(ToastKind::Success, format!("歌词已导出到 {}", path.display())),
+            Ok(()) => self.show_toast(ToastKind::Success, trf("歌词已导出到 {}", &[&path.display()])),
             Err(e) => self.show_toast(ToastKind::Error, format!("歌词导出失败：{e}")),
         }
     }
@@ -3564,7 +3565,7 @@ impl MusicListApp {
             ConfirmAction::UnlockPerformance => {
                 self.data.settings.performance_lock = false;
                 self.mark_dirty();
-                self.show_toast(ToastKind::Success, "演出锁已解除：可以继续编辑");
+                self.show_toast(ToastKind::Success, tr("演出锁已解除：可以继续编辑"));
             }
             ConfirmAction::ImportRundown { project_id, program } => {
                 self.finish_import_rundown(project_id, program);
@@ -3581,7 +3582,7 @@ impl MusicListApp {
             return;
         };
         let Some(prog) = self.data.program(pid, gid).cloned() else {
-            self.show_toast(ToastKind::Error, "节目不存在");
+            self.show_toast(ToastKind::Error, tr("节目不存在"));
             return;
         };
         let safe_name: String = prog
@@ -3613,7 +3614,7 @@ impl MusicListApp {
             ),
         };
         let path = rfd::FileDialog::new()
-            .set_title(&format!("导出节目单 · {}", prog.name))
+            .set_title(&trf("导出节目单 · {}", &[&prog.name]))
             .set_file_name(&format!("{safe_name}.{ext}"))
             .add_filter(filter, &[ext])
             .save_file();
@@ -3621,7 +3622,7 @@ impl MusicListApp {
         match std::fs::write(&path, content.as_bytes()) {
             Ok(()) => self.show_toast(
                 ToastKind::Success,
-                format!("已导出：{}", path.file_name().unwrap_or_default().to_string_lossy()),
+                trf("已导出：{}", &[&path.file_name().unwrap_or_default().to_string_lossy()]),
             ),
             Err(e) => self.show_toast(ToastKind::Error, format!("写入失败：{e}")),
         }
@@ -3630,7 +3631,7 @@ impl MusicListApp {
     /// 从 JSON / CSV 导入节目单，确认后作为新节目追加到当前项目
     pub fn import_rundown(&mut self) {
         if self.data.settings.performance_lock {
-            self.show_toast(ToastKind::Info, "演出锁已开启，请先解锁");
+            self.show_toast(ToastKind::Info, tr("演出锁已开启，请先解锁"));
             return;
         }
         let Some(pid) = self.selected_project else {
@@ -3697,7 +3698,7 @@ impl MusicListApp {
         self.mark_dirty();
         self.show_toast(
             ToastKind::Success,
-            format!("已导入节目「{name}」：{} 首音乐 / {} 条音效（请重链音频文件）", counts.0, counts.1),
+            trf("已导入节目「{name}」：{} 首音乐 / {} 条音效（请重链音频文件）", &[&counts.0, &counts.1]),
         );
     }
 
@@ -3927,7 +3928,7 @@ impl MusicListApp {
         match self.mode {
             AppMode::Project => {
                 if self.current_program().is_none() {
-                    self.show_toast(ToastKind::Info, "请先创建项目和节目，再拖入音频文件");
+                    self.show_toast(ToastKind::Info, tr("请先创建项目和节目，再拖入音频文件"));
                     return;
                 }
                 // 根据释放位置判断：落在音效板区域 → 音效；落在播放列表区域 → 音乐
@@ -4452,7 +4453,7 @@ impl MusicListApp {
     fn commit_quick_index(&mut self) {
         let text = std::mem::take(&mut self.quick_index_input);
         let Ok(n) = text.parse::<usize>() else {
-            self.show_toast(ToastKind::Info, "请输入有效的序号");
+            self.show_toast(ToastKind::Info, tr("请输入有效的序号"));
             return;
         };
         if n == 0 {
@@ -4665,13 +4666,13 @@ impl MusicListApp {
                         ui.vertical_centered(|ui| {
                             if cancelled {
                                 ui.label(
-                                    RichText::new("已取消输入 · 松开 Shift 后重新按住可再次输入")
+                                    RichText::new(tr("已取消输入 · 松开 Shift 后重新按住可再次输入"))
                                         .size(13.0)
                                         .color(p.warning),
                                 );
                             } else {
                                 ui.label(
-                                    RichText::new(format!("快速播放 · {}", mode_label))
+                                    RichText::new(trf("快速播放 · {}", &[&mode_label]))
                                         .size(11.0)
                                         .color(p.text_tertiary),
                                 );
@@ -4688,7 +4689,7 @@ impl MusicListApp {
                                         .color(preview.1),
                                 );
                                 ui.label(
-                                    RichText::new("Enter 或松开 Shift 播放 · Esc 取消 · Backspace 退格")
+                                    RichText::new(tr("Enter 或松开 Shift 播放 · Esc 取消 · Backspace 退格"))
                                         .size(10.5)
                                         .color(p.text_tertiary),
                                 );
@@ -4789,16 +4790,16 @@ impl MusicListApp {
                 .width(116.0)
                 .selected_text(
                     RichText::new(match self.mode {
-                        AppMode::Home => "首页",
-                        AppMode::Project => "项目",
-                        AppMode::Player => "播放器",
+                        AppMode::Home => tr("首页"),
+                        AppMode::Project => tr("项目"),
+                        AppMode::Player => tr("播放器"),
                     })
                     .size(13.5)
                     .color(p.text),
                 )
                 .show_ui(ui, |ui| {
                     ui.set_min_width(220.0);
-                    ui.label(RichText::new("切换工作区").size(11.0).color(p.text_tertiary));
+                    ui.label(RichText::new(tr("切换工作区")).size(11.0).color(p.text_tertiary));
                     if ui
                         .selectable_label(self.mode == AppMode::Home, "首页")
                         .clicked()
@@ -4823,7 +4824,7 @@ impl MusicListApp {
                     ui.separator();
                     ui.label(RichText::new(tr("最近项目")).size(11.0).color(p.text_tertiary));
                     if recent.is_empty() {
-                        ui.label(RichText::new("暂无最近项目").size(11.5).color(p.text_tertiary));
+                        ui.label(RichText::new(tr("暂无最近项目")).size(11.5).color(p.text_tertiary));
                     } else {
                         for (pid, name) in &recent {
                             let selected =
@@ -4850,7 +4851,7 @@ impl MusicListApp {
             let mut set_dock: Option<crate::model::PropsDock> = None;
             let mut toggle_props_collapsed = false;
             let mut reset_props_width = false;
-            ui.menu_button(RichText::new("布局").size(12.0), |ui| {
+            ui.menu_button(RichText::new(tr("布局")).size(12.0), |ui| {
                 ui.set_min_width(180.0);
                 let collapsed = self.data.settings.transport_collapsed;
                 if ui
@@ -4861,7 +4862,7 @@ impl MusicListApp {
                     ui.close_menu();
                 }
                 ui.separator();
-                ui.label(RichText::new("属性面板（播放器）").size(11.0).color(p.text_tertiary));
+                ui.label(RichText::new(tr("属性面板（播放器）")).size(11.0).color(p.text_tertiary));
                 let dock = self.data.settings.props_dock;
                 if ui
                     .selectable_label(dock == crate::model::PropsDock::Right, "停靠右侧")
@@ -4888,7 +4889,7 @@ impl MusicListApp {
                     toggle_props_collapsed = true;
                     ui.close_menu();
                 }
-                if ui.button("重置属性面板宽度").clicked() {
+                if ui.button(tr("重置属性面板宽度")).clicked() {
                     reset_props_width = true;
                     ui.close_menu();
                 }
@@ -4954,7 +4955,7 @@ impl MusicListApp {
                 let dark = self.data.settings.theme == ThemeMode::Dark;
                 let theme_label = if dark { "深色" } else { "浅色" };
                 if btn_small(ui, theme_label, &p)
-                    .on_hover_text("切换浅色 / 深色主题")
+                    .on_hover_text(&tr("切换浅色 / 深色主题"))
                     .clicked()
                 {
                     self.data.settings.theme = if dark {
@@ -4994,7 +4995,7 @@ impl MusicListApp {
                 // 缺失文件：有曲目路径不存在时提示，点击打开重链弹窗
                 if missing_n > 0
                     && btn_small(ui, &format!("缺失 {missing_n} 个文件"), &p)
-                        .on_hover_text("有曲目文件路径不存在，点击打开缺失文件重链")
+                        .on_hover_text(&tr("有曲目文件路径不存在，点击打开缺失文件重链"))
                         .clicked()
                 {
                     self.open_missing_dialog();
@@ -5102,7 +5103,7 @@ impl MusicListApp {
                         let (dr, dresp) = ui.allocate_exact_size(egui::vec2(14.0, 24.0), Sense::click());
                         ui.painter().circle_filled(dr.center(), 4.5, p.warning);
                         if dresp
-                            .on_hover_text("有尚未保存的修改，点击保存（Ctrl+S）")
+                            .on_hover_text(&tr("有尚未保存的修改，点击保存（Ctrl+S）"))
                             .clicked()
                         {
                             self.manual_save();
@@ -5251,7 +5252,7 @@ impl MusicListApp {
                         )
                         .inner;
                     if time_resp
-                        .on_hover_text("点击切换时间显示：已播 / 剩余 / 总时长")
+                        .on_hover_text(&tr("点击切换时间显示：已播 / 剩余 / 总时长"))
                         .clicked()
                     {
                         self.time_display_mode = (self.time_display_mode + 1) % 3;
@@ -5264,7 +5265,7 @@ impl MusicListApp {
                         |ui| {
                             ui.set_max_width(jump_w);
                             ui.add_enabled_ui(seekable, |ui| {
-                                ui.label(RichText::new("跳至").size(11.0).color(p.text_tertiary));
+                                ui.label(RichText::new(tr("跳至")).size(11.0).color(p.text_tertiary));
                                 // 编辑中保留用户输入值，避免被实时播放位置覆盖
                                 let mut jump = if self.jump_editing {
                                     self.jump_value
@@ -5280,7 +5281,7 @@ impl MusicListApp {
                                             .fixed_decimals(0)
                                             .suffix(" s"),
                                     )
-                                    .on_hover_text("输入秒数（精确到秒）并回车，或拖动跳转");
+                                    .on_hover_text(&tr("输入秒数（精确到秒）并回车，或拖动跳转"));
                                 if resp.has_focus() || resp.dragged() {
                                     self.jump_value = jump;
                                     self.jump_editing = true;
@@ -5417,7 +5418,7 @@ impl MusicListApp {
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut dialog.value)
                             .desired_width(f32::INFINITY)
-                            .hint_text("输入名称"),
+                            .hint_text(&tr("输入名称")),
                     );
                     if dialog.focus {
                         resp.request_focus();
@@ -5428,7 +5429,7 @@ impl MusicListApp {
                     }
                     ui.add_space(10.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if btn_primary(ui, "确定", &p).clicked() {
+                        if btn_primary(ui, &tr("确定"), &p).clicked() {
                             submit = true;
                         }
                         if btn(ui, &tr("取消"), &p).clicked() {
@@ -5604,7 +5605,7 @@ impl MusicListApp {
                     .show(ui, |ui| {
                         ui.set_min_width(170.0);
                         ui.label(
-                            RichText::new(format!("选择要跳转的标记（{}）", popup.entries.len()))
+                            RichText::new(trf("选择要跳转的标记（{}）", &[&popup.entries.len()]))
                                 .size(11.0)
                                 .color(p.text_tertiary),
                         );
@@ -5617,7 +5618,7 @@ impl MusicListApp {
                                 scroll_pad_top(ui);
                                 for (time, name) in &popup.entries {
                                     let label = if name.trim().is_empty() {
-                                        format!("{}  未命名标记", fmt_time(*time))
+                                        trf("{}  未命名标记", &[&fmt_time(*time)])
                                     } else {
                                         format!("{}  {}", fmt_time(*time), name.trim())
                                     };
@@ -5701,7 +5702,7 @@ impl MusicListApp {
                 )
             })
             .unwrap_or((0, 0.0));
-        egui::Window::new("音乐组属性")
+        egui::Window::new(tr("音乐组属性"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -5716,20 +5717,20 @@ impl MusicListApp {
                     .show(ui, |ui| {
                         crate::app::widgets::scroll_pad_top(ui);
                         // 基础
-                        ui.label(RichText::new("基础").size(12.0).strong().color(p.accent));
+                        ui.label(RichText::new(tr("基础")).size(12.0).strong().color(p.accent));
                         ui.add_space(3.0);
                         ui.label(RichText::new(tr("名称")).size(11.5).color(p.text_tertiary));
                         if ui.add(egui::TextEdit::singleline(&mut group.name).desired_width(f32::INFINITY)).changed() {
                             changed = true;
                         }
                         ui.add_space(4.0);
-                        ui.label(RichText::new("备注（主持提示 / 曲目背景）").size(11.5).color(p.text_tertiary));
+                        ui.label(RichText::new(tr("备注（主持提示 / 曲目背景）")).size(11.5).color(p.text_tertiary));
                         if ui.add(egui::TextEdit::multiline(&mut group.notes).desired_rows(2).desired_width(f32::INFINITY)).changed() {
                             changed = true;
                         }
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("组颜色").size(11.5).color(p.text_secondary));
+                            ui.label(RichText::new(tr("组颜色")).size(11.5).color(p.text_secondary));
                             let mut rgb = Self::hex_to_rgb_local(&group.color);
                             if ui.color_edit_button_srgb(&mut rgb).changed() {
                                 group.color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
@@ -5757,13 +5758,13 @@ impl MusicListApp {
                         ui.label(RichText::new(tr("播放")).size(12.0).strong().color(p.accent));
                         ui.add_space(3.0);
                         if toggle(ui, &mut group.auto_next, "组内自动下一首", &p)
-                            .on_hover_text("开启后组内曲目播完自动播放组内下一首")
+                            .on_hover_text(&tr("开启后组内曲目播完自动播放组内下一首"))
                             .changed()
                         {
                             changed = true;
                         }
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("组播放模式").size(11.5).color(p.text_secondary));
+                            ui.label(RichText::new(tr("组播放模式")).size(11.5).color(p.text_secondary));
                             egui::ComboBox::from_id_salt("group_play_mode")
                                 .selected_text(match group.play_mode {
                                     GroupPlayMode::Normal => "正常",
@@ -5786,16 +5787,16 @@ impl MusicListApp {
                                 });
                         });
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("整组重复").size(11.5).color(p.text_secondary));
+                            ui.label(RichText::new(tr("整组重复")).size(11.5).color(p.text_secondary));
                             ui.add(egui::DragValue::new(&mut group.repeat).range(1..=99).speed(0.1));
-                            ui.label(RichText::new("次").size(11.0).color(p.text_tertiary));
+                            ui.label(RichText::new(tr("次")).size(11.0).color(p.text_tertiary));
                         });
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("组后延时").size(11.5).color(p.text_secondary));
+                            ui.label(RichText::new(tr("组后延时")).size(11.5).color(p.text_secondary));
                             ui.add(egui::DragValue::new(&mut group.delay_sec).range(0.0..=3600.0).speed(0.1).suffix(" 秒"));
                         });
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("组快捷键").size(11.5).color(p.text_secondary));
+                            ui.label(RichText::new(tr("组快捷键")).size(11.5).color(p.text_secondary));
                             if ui.button(group.hotkey.clone().unwrap_or_else(|| "未绑定".into())).clicked() {
                                 // 录制：Esc 取消 / Backspace 清除
                                 self.recording = Some(HotkeyTarget::Group { project_id: target.project_id, program_id: target.program_id, group_id: target.group_id });
@@ -5890,7 +5891,7 @@ impl MusicListApp {
                                 });
                             }
                         });
-                        if btn_small(ui, "重置组 EQ", &p).clicked() {
+                        if btn_small(ui, &tr("重置组 EQ"), &p).clicked() {
                             group.eq.reset();
                             changed = true;
                             audio_changed = true;
@@ -5904,7 +5905,7 @@ impl MusicListApp {
                                 delete = true;
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if btn_primary(ui, "完成", &p).clicked() {
+                                if btn_primary(ui, &tr("完成"), &p).clicked() {
                                     close_clicked = true;
                                 }
                             });
@@ -5948,8 +5949,8 @@ impl MusicListApp {
         self.data = data;
         self.p = crate::app::theme::apply(ctx, self.data.settings.theme);
         self.applied_theme = self.data.settings.theme;
-        let _ = i18n::reload(self.data.settings.language);
-        self.applied_language = self.data.settings.language;
+        let _ = i18n::reload(&self.data.settings.language);
+        self.applied_language = self.data.settings.language.clone();
         self.selected_item = None;
         self.selected_set.clear();
         self.select_anchor = None;
@@ -5977,7 +5978,7 @@ impl MusicListApp {
         let mut open = true;
         let mut close = false;
         let mut restore: Option<PathBuf> = None;
-        egui::Window::new("检测到上次未正常退出")
+        egui::Window::new(tr("检测到上次未正常退出"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -5995,12 +5996,12 @@ impl MusicListApp {
                 ui.add_space(8.0);
                 if dlg.backups.is_empty() {
                     ui.label(
-                        RichText::new("暂无可恢复的备份，将继续使用当前数据。")
+                        RichText::new(tr("暂无可恢复的备份，将继续使用当前数据。"))
                             .size(11.5)
                             .color(p.text_tertiary),
                     );
                 } else {
-                    ui.label(RichText::new("可用备份").size(11.5).strong().color(p.text));
+                    ui.label(RichText::new(tr("可用备份")).size(11.5).strong().color(p.text));
                     for (path, when) in &dlg.backups {
                         ui.horizontal(|ui| {
                             ui.add_sized(
@@ -6011,14 +6012,14 @@ impl MusicListApp {
                                         .color(p.text_secondary),
                                 ),
                             );
-                            if btn_small(ui, "恢复", &p).clicked() {
+                            if btn_small(ui, &tr("恢复"), &p).clicked() {
                                 restore = Some(path.clone());
                             }
                         });
                     }
                     ui.add_space(2.0);
                     ui.label(
-                        RichText::new("恢复前会自动备份当前数据，可再次回退。")
+                        RichText::new(tr("恢复前会自动备份当前数据，可再次回退。"))
                             .size(11.0)
                             .color(p.text_tertiary),
                     );
@@ -6031,7 +6032,7 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if btn_primary(ui, "继续使用当前数据", &p).clicked() {
+                    if btn_primary(ui, &tr("继续使用当前数据"), &p).clicked() {
                         close = true;
                     }
                 });
@@ -6041,7 +6042,7 @@ impl MusicListApp {
                 Ok(data) => {
                     self.adopt_recovered_data(ctx, data);
                     self.recovery = None;
-                    self.show_toast(ToastKind::Success, "已从备份恢复数据");
+                    self.show_toast(ToastKind::Success, tr("已从备份恢复数据"));
                 }
                 Err(e) => {
                     if let Some(r) = &mut self.recovery {
@@ -6069,7 +6070,7 @@ impl MusicListApp {
                             item_id: item.id,
                             title: item.title.clone(),
                             path: item.path.clone(),
-                            location: format!("{} / {} / 播放列表", project.name, program.name),
+                            location: trf("{} / {} / 播放列表", &[&project.name, &program.name]),
                         });
                     }
                 }
@@ -6079,7 +6080,7 @@ impl MusicListApp {
                             item_id: item.id,
                             title: item.title.clone(),
                             path: item.path.clone(),
-                            location: format!("{} / {} / 音效板", project.name, program.name),
+                            location: trf("{} / {} / 音效板", &[&project.name, &program.name]),
                         });
                     }
                 }
@@ -6189,7 +6190,7 @@ impl MusicListApp {
     /// 重链实现：更新路径、重新探测时长、停止正在播放的该项并清理波形缓存；不刷新缺失列表
     fn relink_track_impl(&mut self, id: u64, new_path: PathBuf) -> Result<String, String> {
         if !new_path.is_file() {
-            return Err(format!("文件不存在：{}", new_path.display()));
+            return Err(trf("文件不存在：{}", &[&new_path.display()]));
         }
         let probe_tx = self.probe_tx.clone();
         let title = {
@@ -6248,7 +6249,7 @@ impl MusicListApp {
             None => return,
         };
         let found_count = entries.iter().filter(|e| found.contains_key(&e.item_id)).count();
-        egui::Window::new("缺失文件重链")
+        egui::Window::new(tr("缺失文件重链"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -6258,7 +6259,7 @@ impl MusicListApp {
                 ui.set_width(640.0);
                 if entries.is_empty() {
                     ui.label(
-                        RichText::new("所有曲目文件均已找到，没有缺失文件。")
+                        RichText::new(tr("所有曲目文件均已找到，没有缺失文件。"))
                             .size(12.5)
                             .color(p.text_secondary),
                     );
@@ -6275,11 +6276,11 @@ impl MusicListApp {
                     ui.horizontal(|ui| {
                         if searching {
                             ui.label(
-                                RichText::new("正在自动查找同名文件…")
+                                RichText::new(tr("正在自动查找同名文件…"))
                                     .size(11.5)
                                     .color(p.text_tertiary),
                             );
-                        } else if btn_small(ui, "自动查找", &p).clicked() {
+                        } else if btn_small(ui, &tr("自动查找"), &p).clicked() {
                             auto_search = true;
                         }
                         if found_count > 0
@@ -6287,7 +6288,7 @@ impl MusicListApp {
                         {
                             apply_all = true;
                         }
-                        if btn_small(ui, "重新检查", &p).clicked() {
+                        if btn_small(ui, &tr("重新检查"), &p).clicked() {
                             recheck = true;
                         }
                     });
@@ -6339,11 +6340,11 @@ impl MusicListApp {
                                                 );
                                             });
                                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                if btn_small(ui, "重新定位…", &p).clicked() {
+                                                if btn_small(ui, &tr("重新定位…"), &p).clicked() {
                                                     pick_one = Some(e.item_id);
                                                 }
                                                 if let Some(path) = alt {
-                                                    if btn_small(ui, "应用", &p).clicked() {
+                                                    if btn_small(ui, &tr("应用"), &p).clicked() {
                                                         apply_one = Some((e.item_id, path.clone()));
                                                     }
                                                 }
@@ -6381,7 +6382,7 @@ impl MusicListApp {
                         close_clicked = true;
                     }
                     if searching {
-                        ui.label(RichText::new("查找中…").size(11.0).color(p.text_tertiary));
+                        ui.label(RichText::new(tr("查找中…")).size(11.0).color(p.text_tertiary));
                     }
                 });
             });
@@ -6463,7 +6464,7 @@ impl MusicListApp {
         let mut retry_engine = false;
         let current = self.data.settings.audio_device.clone();
         let active_name = self.engine.as_ref().map(|e| e.device_name.clone());
-        egui::Window::new("音频输出与诊断")
+        egui::Window::new(tr("音频输出与诊断"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -6472,7 +6473,7 @@ impl MusicListApp {
             .show(ctx, |ui| {
                 ui.set_width(330.0);
                 ui.label(
-                    RichText::new("选择音频输出设备（切换后当前播放会停止）")
+                    RichText::new(tr("选择音频输出设备（切换后当前播放会停止）"))
                         .size(11.5)
                         .color(p.text_tertiary),
                 );
@@ -6495,7 +6496,7 @@ impl MusicListApp {
                 }
                 if devices.is_empty() {
                     ui.label(
-                        RichText::new("未枚举到输出设备").size(12.0).color(p.text_tertiary),
+                        RichText::new(tr("未枚举到输出设备")).size(12.0).color(p.text_tertiary),
                     );
                 }
                 ui.add_space(6.0);
@@ -6541,14 +6542,14 @@ impl MusicListApp {
                             .size(11.5)
                             .color(p.danger),
                     );
-                    if btn_small(ui, "重试启动音频引擎", &p).clicked() {
+                    if btn_small(ui, &tr("重试启动音频引擎"), &p).clicked() {
                         retry_engine = true;
                     }
                 }
                 ui.add_space(4.0);
                 hline(ui, &p);
                 ui.add_space(4.0);
-                ui.label(RichText::new("诊断").size(12.0).strong().color(p.text_secondary));
+                ui.label(RichText::new(tr("诊断")).size(12.0).strong().color(p.text_secondary));
                 ui.label(
                     RichText::new(format!(
                         "CPU {:.1}% · 内存 {} · 削波指示 {}",
@@ -6612,20 +6613,20 @@ impl MusicListApp {
                     .color(p.text_tertiary),
                 );
                 ui.label(
-                    RichText::new("设备列表每 2 秒自动刷新，支持热插拔；切换设备会停止当前播放。")
+                    RichText::new(tr("设备列表每 2 秒自动刷新，支持热插拔；切换设备会停止当前播放。"))
                         .size(10.5)
                         .color(p.text_tertiary),
                 );
                 ui.horizontal(|ui| {
-                    if btn_small(ui, "刷新设备列表", &p).clicked() {
+                    if btn_small(ui, &tr("刷新设备列表"), &p).clicked() {
                         self.audio_devices = AudioEngine::list_devices();
                     }
-                    if btn_small(ui, "导出诊断报告…", &p).clicked() {
+                    if btn_small(ui, &tr("导出诊断报告…"), &p).clicked() {
                         self.export_diagnostics(false);
                     }
-                    if btn_small(ui, "清空日志", &p).clicked() {
+                    if btn_small(ui, &tr("清空日志"), &p).clicked() {
                         diag_log::clear();
-                        self.show_toast(ToastKind::Info, "诊断日志已清空");
+                        self.show_toast(ToastKind::Info, tr("诊断日志已清空"));
                     }
                 })
             });
@@ -6658,15 +6659,15 @@ impl MusicListApp {
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.set_width(450.0);
-                ui.label(RichText::new("项目名称").size(12.0).color(p.text_secondary));
+                ui.label(RichText::new(tr("项目名称")).size(12.0).color(p.text_secondary));
                 ui.add_space(3.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut dlg.name)
                         .desired_width(f32::INFINITY)
-                        .hint_text("例如：元旦晚会"),
+                        .hint_text(&tr("例如：元旦晚会")),
                 );
                 ui.add_space(10.0);
-                ui.label(RichText::new("存储位置（必选）").size(12.0).color(p.text_secondary));
+                ui.label(RichText::new(tr("存储位置（必选）")).size(12.0).color(p.text_secondary));
                 ui.add_space(4.0);
                 let card_w = ((ui.available_width() - 8.0) / 2.0).max(120.0);
                 ui.horizontal(|ui| {
@@ -6720,12 +6721,12 @@ impl MusicListApp {
                 ui.add_space(4.0);
                 if dlg.path.is_empty() {
                     ui.label(
-                        RichText::new("尚未选择存储位置").size(11.5).color(p.warning),
+                        RichText::new(tr("尚未选择存储位置")).size(11.5).color(p.warning),
                     );
                 } else {
                     ui.add(
                         egui::Label::new(
-                            RichText::new(format!("位置：{}", dlg.path))
+                            RichText::new(trf("位置：{}", &[&dlg.path]))
                                 .size(11.5)
                                 .color(p.text_secondary),
                         )
@@ -6738,7 +6739,7 @@ impl MusicListApp {
                 }
                 ui.add_space(12.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if btn_primary(ui, "创建项目", &p).clicked() {
+                    if btn_primary(ui, &tr("创建项目"), &p).clicked() {
                         submit = true;
                     }
                     if btn(ui, &tr("取消"), &p).clicked() {
@@ -6818,7 +6819,7 @@ impl MusicListApp {
                     .color(p.text_secondary),
                 );
                 ui.add_space(12.0);
-                if btn_primary(ui, "选择项目文件（.json）…", &p).clicked() {
+                if btn_primary(ui, &tr("选择项目文件（.json）…"), &p).clicked() {
                     pick_file = true;
                 }
                 ui.add_space(6.0);
@@ -6879,7 +6880,7 @@ impl MusicListApp {
         let mut finish = false;
         let mut pick_project = false;
         let mut pick_player = false;
-        egui::Window::new("欢迎使用 MusicList")
+        egui::Window::new(tr("欢迎使用 MusicList"))
             .collapsible(false)
             .resizable(false)
             .default_width(620.0)
@@ -6893,16 +6894,16 @@ impl MusicListApp {
                     paint_icon(ui.painter(), rect.shrink(6.0), Icon::Music, p.accent_text);
                     ui.add_space(4.0);
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("MusicList 初始设置").size(18.0).strong().color(p.text));
+                        ui.label(RichText::new(tr("MusicList 初始设置")).size(18.0).strong().color(p.text));
                         ui.label(
-                            RichText::new("开始之前，请告诉我们你主要打算如何使用它")
+                            RichText::new(tr("开始之前，请告诉我们你主要打算如何使用它"))
                                 .size(12.0)
                                 .color(p.text_secondary),
                         );
                     });
                 });
                 ui.add_space(12.0);
-                ui.label(RichText::new("用途").size(12.5).strong().color(p.text_secondary));
+                ui.label(RichText::new(tr("用途")).size(12.5).strong().color(p.text_secondary));
                 ui.add_space(4.0);
                 let card_w = ((ui.available_width() - 10.0) / 2.0).max(180.0);
                 ui.horizontal(|ui| {
@@ -6946,13 +6947,13 @@ impl MusicListApp {
                 }
                 ui.add_space(2.0);
                 ui.label(
-                    RichText::new("开启后双击音频文件会用 MusicList 打开；仅写入当前用户注册表，不会覆盖你已有的默认关联，可随时在设置中关闭。")
+                    RichText::new(tr("开启后双击音频文件会用 MusicList 打开；仅写入当前用户注册表，不会覆盖你已有的默认关联，可随时在设置中关闭。"))
                         .size(11.0)
                         .color(p.text_tertiary),
                 );
                 ui.add_space(14.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if btn_primary(ui, "开始使用", &p).clicked() {
+                    if btn_primary(ui, &tr("开始使用"), &p).clicked() {
                         finish = true;
                     }
                 });
@@ -6977,7 +6978,7 @@ impl MusicListApp {
                                 "已关联 {} 种音频格式{}",
                                 res.linked,
                                 if res.skipped > 0 {
-                                    format!("（跳过 {} 种已有默认关联的格式）", res.skipped)
+                                    trf("（跳过 {} 种已有默认关联的格式）", &[&res.skipped])
                                 } else {
                                     String::new()
                                 }
@@ -7385,7 +7386,7 @@ impl MusicListApp {
                 program_id,
                 slot,
             } => {
-                let mut msg = format!("松手后移到音效板第 {} 格", slot + 1);
+                let mut msg = trf("松手后移到音效板第 {} 格", &[&(slot + 1)]);
                 if let Some(prog) = self.data.program(*project_id, *program_id) {
                     let occupant = prog
                         .soundboard
@@ -7821,7 +7822,7 @@ fn mixer_fader(ui: &mut Ui, p: &Palette, value: &mut f32, height: f32) -> bool {
     if hovered {
         painter.circle_stroke(kc, r + 2.0, Stroke::new(1.2_f32, p.accent));
     }
-    let _ = resp.on_hover_text("拖动调节音量，双击回到 100%");
+    let _ = resp.on_hover_text(&tr("拖动调节音量，双击回到 100%"));
     changed
 }
 
@@ -8067,7 +8068,7 @@ fn command_palette_entry(ui: &mut Ui, p: &Palette, width: f32) -> bool {
         FontId::proportional(10.0),
         p.text_secondary,
     );
-    resp.on_hover_text("打开命令面板（Ctrl+K）").clicked()
+    resp.on_hover_text(&tr("打开命令面板（Ctrl+K）")).clicked()
 }
 
 /// 顶栏输出设备切换器：直接显示当前输出设备名
@@ -8115,7 +8116,7 @@ fn device_selector_button(ui: &mut Ui, p: &Palette, name: &str, active: bool) ->
         Icon::ChevronDown,
         p.text_secondary,
     );
-    resp.on_hover_text("音频输出设备与诊断：点击切换输出设备")
+    resp.on_hover_text(&tr("音频输出设备与诊断：点击切换输出设备"))
 }
 
 /// 底栏手动闪避按钮（激活时高亮；按住左/右 Alt 也会同步高亮）
@@ -8146,7 +8147,7 @@ fn duck_button(ui: &mut Ui, p: &Palette, active: bool) -> Response {
     painter.text(
         rect.center(),
         Align2::CENTER_CENTER,
-        "闪避",
+        &tr("闪避"),
         FontId::proportional(12.5),
         if active { p.accent } else { p.text },
     );
@@ -8210,10 +8211,10 @@ impl App for MusicListApp {
             self.applied_theme = self.data.settings.theme;
         }
         if self.applied_language != self.data.settings.language {
-            if let Err(e) = i18n::reload(self.data.settings.language) {
+            if let Err(e) = i18n::reload(&self.data.settings.language) {
                 self.show_toast(ToastKind::Error, format!("语言加载失败：{e}"));
             }
-            self.applied_language = self.data.settings.language;
+            self.applied_language = self.data.settings.language.clone();
         }
 
         // 快捷键录制优先处理

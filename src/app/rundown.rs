@@ -7,6 +7,7 @@
 //!
 //! 所有导出内容都来自 Program 及 TrackItem 的既有字段，不引入新的持久化模型。
 
+use crate::app::i18n::trf;
 use crate::model::{
     AutoNextMode, Program, SfxRoute, SfxTriggerMode, TrackItem, TrackMarker,
 };
@@ -312,7 +313,7 @@ pub fn export_cue_html(prog: &Program) -> String {
     out.push_str("th{background:#eee}.num{width:36px;text-align:center}.time{white-space:nowrap}.cue{background:#fffbe6}");
     out.push_str("@media print{body{margin:12mm;font-size:10px}table{font-size:9px}th,td{padding:3px 5px}}");
     out.push_str("</style></head><body>");
-    out.push_str(&format!("<h1>节目单 · {}</h1>", esc(&prog.name)));
+    out.push_str(&trf("<h1>节目单 · {}</h1>", &[&esc(&prog.name)]));
     out.push_str(&format!(
         "<p>曲目 {} 首 · 音效 {} 条 · 音乐组 {} 个</p>",
         prog.playlist.len(),

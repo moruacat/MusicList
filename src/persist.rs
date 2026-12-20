@@ -1,3 +1,4 @@
+use crate::app::i18n::trf;
 use crate::model::{AppData, Project, ProjectStorage};
 use std::path::{Path, PathBuf};
 
@@ -105,7 +106,7 @@ fn write_json_atomic(path: &Path, json: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
-                .map_err(|e| format!("无法创建目录 {}：{e}", parent.display()))?;
+                .map_err(|e| trf("无法创建目录 {}：{e}", &[&parent.display()]))?;
         }
     }
     let tmp = path.with_extension("tmp");
@@ -134,7 +135,7 @@ pub fn save_project_to_storage(project: &Project) -> Result<(), String> {
 /// 保存数据（先写临时文件再替换，避免写入中断损坏配置），并同步写出各项目文件
 pub fn save(data: &AppData) -> Result<(), String> {
     let dir = data_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建数据目录 {}：{e}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|e| trf("无法创建数据目录 {}：{e}", &[&dir.display()]))?;
     let json = serde_json::to_string_pretty(data).map_err(|e| format!("序列化失败：{e}"))?;
     rotate_backup(&dir);
     write_json_atomic(&dir.join("data.json"), &json)?;

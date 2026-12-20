@@ -1,5 +1,6 @@
 //! 首页：模式入口与最近项目
 
+use crate::app::i18n::trf;
 use crate::app::i18n::tr;
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
@@ -170,7 +171,7 @@ impl MusicListApp {
                             ui.vertical(|ui| {
                                 ui.label(RichText::new("MusicList").size(26.0).strong().color(p.text));
                                 ui.label(
-                                    RichText::new("音乐节目排歌台 · 本地音乐播放器")
+                                    RichText::new(tr("音乐节目排歌台 · 本地音乐播放器"))
                                         .size(13.0)
                                         .color(p.text_secondary),
                                 );
@@ -221,7 +222,7 @@ impl MusicListApp {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(tr("最近项目")).size(15.0).strong().color(p.text));
                             ui.label(
-                                RichText::new(format!("共 {} 个项目", self.data.projects.len()))
+                                RichText::new(trf("共 {} 个项目", &[&self.data.projects.len()]))
                                     .size(11.5)
                                     .color(p.text_tertiary),
                             );

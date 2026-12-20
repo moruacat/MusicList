@@ -3,6 +3,7 @@
 //! - `LyricEditorState`：独立歌词编辑窗口的会话状态（编辑哪首曲目、当前行/字、校验提示）。
 //! - 绘制方法由 App 调用，回调式拿播放位置与执行打点，避免持有 App 借用。
 
+use crate::app::i18n::trf;
 use crate::app::lyrics;
 use crate::app::widgets::{btn, btn_primary, btn_small, fmt_time, hline};
 use crate::app::theme::Palette;
@@ -379,7 +380,7 @@ pub fn ui_lyrics_bar(
             if btn_small(ui, if visible { "隐藏" } else { "显示" }, p).clicked() {
                 toggle_clicked = true;
             }
-            if btn_small(ui, "编辑歌词…", p).clicked() {
+            if btn_small(ui, &tr("编辑歌词…"), p).clicked() {
                 editor_clicked = true;
             }
         });
@@ -430,13 +431,13 @@ pub fn ui_lyrics_editor(
         ui.spacing_mut().item_spacing.x = 4.0;
         let w1 = if st.phase == LyricPhase::Write { p.accent } else { p.text_tertiary };
         let w2 = if st.phase == LyricPhase::Rhythm { p.accent } else { p.text_tertiary };
-        if ui.add(egui::Label::new(RichText::new("① 编写歌词").size(12.0).strong().color(w1))
+        if ui.add(egui::Label::new(RichText::new(tr("① 编写歌词")).size(12.0).strong().color(w1))
             .sense(egui::Sense::click())).clicked()
         {
             st.to_write();
         }
         ui.label(RichText::new("→").size(11.0).color(p.text_tertiary));
-        if ui.add(egui::Label::new(RichText::new("② 打节奏").size(12.0).strong().color(w2))
+        if ui.add(egui::Label::new(RichText::new(tr("② 打节奏")).size(12.0).strong().color(w2))
             .sense(egui::Sense::click())).clicked()
         {
             st.to_rhythm();
@@ -449,7 +450,7 @@ pub fn ui_lyrics_editor(
         // ===== ① 编写歌词：整首歌词文本编辑 =====
         ui.add_space(2.0);
         ui.label(
-            RichText::new("每行一句歌词，可直接粘贴整首歌词。写完后点「下一步：打节奏」。")
+            RichText::new(tr("每行一句歌词，可直接粘贴整首歌词。写完后点「下一步：打节奏」。"))
                 .size(11.0)
                 .color(p.text_secondary),
         );
@@ -465,7 +466,7 @@ pub fn ui_lyrics_editor(
                         .desired_width(f32::INFINITY)
                         .desired_rows(12)
                         .font(egui::TextStyle::Body)
-                        .hint_text("在这里输入或粘贴歌词，每行一句…"),
+                        .hint_text(&tr("在这里输入或粘贴歌词，每行一句…")),
                 );
             });
         ui.add_space(4.0);
@@ -484,7 +485,7 @@ pub fn ui_lyrics_editor(
                 action = EditorAction::ImportMlrc;
             }
             if btn(ui, &tr("自动查找"), p)
-                .on_hover_text("查找同目录同名 .mlrc.json / .lrc")
+                .on_hover_text(&tr("查找同目录同名 .mlrc.json / .lrc"))
                 .clicked()
             {
                 action = EditorAction::AutoFind;
@@ -492,7 +493,7 @@ pub fn ui_lyrics_editor(
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if btn_primary(ui, "下一步：打节奏 →", p).clicked() {
+            if btn_primary(ui, &tr("下一步：打节奏 →"), p).clicked() {
                 st.to_rhythm();
             }
             if btn(ui, &tr("导出 LRC"), p).clicked() {
@@ -505,7 +506,7 @@ pub fn ui_lyrics_editor(
         if !st.validation.is_empty() {
             ui.add_space(4.0);
             ui.label(
-                RichText::new(format!("校验：{}", st.validation.join("；")))
+                RichText::new(trf("校验：{}", &[&st.validation.join("；")]))
                     .size(10.5)
                     .color(p.warning),
             );
@@ -530,7 +531,7 @@ pub fn ui_lyrics_editor(
             action = EditorAction::ExportMlrc;
         }
         if btn(ui, &tr("自动查找"), p)
-            .on_hover_text("查找同目录同名 .mlrc.json / .lrc")
+            .on_hover_text(&tr("查找同目录同名 .mlrc.json / .lrc"))
             .clicked()
         {
             action = EditorAction::AutoFind;
@@ -542,8 +543,8 @@ pub fn ui_lyrics_editor(
         if btn_small(ui, play_label, p).clicked() {
             action = EditorAction::PlayPause;
         }
-        if btn_small(ui, "↺ 重打本句", p)
-            .on_hover_text("回到本句开头，重新打这一句的节奏")
+        if btn_small(ui, &tr("↺ 重打本句"), p)
+            .on_hover_text(&tr("回到本句开头，重新打这一句的节奏"))
             .clicked()
         {
             action = EditorAction::JumpLineStart;
@@ -558,7 +559,7 @@ pub fn ui_lyrics_editor(
     });
     ui.add_space(3.0);
     ui.label(
-        RichText::new("播放歌曲，点字选目标 → 按住空格唱这个字、松开结束（按住多久=唱多久）· 绿色=已打点 · 退格撤销")
+        RichText::new(tr("播放歌曲，点字选目标 → 按住空格唱这个字、松开结束（按住多久=唱多久）· 绿色=已打点 · 退格撤销"))
             .size(10.5)
             .color(p.text_tertiary),
     );
@@ -671,7 +672,7 @@ pub fn ui_lyrics_editor(
     if !st.validation.is_empty() {
         ui.add_space(4.0);
         ui.label(
-            RichText::new(format!("校验：{}", st.validation.join("；")))
+            RichText::new(trf("校验：{}", &[&st.validation.join("；")]))
                 .size(10.5)
                 .color(p.warning),
         );
@@ -691,13 +692,13 @@ pub fn ui_lyrics_editor(
     ui.add_space(8.0);
     hline(ui, p);
     ui.horizontal(|ui| {
-        if btn(ui, "← 上一步：改歌词", p).clicked() {
+        if btn(ui, &tr("← 上一步：改歌词"), p).clicked() {
             st.to_write();
         }
-        if btn_primary(ui, "保存并关闭", p).clicked() {
+        if btn_primary(ui, &tr("保存并关闭"), p).clicked() {
             action = EditorAction::Save;
         }
-        if btn(ui, "校验", p).clicked() {
+        if btn(ui, &tr("校验"), p).clicked() {
             st.validate();
         }
     });

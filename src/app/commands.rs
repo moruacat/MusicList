@@ -1,5 +1,6 @@
 //! 命令面板：命令定义、过滤与动作枚举
 
+use crate::app::i18n::tr;
 use crate::model::AppMode;
 
 #[derive(Clone, Debug)]
@@ -37,7 +38,7 @@ pub enum PaletteAction {
 
 #[derive(Clone, Debug)]
 pub struct PaletteCommand {
-    pub category: &'static str,
+    pub category: String,
     pub title: String,
     pub shortcut: &'static str,
     pub action: PaletteAction,
@@ -45,14 +46,14 @@ pub struct PaletteCommand {
 }
 
 fn cmd(
-    category: &'static str,
+    category: &str,
     title: &str,
     shortcut: &'static str,
     action: PaletteAction,
     keywords: &'static str,
 ) -> PaletteCommand {
     PaletteCommand {
-        category,
+        category: category.to_string(),
         title: title.to_string(),
         shortcut,
         action,
@@ -63,37 +64,37 @@ fn cmd(
 /// 根据当前模式生成命令列表
 pub fn build_commands(mode: AppMode) -> Vec<PaletteCommand> {
     let mut list = vec![
-        cmd("编辑", "撤销", "Ctrl+Z", PaletteAction::Undo, "undo 回退"),
-        cmd("编辑", "重做", "Ctrl+Y", PaletteAction::Redo, "redo 恢复"),
-        cmd("编辑", "保存当前项目与配置", "Ctrl+S", PaletteAction::Save, "save 写入"),
-        cmd("播放", "播放 / 暂停", "Space", PaletteAction::PlayPause, "play pause 继续"),
-        cmd("播放", "停止播放", "", PaletteAction::Stop, "stop 停止"),
-        cmd("播放", "上一首", "←", PaletteAction::PrevTrack, "prev 上一条"),
-        cmd("播放", "下一首", "→", PaletteAction::NextTrack, "next 下一条"),
-        cmd("播放", "切换手动闪避", "Alt", PaletteAction::ToggleDuck, "duck 闪避 压低音乐"),
-        cmd("工作区", "切换到首页", "", PaletteAction::SwitchMode(AppMode::Home), "home 首页"),
-        cmd("工作区", "切换到项目模式", "", PaletteAction::SwitchMode(AppMode::Project), "project 排歌 项目"),
-        cmd("工作区", "切换到播放器模式", "", PaletteAction::SwitchMode(AppMode::Player), "player 播放器"),
-        cmd("文件", "新建项目…", "", PaletteAction::NewProject, "new project 创建"),
-        cmd("文件", "打开项目…", "", PaletteAction::OpenProject, "open project 导入"),
-        cmd("文件", "添加音频文件到当前列表", "Ctrl+O", PaletteAction::AddFiles, "add files 音乐 音效"),
-        cmd("文件", "添加音频文件夹到当前列表", "", PaletteAction::AddFolder, "add folder 目录"),
-        cmd("项目", "新建节目…", "", PaletteAction::NewProgram, "program 节目"),
-        cmd("项目", "新建音乐组…", "", PaletteAction::NewGroup, "group 分组"),
-        cmd("项目", "清空当前播放列表", "", PaletteAction::ClearPlaylist, "clear 清空"),
-        cmd("项目", "编辑选中曲目的波形与区段…", "", PaletteAction::OpenWaveEditor, "waveform 波形 区段 选取"),
-        cmd("项目", "导出节目单 (JSON 完整快照)…", "", PaletteAction::ExportRundownJson, "export rundown json 节目单 导出"),
-        cmd("项目", "导出节目单 (CSV 表格)…", "", PaletteAction::ExportRundownCsv, "export rundown csv 节目单 导出"),
-        cmd("项目", "导出可打印 cue 表 (HTML)…", "", PaletteAction::ExportRundownCue, "export cue print html 节目单 导出"),
-        cmd("项目", "导入节目单 (JSON / CSV)…", "", PaletteAction::ImportRundown, "import rundown json csv 节目单 导入"),
-        cmd("设置", "导出诊断报告 (文本)…", "", PaletteAction::ExportDiagnostics, "diagnostics export log 日志 诊断 报告"),
-        cmd("设置", "导出诊断报告 (JSON)…", "", PaletteAction::ExportDiagnosticsJson, "diagnostics export json 日志 诊断 报告"),
-        cmd("设置", "打开设置", "", PaletteAction::OpenSettings, "settings 设置"),
-        cmd("设置", "音频输出设备…", "", PaletteAction::OpenDevices, "device audio 设备 输出"),
-        cmd("设置", "切换深色 / 浅色主题", "", PaletteAction::ToggleTheme, "theme dark light 主题 外观"),
-        cmd("音频", "开关音效压低音乐（闪避）", "", PaletteAction::ToggleAutoDuck, "duck 自动压低 音效"),
-        cmd("音频", "开关自动压制（限幅）", "", PaletteAction::ToggleAutoLimit, "limiter 限幅 过载"),
-        cmd("音频", "开关总均衡器", "", PaletteAction::ToggleMasterEq, "eq 均衡器 总均衡"),
+        cmd(&tr("编辑"), &tr("撤销"), "Ctrl+Z", PaletteAction::Undo, "undo 回退"),
+        cmd(&tr("编辑"), &tr("重做"), "Ctrl+Y", PaletteAction::Redo, "redo 恢复"),
+        cmd(&tr("编辑"), &tr("保存当前项目与配置"), "Ctrl+S", PaletteAction::Save, "save 写入"),
+        cmd(&tr("播放"), &tr("播放 / 暂停"), "Space", PaletteAction::PlayPause, "play pause 继续"),
+        cmd(&tr("播放"), &tr("停止播放"), "", PaletteAction::Stop, "stop 停止"),
+        cmd(&tr("播放"), &tr("上一首"), "←", PaletteAction::PrevTrack, "prev 上一条"),
+        cmd(&tr("播放"), &tr("下一首"), "→", PaletteAction::NextTrack, "next 下一条"),
+        cmd(&tr("播放"), &tr("切换手动闪避"), "Alt", PaletteAction::ToggleDuck, "duck 闪避 压低音乐"),
+        cmd(&tr("工作区"), &tr("切换到首页"), "", PaletteAction::SwitchMode(AppMode::Home), "home 首页"),
+        cmd(&tr("工作区"), &tr("切换到项目模式"), "", PaletteAction::SwitchMode(AppMode::Project), "project 排歌 项目"),
+        cmd(&tr("工作区"), &tr("切换到播放器模式"), "", PaletteAction::SwitchMode(AppMode::Player), "player 播放器"),
+        cmd(&tr("文件"), &tr("新建项目…"), "", PaletteAction::NewProject, "new project 创建"),
+        cmd(&tr("文件"), &tr("打开项目…"), "", PaletteAction::OpenProject, "open project 导入"),
+        cmd(&tr("文件"), &tr("添加音频文件到当前列表"), "Ctrl+O", PaletteAction::AddFiles, "add files 音乐 音效"),
+        cmd(&tr("文件"), &tr("添加音频文件夹到当前列表"), "", PaletteAction::AddFolder, "add folder 目录"),
+        cmd(&tr("项目"), &tr("新建节目…"), "", PaletteAction::NewProgram, "program 节目"),
+        cmd(&tr("项目"), &tr("新建音乐组…"), "", PaletteAction::NewGroup, "group 分组"),
+        cmd(&tr("项目"), &tr("清空当前播放列表"), "", PaletteAction::ClearPlaylist, "clear 清空"),
+        cmd(&tr("项目"), &tr("编辑选中曲目的波形与区段…"), "", PaletteAction::OpenWaveEditor, "waveform 波形 区段 选取"),
+        cmd(&tr("项目"), &tr("导出节目单 (JSON 完整快照)…"), "", PaletteAction::ExportRundownJson, "export rundown json 节目单 导出"),
+        cmd(&tr("项目"), &tr("导出节目单 (CSV 表格)…"), "", PaletteAction::ExportRundownCsv, "export rundown csv 节目单 导出"),
+        cmd(&tr("项目"), &tr("导出可打印 cue 表 (HTML)…"), "", PaletteAction::ExportRundownCue, "export cue print html 节目单 导出"),
+        cmd(&tr("项目"), &tr("导入节目单 (JSON / CSV)…"), "", PaletteAction::ImportRundown, "import rundown json csv 节目单 导入"),
+        cmd(&tr("设置"), &tr("导出诊断报告 (文本)…"), "", PaletteAction::ExportDiagnostics, "diagnostics export log 日志 诊断 报告"),
+        cmd(&tr("设置"), &tr("导出诊断报告 (JSON)…"), "", PaletteAction::ExportDiagnosticsJson, "diagnostics export json 日志 诊断 报告"),
+        cmd(&tr("设置"), &tr("打开设置"), "", PaletteAction::OpenSettings, "settings 设置"),
+        cmd(&tr("设置"), &tr("音频输出设备…"), "", PaletteAction::OpenDevices, "device audio 设备 输出"),
+        cmd(&tr("设置"), &tr("切换深色 / 浅色主题"), "", PaletteAction::ToggleTheme, "theme dark light 主题 外观"),
+        cmd(&tr("音频"), &tr("开关音效压低音乐（闪避）"), "", PaletteAction::ToggleAutoDuck, "duck 自动压低 音效"),
+        cmd(&tr("音频"), &tr("开关自动压制（限幅）"), "", PaletteAction::ToggleAutoLimit, "limiter 限幅 过载"),
+        cmd(&tr("音频"), &tr("开关总均衡器"), "", PaletteAction::ToggleMasterEq, "eq 均衡器 总均衡"),
     ];
     // 根据模式微调标题
     match mode {

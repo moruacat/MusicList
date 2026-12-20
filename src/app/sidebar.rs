@@ -1,5 +1,6 @@
 //! 左侧边栏：项目树（项目 → 节目）/ 播放器音乐库文件夹
 
+use crate::app::i18n::trf;
 use crate::app::i18n::tr;
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
@@ -353,7 +354,7 @@ impl MusicListApp {
                         ui.label(RichText::new(tr("还没有项目")).size(12.5).color(p.text_tertiary));
                         ui.add_space(2.0);
                         ui.label(
-                            RichText::new("点击下方「新建项目」开始")
+                            RichText::new(tr("点击下方「新建项目」开始"))
                                 .size(11.5)
                                 .color(p.text_tertiary),
                         );
@@ -422,7 +423,7 @@ impl MusicListApp {
                                         actions.push(SideAction::RenameProject(*pid));
                                         ui.close_menu();
                                     }
-                                    if ui.button("导入节目单…").clicked() {
+                                    if ui.button(tr("导入节目单…")).clicked() {
                                         actions.push(SideAction::ImportRundown(*pid));
                                         ui.close_menu();
                                     }
@@ -443,7 +444,7 @@ impl MusicListApp {
                             ui.horizontal(|ui| {
                                 ui.add_space(44.0);
                                 ui.label(
-                                    RichText::new("暂无节目").size(11.5).color(p.text_tertiary),
+                                    RichText::new(tr("暂无节目")).size(11.5).color(p.text_tertiary),
                                 );
                             });
                             ui.add_space(2.0);
@@ -501,15 +502,15 @@ impl MusicListApp {
                                                 actions.push(SideAction::RenameProgram(*pid, *gid));
                                                 ui.close_menu();
                                             }
-                                            if ui.button("导出节目单 (JSON)…").clicked() {
+                                            if ui.button(tr("导出节目单 (JSON)…")).clicked() {
                                                 actions.push(SideAction::ExportRundown(*pid, *gid, crate::app::rundown::RundownFormat::Json));
                                                 ui.close_menu();
                                             }
-                                            if ui.button("导出节目单 (CSV)…").clicked() {
+                                            if ui.button(tr("导出节目单 (CSV)…")).clicked() {
                                                 actions.push(SideAction::ExportRundown(*pid, *gid, crate::app::rundown::RundownFormat::Csv));
                                                 ui.close_menu();
                                             }
-                                            if ui.button("导出可打印 cue 表…").clicked() {
+                                            if ui.button(tr("导出可打印 cue 表…")).clicked() {
                                                 actions.push(SideAction::ExportRundown(*pid, *gid, crate::app::rundown::RundownFormat::CueHtml));
                                                 ui.close_menu();
                                             }
@@ -598,11 +599,11 @@ impl MusicListApp {
                     ui.add_space(12.0);
                     if self.scan.running {
                         ui.label(
-                            RichText::new(format!("正在扫描… 已发现 {} 首", self.scan.scanned))
+                            RichText::new(trf("正在扫描… 已发现 {} 首", &[&self.scan.scanned]))
                                 .size(12.0)
                                 .color(p.accent),
                         );
-                    } else if btn(ui, "重新扫描全部", &p).clicked() {
+                    } else if btn(ui, &tr("重新扫描全部"), &p).clicked() {
                         actions.push(SideAction::Rescan);
                     }
                 });
@@ -640,7 +641,7 @@ impl MusicListApp {
                         if sel_all { p.accent } else { p.text_secondary },
                     );
                     ui.label(
-                        RichText::new("全部音乐")
+                        RichText::new(tr("全部音乐"))
                             .size(13.0)
                             .color(if sel_all { p.text } else { p.text_secondary }),
                     );
@@ -654,20 +655,20 @@ impl MusicListApp {
                 }
                 // 智能列表（预置视图）
                 ui.add_space(6.0);
-                ui.label(RichText::new("智能列表").size(11.0).color(p.text_tertiary));
+                ui.label(RichText::new(tr("智能列表")).size(11.0).color(p.text_tertiary));
                 ui.add_space(2.0);
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs())
                     .unwrap_or(0);
                 let smart_items: Vec<(SmartList, String, usize)> = vec![
-                    (SmartList::RecentlyAdded { days: 7 }, "最近添加（7天）".into(),
+                    (SmartList::RecentlyAdded { days: 7 }, tr("最近添加（7天）").into(),
                      self.data.player.library.iter().filter(|e| now.saturating_sub(e.mtime) <= 7 * 86400).count()),
-                    (SmartList::MostPlayed, "最常播放".into(),
+                    (SmartList::MostPlayed, tr("最常播放").into(),
                      self.data.player.library.iter().filter(|e| e.play_count > 0).count()),
-                    (SmartList::HighlyRated { min: 4 }, "高评分（4★+）".into(),
+                    (SmartList::HighlyRated { min: 4 }, tr("高评分（4★+）").into(),
                      self.data.player.library.iter().filter(|e| e.rating >= 4).count()),
-                    (SmartList::Unrated, "未评分".into(),
+                    (SmartList::Unrated, tr("未评分").into(),
                      self.data.player.library.iter().filter(|e| e.rating == 0).count()),
                 ];
                 for (smart, label, count) in smart_items {
@@ -759,10 +760,10 @@ impl MusicListApp {
                 if folders.is_empty() {
                     ui.add_space(20.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("还没有音乐文件夹").size(12.0).color(p.text_tertiary));
+                        ui.label(RichText::new(tr("还没有音乐文件夹")).size(12.0).color(p.text_tertiary));
                         ui.add_space(2.0);
                         ui.label(
-                            RichText::new("点击右上角 + 添加文件夹")
+                            RichText::new(tr("点击右上角 + 添加文件夹"))
                                 .size(11.5)
                                 .color(p.text_tertiary),
                         );

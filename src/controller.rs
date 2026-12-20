@@ -1,5 +1,6 @@
 //! 播放控制器：管理当前播放来源、自动切歌、音效触发与属性实时生效
 
+use crate::app::i18n::trf;
 use crate::audio::engine::AudioEngine;
 use crate::model::{AppData, GroupPlayMode, RepeatMode, SfxTriggerMode, TrackItem};
 use std::time::{Duration, Instant};
@@ -154,7 +155,7 @@ impl PlaybackController {
                 true
             }
             Err(e) => {
-                self.fail(format!("无法播放「{}」：{e}", item.title));
+                self.fail(trf("无法播放「{}」：{e}", &[&item.title]));
                 false
             }
         }
@@ -196,7 +197,7 @@ impl PlaybackController {
                 true
             }
             Err(e) => {
-                self.fail(format!("无法播放「{}」：{e}", item.title));
+                self.fail(trf("无法播放「{}」：{e}", &[&item.title]));
                 false
             }
         }

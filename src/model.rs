@@ -1,3 +1,4 @@
+use crate::app::i18n::trf;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -50,26 +51,17 @@ pub enum RepeatMode {
     One,
 }
 
-/// 界面语言（P2-M8）
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum Language {
-    #[default]
-    ZhCN,
-    EnUS,
-}
+/// 界面语言 code（P3：动态语言，JSON 自带语言名；加语言无需改代码）
+pub type Language = String;
 
-impl Language {
-    pub fn code(self) -> &'static str {
-        match self {
-            Language::ZhCN => "zh-CN",
-            Language::EnUS => "en-US",
-        }
-    }
-    pub fn label(self) -> &'static str {
-        match self {
-            Language::ZhCN => "中文",
-            Language::EnUS => "English",
-        }
+pub const DEFAULT_LANGUAGE: &str = "zh-CN";
+
+/// 规范化旧语言 code
+pub fn normalize_language(code: &str) -> String {
+    match code {
+        "ZhCN" | "zh" | "zh_cn" | "zh_CN" => "zh-CN".to_string(),
+        "EnUS" | "en" | "en_us" | "en_US" => "en-US".to_string(),
+        other => other.to_string(),
     }
 }
 
@@ -898,7 +890,7 @@ impl Program {
     pub fn page_name(&self, page: usize) -> String {
         match self.soundboard_pages.get(page).map(|p| p.name.trim()) {
             Some(name) if !name.is_empty() => name.to_string(),
-            _ => format!("第 {} 页", page + 1),
+            _ => trf("第 {} 页", &[&(page + 1)]),
         }
     }
 
@@ -1187,8 +1179,8 @@ impl Default for HotkeyConfig {
 pub struct AppSettings {
     #[serde(default)]
     pub theme: ThemeMode,
-    /// 界面语言
-    #[serde(default)]
+    /// 界面语言 code（JSON 自带语言名，动态发现）
+    #[serde(default = "default_language")]
     pub language: Language,
     #[serde(default = "default_master_volume")]
     pub master_volume: f32,
@@ -1401,6 +1393,8 @@ impl Default for VmixConfig {
     }
 }
 
+fn default_language() -> Language { DEFAULT_LANGUAGE.to_string() }
+
 fn default_props_width() -> f32 {
     324.0
 }
@@ -1464,7 +1458,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::Dark,
-            language: Language::ZhCN,
+            language: default_language(),
             master_volume: 0.85,
             music_volume: 1.0,
             sfx_volume: 1.0,

@@ -1,5 +1,6 @@
 //! 自定义控件与图标绘制（Win11 / rustyfiles 风格）
 
+use crate::app::i18n::trf;
 use crate::app::theme::Palette;
 use crate::model::EQ_MAX_DB;
 use egui::epaint::PathShape;
@@ -575,9 +576,9 @@ pub fn progress_slider(
             } else {
                 name.trim()
             };
-            format!("{} · {}（点击跳转）", label, fmt_time(*t))
+            trf("{} · {}（点击跳转）", &[&label, &fmt_time(*t)])
         } else {
-            format!("{} 个标记（悬停列出）", c.idxs.len())
+            trf("{} 个标记（悬停列出）", &[&c.idxs.len()])
         }
     });
     let resp = if let Some(t) = tip {

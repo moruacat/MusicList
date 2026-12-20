@@ -1,5 +1,6 @@
 //! 快捷键绑定：格式化、解析、匹配与录制控件
 
+use crate::app::i18n::trf;
 use crate::app::theme::Palette;
 use egui::{Align2, Context, CornerRadius, FontId, Key, Modifiers, Sense, Stroke, StrokeKind, Ui};
 
@@ -402,7 +403,7 @@ pub fn validate_track_binding(
                 }
                 if let Some(th) = &t.hotkey {
                     if same_binding(trimmed, th) {
-                        return Err(format!("已被曲目「{}」占用（{}）", t.title, th));
+                        return Err(trf("已被曲目「{}」占用（{}）", &[&t.title, &th]));
                     }
                 }
             }
@@ -414,7 +415,7 @@ pub fn validate_track_binding(
         }
         if let Some(th) = &t.hotkey {
             if same_binding(trimmed, th) {
-                return Err(format!("已被曲目「{}」占用（{}）", t.title, th));
+                return Err(trf("已被曲目「{}」占用（{}）", &[&t.title, &th]));
             }
         }
     }

@@ -1,5 +1,6 @@
 //! 项目模式主区域：播放列表（支持音乐组）+ 下方属性面板（音效板在右侧面板）
 
+use crate::app::i18n::trf;
 use crate::app::i18n::tr;
 use crate::app::sidebar::more_menu;
 use crate::app::table::{inline_empty, track_matches_search, track_row, track_table_header, RowAction};
@@ -227,7 +228,7 @@ impl MusicListApp {
                     });
                 }
                 ui.add_space(4.0);
-                if btn(ui, "打开已有项目…", &p).clicked() {
+                if btn(ui, &tr("打开已有项目…"), &p).clicked() {
                     self.open_project = Some(crate::app::OpenProjectDialog { error: None });
                 }
             });
@@ -238,11 +239,11 @@ impl MusicListApp {
                 empty_state(
                     ui,
                     Icon::Music,
-                    &format!("「{}」还没有节目", project.name),
+                    &trf("「{}」还没有节目", &[&project.name]),
                     "在左侧项目的节目列表末尾点击「＋ 新建节目」",
                     &p,
                 );
-                if btn_primary(ui, "＋ 新建节目", &p).clicked() {
+                if btn_primary(ui, &tr("＋ 新建节目"), &p).clicked() {
                     self.open_input_dialog(
                         "新建节目",
                         "为该项目创建一个新节目",
@@ -322,14 +323,14 @@ impl MusicListApp {
                             // 音乐列表级：自动下一组（组结束后是否自动进入下一组）
                             let mut list_auto = program.auto_next_group;
                             if toggle(ui, &mut list_auto, "自动下一组", &p)
-                                .on_hover_text("音乐列表级开关：音乐组结束后是否自动进入下一组；不在组内的歌曲由「清空列表」下方的「自动下一首」控制")
+                                .on_hover_text(&tr("音乐列表级开关：音乐组结束后是否自动进入下一组；不在组内的歌曲由「清空列表」下方的「自动下一首」控制"))
                                 .changed()
                             {
                                 head_actions.push(ListHeadAction::SetAutoNext(list_auto));
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.add_space(10.0);
-                                if btn_small(ui, "清空列表", &p).clicked() {
+                                if btn_small(ui, &tr("清空列表"), &p).clicked() {
                                     head_actions.push(ListHeadAction::Clear);
                                 }
                                 if btn_small(ui, &tr("＋ 添加文件夹"), &p).clicked() {
@@ -338,7 +339,7 @@ impl MusicListApp {
                                 if btn_primary_small(ui, "＋ 添加曲目", &p).clicked() {
                                     head_actions.push(ListHeadAction::AddFiles);
                                 }
-                                if btn_small(ui, "＋ 新建组", &p).clicked() {
+                                if btn_small(ui, &tr("＋ 新建组"), &p).clicked() {
                                     head_actions.push(ListHeadAction::NewGroup);
                                 }
                             });
@@ -353,7 +354,7 @@ impl MusicListApp {
                                         .hint_text(tr("搜索音乐（Ctrl+F）"))
                                         .desired_width(250.0),
                                 )
-                                .on_hover_text("搜索标题 / 文件名 / 艺术家 / 专辑 / 标记名");
+                                .on_hover_text(&tr("搜索标题 / 文件名 / 艺术家 / 专辑 / 标记名"));
                             if self.focus_search {
                                 search_resp.request_focus();
                                 self.focus_search = false;
@@ -383,7 +384,7 @@ impl MusicListApp {
                                 ui.add_space(10.0);
                                 let mut auto_tracks = program.auto_next_tracks;
                                 if toggle(ui, &mut auto_tracks, "自动下一首", &p)
-                                    .on_hover_text("不在音乐组内的歌曲播完后是否自动播放下一首")
+                                    .on_hover_text(&tr("不在音乐组内的歌曲播完后是否自动播放下一首"))
                                     .changed()
                                 {
                                     head_actions.push(ListHeadAction::SetAutoNextTracks(auto_tracks));
@@ -616,7 +617,7 @@ impl MusicListApp {
                             );
                             if playing_here {
                                 ui.label(
-                                    RichText::new("· 正在播放本节目").size(11.5).color(p.accent),
+                                    RichText::new(tr("· 正在播放本节目")).size(11.5).color(p.accent),
                                 );
                             }
                             if sel_count > 1 {
@@ -627,7 +628,7 @@ impl MusicListApp {
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.add_space(10.0);
-                                    if btn_small(ui, "删除选中", &p).clicked() {
+                                    if btn_small(ui, &tr("删除选中"), &p).clicked() {
                                         head_actions.push(ListHeadAction::BatchDelete);
                                     }
                                     egui::ComboBox::from_id_salt("batch_group_move")
@@ -1052,7 +1053,7 @@ impl MusicListApp {
         }
         let mut copy = prog.playlist[index].clone();
         copy.id = new_id;
-        copy.title = format!("{} (副本)", copy.title);
+        copy.title = trf("{} (副本)", &[&copy.title]);
         prog.playlist.insert(index + 1, copy);
         self.mark_dirty();
         self.sync_playback_index();

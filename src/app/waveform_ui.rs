@@ -1,5 +1,6 @@
 //! 精确区段选取器：波形图 + 起点/终点两个可拖动选择器 + 播放指示器
 
+use crate::app::i18n::trf;
 use crate::app::i18n::tr;
 use crate::app::hotkeys;
 use crate::app::widgets::*;
@@ -113,7 +114,7 @@ impl MusicListApp {
             })
             .unwrap_or(0.0);
         if duration <= 0.0 {
-            self.show_toast(ToastKind::Info, "无法获取该音频的时长");
+            self.show_toast(ToastKind::Info, tr("无法获取该音频的时长"));
             return;
         }
         let end = item.end_time.unwrap_or(duration).min(duration);
@@ -260,7 +261,7 @@ impl MusicListApp {
 
     fn wave_region_to_playhead(&mut self, is_start: bool) {
         let Some(ph) = self.wave_playhead() else {
-            self.show_toast(ToastKind::Info, "当前曲目未在播放，无法获取播放指示器位置");
+            self.show_toast(ToastKind::Info, tr("当前曲目未在播放，无法获取播放指示器位置"));
             return;
         };
         if let Some(ed) = &mut self.wave_editor {
@@ -346,7 +347,7 @@ impl MusicListApp {
         let mut add_marker = false;
         let mut seek_to: Option<f64> = None;
 
-        egui::Window::new("精确区段选取器")
+        egui::Window::new(tr("精确区段选取器"))
             .collapsible(false)
             .resizable(true)
             .default_size([940.0, 470.0])
@@ -363,14 +364,14 @@ impl MusicListApp {
                     ui.label(RichText::new(&ed.title).size(14.0).strong().color(p.text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
-                            RichText::new(format!("选区 {}", fmt_precise(ed.end - ed.start)))
+                            RichText::new(trf("选区 {}", &[&fmt_precise(ed.end - ed.start)]))
                                 .size(12.0)
                                 .color(p.text_secondary)
                                 .monospace(),
                         );
                         let mut end_v = ed.end;
                         if drag_f64(ui, &mut end_v, 0.0..=ed.duration, 0.1, " s", 2, 68.0)
-                            .on_hover_text("结束时间（可直接输入秒数）")
+                            .on_hover_text(&tr("结束时间（可直接输入秒数）"))
                             .changed()
                         {
                             ed.end = end_v.clamp(ed.start + 0.05, ed.duration);
@@ -378,7 +379,7 @@ impl MusicListApp {
                         ui.label(RichText::new(tr("止")).size(11.5).color(p.text_secondary));
                         let mut start_v = ed.start;
                         if drag_f64(ui, &mut start_v, 0.0..=ed.duration, 0.1, " s", 2, 68.0)
-                            .on_hover_text("起始时间（可直接输入秒数）")
+                            .on_hover_text(&tr("起始时间（可直接输入秒数）"))
                             .changed()
                         {
                             ed.start = start_v.clamp(0.0, (ed.end - 0.05).max(0.0));
@@ -603,9 +604,9 @@ impl MusicListApp {
                             StrokeKind::Inside,
                         );
                         let label = if ed.loop_track {
-                            format!("循环 ×{}", ed.repeat_count.max(1))
+                            trf("循环 ×{}", &[&ed.repeat_count.max(1)])
                         } else {
-                            format!("重复 ×{}", ed.repeat_count.max(1))
+                            trf("重复 ×{}", &[&ed.repeat_count.max(1)])
                         };
                         painter.text(
                             pos2((lx + rx) * 0.5, rect.top() + 15.0),
@@ -742,26 +743,26 @@ impl MusicListApp {
                             })
                             .map(|(i, m)| (i, m.time));
                         if let Some((idx, mtime)) = hit {
-                            if ui.button("跳转到此标记").clicked() {
+                            if ui.button(tr("跳转到此标记")).clicked() {
                                 seek_to = Some(mtime);
                                 ui.close_menu();
                             }
-                            if ui.button("重命名此标记").clicked() {
+                            if ui.button(tr("重命名此标记")).clicked() {
                                 ed.focus_marker = Some(idx);
                                 ui.close_menu();
                             }
                             ui.separator();
-                            if ui.button("删除此标记").clicked() {
+                            if ui.button(tr("删除此标记")).clicked() {
                                 ed.markers.remove(idx);
                                 ui.close_menu();
                             }
                         } else {
                             ui.label(
-                                RichText::new("右键标记可跳转 / 重命名 / 删除")
+                                RichText::new(tr("右键标记可跳转 / 重命名 / 删除"))
                                     .size(11.0)
                                     .color(p.text_tertiary),
                             );
-                            if ui.button("在播放头处添加标记").clicked() {
+                            if ui.button(tr("在播放头处添加标记")).clicked() {
                                 add_marker = true;
                                 ui.close_menu();
                             }
@@ -774,30 +775,30 @@ impl MusicListApp {
                     if btn_primary(ui, if playing { "暂停" } else { "播放" }, &p).clicked() {
                         toggle_play = true;
                     }
-                    if btn(ui, "起点 → 播放头  [", &p).clicked() {
+                    if btn(ui, &tr("起点 → 播放头  ["), &p).clicked() {
                         move_start = true;
                     }
-                    if btn(ui, "终点 → 播放头  ]", &p).clicked() {
+                    if btn(ui, &tr("终点 → 播放头  ]"), &p).clicked() {
                         move_end = true;
                     }
-                    if btn(ui, "重置选区", &p).clicked() {
+                    if btn(ui, &tr("重置选区"), &p).clicked() {
                         reset_region = true;
                     }
                     if btn(ui, &tr("＋ 添加标记"), &p)
-                        .on_hover_text("在播放指示器位置添加标记（未在播放时加到选区起点）")
+                        .on_hover_text(&tr("在播放指示器位置添加标记（未在播放时加到选区起点）"))
                         .clicked()
                     {
                         add_marker = true;
                     }
-                    if btn(ui, "适应窗口", &p)
-                        .on_hover_text("恢复完整波形视图（Ctrl+滚轮可缩放范围，滚轮可平移）")
+                    if btn(ui, &tr("适应窗口"), &p)
+                        .on_hover_text(&tr("恢复完整波形视图（Ctrl+滚轮可缩放范围，滚轮可平移）"))
                         .clicked()
                     {
                         ed.view_start = 0.0;
                         ed.view_end = dur;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if btn_primary(ui, "应用选区", &p).clicked() {
+                        if btn_primary(ui, &tr("应用选区"), &p).clicked() {
                             apply = true;
                         }
                         if btn(ui, &tr("取消"), &p).clicked() {
@@ -810,15 +811,15 @@ impl MusicListApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if ui
-                        .selectable_label(ed.snap, RichText::new("吸附 [S]").size(11.0))
-                        .on_hover_text("拖动起止手柄或点击播放头时，8px 内吸附到标记与边界（键盘微调不吸附）")
+                        .selectable_label(ed.snap, RichText::new(tr("吸附 [S]")).size(11.0))
+                        .on_hover_text(&tr("拖动起止手柄或点击播放头时，8px 内吸附到标记与边界（键盘微调不吸附）"))
                         .clicked()
                     {
                         ed.snap = !ed.snap;
                     }
                     if ui
-                        .selectable_label(ed.loop_track, RichText::new("循环区间 [L]").size(11.0))
-                        .on_hover_text("循环播放本选区；波形上以绿框显示「循环 ×N」")
+                        .selectable_label(ed.loop_track, RichText::new(tr("循环区间 [L]")).size(11.0))
+                        .on_hover_text(&tr("循环播放本选区；波形上以绿框显示「循环 ×N」"))
                         .clicked()
                     {
                         ed.loop_track = !ed.loop_track;
@@ -832,7 +833,7 @@ impl MusicListApp {
                                 .speed(1.0)
                                 .suffix(" 次"),
                         )
-                        .on_hover_text("连续播放 N 遍（循环开启时以循环为准）；播满后按自动下一首规则继续")
+                        .on_hover_text(&tr("连续播放 N 遍（循环开启时以循环为准）；播满后按自动下一首规则继续"))
                         .changed()
                     {
                         ed.repeat_count = rep.clamp(1, 99) as u32;
@@ -851,14 +852,14 @@ impl MusicListApp {
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(format!("标记 {}", ed.markers.len()))
+                        RichText::new(trf("标记 {}", &[&ed.markers.len()]))
                             .size(11.0)
                             .strong()
                             .color(p.text_secondary),
                     );
                     if ed.markers.is_empty() {
                         ui.label(
-                            RichText::new("（无；「＋ 添加标记」或右键波形标记管理）")
+                            RichText::new(tr("（无；「＋ 添加标记」或右键波形标记管理）"))
                                 .size(10.5)
                                 .color(p.text_tertiary),
                         );
@@ -889,7 +890,7 @@ impl MusicListApp {
                                         }
                                         if ui
                                             .small_button("→")
-                                            .on_hover_text("跳转到该标记")
+                                            .on_hover_text(&tr("跳转到该标记"))
                                             .clicked()
                                         {
                                             seek_to = Some(m.time);
@@ -907,7 +908,7 @@ impl MusicListApp {
                 });
                 ui.add_space(2.0);
                 ui.label(
-                    RichText::new("Ctrl+滚轮缩放 · 滚轮平移 · 拖起/止手柄或播放头（吸附开启时贴标记）· 右键标记管理 · 变更起止点时：暂停不自动播，播放中仅越界重播")
+                    RichText::new(tr("Ctrl+滚轮缩放 · 滚轮平移 · 拖起/止手柄或播放头（吸附开启时贴标记）· 右键标记管理 · 变更起止点时：暂停不自动播，播放中仅越界重播"))
                         .size(10.5)
                         .color(p.text_tertiary),
                 );
@@ -949,7 +950,7 @@ impl MusicListApp {
                     ed.markers.sort_by(|a, b| {
                         a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal)
                     });
-                    self.show_toast(ToastKind::Success, format!("已在 {} 添加标记（点「应用选区」保存）", fmt_precise(time)));
+                    self.show_toast(ToastKind::Success, trf("已在 {} 添加标记（点「应用选区」保存）", &[&fmt_precise(time)]));
                 }
             }
         }

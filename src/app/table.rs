@@ -77,15 +77,15 @@ pub fn track_table_header(ui: &mut Ui, p: &Palette, width: f32) {
     let painter = ui.painter();
     let font = FontId::proportional(11.5);
     let color = p.text_tertiary;
-    let items: [(&str, f32, bool); 8] = [
-        ("#", cols.idx, false),
-        ("标题", cols.title, true),
-        ("时长", cols.dur, false),
-        ("音量", cols.vol, false),
-        ("区间", cols.range, false),
-        ("EQ", cols.eq, false),
-        ("淡入/出", cols.fade, false),
-        ("循环", cols.lp, false),
+    let items: [(String, f32, bool); 8] = [
+        ("#".to_string(), cols.idx, false),
+        (tr("标题"), cols.title, true),
+        (tr("时长"), cols.dur, false),
+        (tr("音量"), cols.vol, false),
+        (tr("区间"), cols.range, false),
+        ("EQ".to_string(), cols.eq, false),
+        (tr("淡入/出"), cols.fade, false),
+        (tr("循环"), cols.lp, false),
     ];
     let mut x = rect.left() + 4.0 + 16.0;
     for (text, w, left) in items {
@@ -402,14 +402,14 @@ pub fn track_table_header_player(
     let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
     let painter = ui.painter().clone();
     let font = FontId::proportional(11.5);
-    let items: [(&str, f32, bool, u8); 7] = [
-        ("#", cols.idx, false, 0),
-        ("标题", cols.title, true, 1),
-        ("艺术家", cols.artist, true, 2),
-        ("专辑", cols.album, true, 3),
-        ("时长", cols.dur, false, 4),
-        ("音量", cols.vol, false, 5),
-        ("循环", cols.lp, false, 6),
+    let items: [(String, f32, bool, u8); 7] = [
+        ("#".to_string(), cols.idx, false, 0),
+        (tr("标题"), cols.title, true, 1),
+        (tr("艺术家"), cols.artist, true, 2),
+        (tr("专辑"), cols.album, true, 3),
+        (tr("时长"), cols.dur, false, 4),
+        (tr("音量"), cols.vol, false, 5),
+        (tr("循环"), cols.lp, false, 6),
     ];
     let mut clicked = None;
     let mut x = rect.left() + 4.0 + 16.0;
@@ -640,7 +640,7 @@ pub fn track_row_player(
             actions.push(RowAction::StopAfterThis(index));
             ui.close_menu();
         }
-        if ui.button("立即播放下一首").clicked() {
+        if ui.button(tr("立即播放下一首")).clicked() {
             actions.push(RowAction::PlayNext(index));
             ui.close_menu();
         }

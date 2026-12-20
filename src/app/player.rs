@@ -1,5 +1,6 @@
 //! 播放器模式主区域：播放队列 + 音乐库
 
+use crate::app::i18n::trf;
 use crate::app::i18n::tr;
 use crate::app::table::{
     inline_empty, track_matches_search, track_row_player, track_table_header_player, RowAction,
@@ -77,12 +78,12 @@ fn library_header(
     let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
     let painter = ui.painter().clone();
     let font = FontId::proportional(11.5);
-    let items: [(&str, f32, bool, u8); 5] = [
-        ("标题", cols.title, true, 1),
-        ("艺术家", cols.artist, true, 2),
-        ("专辑", cols.album, true, 3),
-        ("时长", cols.dur, false, 4),
-        ("文件夹", cols.folder, true, 5),
+    let items: [(String, f32, bool, u8); 5] = [
+        (tr("标题"), cols.title, true, 1),
+        (tr("艺术家"), cols.artist, true, 2),
+        (tr("专辑"), cols.album, true, 3),
+        (tr("时长"), cols.dur, false, 4),
+        (tr("文件夹"), cols.folder, true, 5),
     ];
     let mut clicked = None;
     let mut x = rect.left() + 4.0;
@@ -243,7 +244,7 @@ fn library_row(
             ui.close_menu();
         }
         ui.separator();
-        ui.label("评分");
+        ui.label(&tr("评分"));
         ui.horizontal(|ui| {
             for star in 1..=5u8 {
                 let label = if star <= entry.rating { "★" } else { "☆" };
@@ -258,7 +259,7 @@ fn library_row(
             }
         });
         ui.separator();
-        if ui.button("从音乐库移除").clicked() {
+        if ui.button(tr("从音乐库移除")).clicked() {
             actions.push(LibAction::RemoveEntry(path.clone()));
             ui.close_menu();
         }
@@ -339,7 +340,7 @@ impl MusicListApp {
                         ui.add_space(14.0);
                         ui.label(RichText::new(tr("播放队列")).size(14.0).strong().color(p.text));
                         ui.label(
-                            RichText::new(format!("{} 首 · {}", queue.len(), fmt_time(total_dur)))
+                            RichText::new(trf("{} 首 · {}", &[&queue.len(), &fmt_time(total_dur)]))
                                 .size(11.5)
                                 .color(p.text_tertiary),
                         );
@@ -368,7 +369,7 @@ impl MusicListApp {
                                 "🔀 顺序"
                             };
                             if btn_small(ui, shuffle_label, &p)
-                                .on_hover_text("随机播放：下一首从队列中随机选取（不重复当前曲目）")
+                                .on_hover_text(&tr("随机播放：下一首从队列中随机选取（不重复当前曲目）"))
                                 .clicked()
                             {
                                 head_actions.push(QueueHeadAction::ToggleShuffle);
@@ -401,13 +402,13 @@ impl MusicListApp {
                             )
                             .response
                             .on_hover_text(tr("选择要显示的表格列"));
-                            if btn_small(ui, "清空队列", &p).clicked() {
+                            if btn_small(ui, &tr("清空队列"), &p).clicked() {
                                 head_actions.push(QueueHeadAction::Clear);
                             }
                             let remove_label = if sel_count > 1 {
-                                format!("移除选中 ({sel_count})")
+                                trf("移除选中 ({sel_count})", &[&sel_count])
                             } else {
-                                "移除选中".to_string()
+                                tr("移除选中")
                             };
                             if btn_small(ui, &remove_label, &p).clicked() {
                                 head_actions.push(QueueHeadAction::RemoveSelected);
@@ -427,10 +428,10 @@ impl MusicListApp {
                         let _ = ui
                             .add(
                                 egui::TextEdit::singleline(&mut self.queue_search)
-                                    .hint_text("搜索队列：标题 / 艺术家 / 专辑")
+                                    .hint_text(&tr("搜索队列：标题 / 艺术家 / 专辑"))
                                     .desired_width(230.0),
                             )
-                            .on_hover_text("搜索队列中的标题 / 艺术家 / 专辑 / 文件名 / 标记名");
+                            .on_hover_text(&tr("搜索队列中的标题 / 艺术家 / 专辑 / 文件名 / 标记名"));
                         let q = self.queue_search.trim().to_lowercase();
                         if !q.is_empty() {
                             let matched = queue
@@ -438,7 +439,7 @@ impl MusicListApp {
                                 .filter(|t| track_matches_search(t, &q))
                                 .count();
                             ui.label(
-                                RichText::new(format!("匹配 {} / {} 首", matched, queue.len()))
+                                RichText::new(trf("匹配 {} / {} 首", &[&matched, &queue.len()]))
                                     .size(11.5)
                                     .color(p.accent),
                             );
@@ -583,10 +584,9 @@ impl MusicListApp {
                     ui.horizontal(|ui| {
                         ui.add_space(14.0);
                         ui.label(
-                            RichText::new(format!(
+                            RichText::new(trf(
                                 "共 {} 首 · 总时长 {}",
-                                queue.len(),
-                                fmt_time(total_dur)
+                                &[&queue.len(), &fmt_time(total_dur)]
                             ))
                             .size(11.5)
                             .color(p.text_tertiary),
@@ -594,7 +594,7 @@ impl MusicListApp {
                         if let Some(idx) = playing_index {
                             if idx < queue.len() {
                                 ui.label(
-                                    RichText::new(format!("· 正在播放第 {} 首", idx + 1))
+                                    RichText::new(trf("· 正在播放第 {} 首", &[&(idx + 1)]))
                                         .size(11.5)
                                         .color(p.accent),
                                 );
@@ -672,7 +672,7 @@ impl MusicListApp {
                         ui.add_space(14.0);
                         ui.label(RichText::new(tr("音乐库")).size(14.0).strong().color(p.text));
                         ui.label(
-                            RichText::new(format!("{} / {} 首", filtered.len(), total_lib))
+                            RichText::new(trf("{} / {} 首", &[&filtered.len(), &total_lib]))
                                 .size(11.5)
                                 .color(p.text_tertiary),
                         );
@@ -683,7 +683,7 @@ impl MusicListApp {
                                     .hint_text(tr("搜索音乐（Ctrl+F）"))
                                     .desired_width(190.0),
                             )
-                            .on_hover_text("搜索标题 / 艺术家 / 专辑 / 文件夹");
+                            .on_hover_text(&tr("搜索标题 / 艺术家 / 专辑 / 文件夹"));
                         if self.focus_search {
                             search_resp.request_focus();
                             self.focus_search = false;
@@ -783,8 +783,8 @@ impl MusicListApp {
                                         inline_empty(
                                             ui,
                                             Icon::Folder,
-                                            "音乐库是空的",
-                                            "点击「添加文件夹」扫描本地音乐，或直接添加音频文件到队列",
+                                            &tr("音乐库是空的"),
+                                            &tr("点击「添加文件夹」扫描本地音乐，或直接添加音频文件到队列"),
                                             &p,
                                         );
                                     } else {
@@ -914,7 +914,7 @@ impl MusicListApp {
                     .map(|t| t.id)
                     .collect();
                 if ids.is_empty() {
-                    self.show_toast(ToastKind::Info, "请先在队列中选择要移除的曲目");
+                    self.show_toast(ToastKind::Info, tr("请先在队列中选择要移除的曲目"));
                     return;
                 }
                 for id in ids {
@@ -1032,7 +1032,7 @@ impl MusicListApp {
         let new_id = self.data.new_id();
         let mut copy = self.data.player.queue[index].clone();
         copy.id = new_id;
-        copy.title = format!("{} (副本)", copy.title);
+        copy.title = trf("{} (副本)", &[&copy.title]);
         self.data.player.queue.insert(index + 1, copy);
         self.mark_dirty();
         self.sync_playback_index();

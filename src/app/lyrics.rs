@@ -5,6 +5,7 @@
 //! - 自动查找同目录同名歌词：优先 `.mlrc.json`，其次 `.lrc`。
 //! - 所有解析函数为纯函数，便于单元测试；文件 IO 单独封装。
 
+use crate::app::i18n::trf;
 use crate::model::LyricLine;
 use std::path::{Path, PathBuf};
 
@@ -232,7 +233,7 @@ pub fn validate_with_duration(lines: &[LyricLine], duration: Option<f64>) -> Vec
         }
         if let Some(dur) = duration {
             if dur > 0.0 && line.time > dur + 1e-6 {
-                issues.push(format!("第 {n} 行时间 {:.2}s 超过曲目时长 {:.2}s", line.time, dur));
+                issues.push(trf("第 {n} 行时间 {:.2}s 超过曲目时长 {:.2}s", &[&line.time, &dur]));
             }
         }
         last = line.time;

@@ -1,5 +1,6 @@
 //! 项目模式右侧音效板面板：分页网格（3×3）/ cue 列表视图、触发模式、状态显示与分页命名
 
+use crate::app::i18n::trf;
 use crate::app::i18n::tr;
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
@@ -235,11 +236,11 @@ fn soundboard_button(
         let bar_col = if st.fading { p.warning } else { p.accent };
         painter.rect_filled(fill, CornerRadius::same(2), bar_col);
         let label = if st.fading {
-            format!("淡出 {}", fmt_remain(st.remaining_sec))
+            trf("淡出 {}", &[&fmt_remain(st.remaining_sec)])
         } else if st.looping {
-            format!("循环 {}", fmt_remain(st.remaining_sec))
+            trf("循环 {}", &[&fmt_remain(st.remaining_sec)])
         } else {
-            format!("剩余 {}", fmt_remain(st.remaining_sec))
+            trf("剩余 {}", &[&fmt_remain(st.remaining_sec)])
         };
         painter.text(
             pos2(rect.left() + 15.0, rect.bottom() - 14.0),
@@ -261,7 +262,7 @@ fn soundboard_button(
         let info = if mode == SfxTriggerMode::FadeStop {
             "停止类 Cue".to_string()
         } else if item.loop_track && mode == SfxTriggerMode::Once {
-            format!("循环 · {}", fmt_db(item.gain_db))
+            trf("循环 · {}", &[&fmt_db(item.gain_db)])
         } else {
             format!("{} · {}", mode.short(), fmt_db(item.gain_db))
         };
@@ -295,7 +296,7 @@ fn soundboard_button(
         if item.cue_notes.trim().is_empty() {
             String::new()
         } else {
-            format!("\n备注：{}", item.cue_notes.trim())
+            trf("\n备注：{}", &[&item.cue_notes.trim()])
         }
     );
     if mode == SfxTriggerMode::Hold {
@@ -355,13 +356,13 @@ impl MusicListApp {
             ui.add_space(14.0);
             ui.label(RichText::new(tr("音效板")).size(15.0).strong().color(p.text));
             ui.label(
-                RichText::new(format!("{} 个", total))
+                RichText::new(trf("{} 个", &[&total]))
                     .size(11.5)
                     .color(p.text_tertiary),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(10.0);
-                if btn_small(ui, "停止全部", &p).clicked() {
+                if btn_small(ui, &tr("停止全部"), &p).clicked() {
                     actions.push(SbPanelAction::StopAll);
                 }
                 let next = icon_button(ui, Icon::ChevronDown, 24.0, &p, false, "下一页（PageDown / ↓ / 滚轮下）");
@@ -385,7 +386,7 @@ impl MusicListApp {
         ui.horizontal(|ui| {
             ui.add_space(14.0);
             let page_color = program.page_color(page);
-            let swatch = color_swatch(ui, page_color, &p, 15.0).on_hover_text("页面颜色（单击循环切换，右键选择）");
+            let swatch = color_swatch(ui, page_color, &p, 15.0).on_hover_text(&tr("页面颜色（单击循环切换，右键选择）"));
             if swatch.clicked() {
                 let all = CueColor::ALL;
                 let idx = all.iter().position(|c| *c == page_color).unwrap_or(0);
@@ -415,17 +416,17 @@ impl MusicListApp {
                     )
                     .sense(Sense::click()),
                 )
-                .on_hover_text("单击重命名本页；右键编辑备注 / 颜色");
+                .on_hover_text(&tr("单击重命名本页；右键编辑备注 / 颜色"));
             if name_resp.clicked() {
                 actions.push(SbPanelAction::RenamePage(page));
             }
             let notes = program.page_notes(page).to_string();
             name_resp.context_menu(|ui| {
-                if ui.button("重命名分页…").clicked() {
+                if ui.button(tr("重命名分页…")).clicked() {
                     actions.push(SbPanelAction::RenamePage(page));
                     ui.close_menu();
                 }
-                if ui.button("编辑分页备注…").clicked() {
+                if ui.button(tr("编辑分页备注…")).clicked() {
                     actions.push(SbPanelAction::EditPageNotes(page));
                     ui.close_menu();
                 }
@@ -434,7 +435,7 @@ impl MusicListApp {
                     let label = if c == CueColor::None {
                         "颜色：无".to_string()
                     } else {
-                        format!("颜色：{}", c.label())
+                        trf("颜色：{}", &[&c.label()])
                     };
                     if ui.button(label).clicked() {
                         actions.push(SbPanelAction::SetPageColor(page, c));
@@ -448,19 +449,19 @@ impl MusicListApp {
                         .size(10.5)
                         .color(p.text_tertiary),
                 )
-                .on_hover_text(format!("本页备注：{}", notes.trim()));
+                .on_hover_text(trf("本页备注：{}", &[&notes.trim()]));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(10.0);
                 if ui
-                    .selectable_label(self.sb_view_list, RichText::new("列表").size(11.0))
-                    .on_hover_text("cue 列表视图：搜索、筛选、批量编辑")
+                    .selectable_label(self.sb_view_list, RichText::new(tr("列表")).size(11.0))
+                    .on_hover_text(&tr("cue 列表视图：搜索、筛选、批量编辑"))
                     .clicked()
                 {
                     actions.push(SbPanelAction::SetListView);
                 }
                 if ui
-                    .selectable_label(!self.sb_view_list, RichText::new("网格").size(11.0))
+                    .selectable_label(!self.sb_view_list, RichText::new(tr("网格")).size(11.0))
                     .clicked()
                 {
                     actions.push(SbPanelAction::SetGridView);
@@ -470,10 +471,10 @@ impl MusicListApp {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.add_space(14.0);
-            if btn_small(ui, "＋ 添加音效", &p).clicked() {
+            if btn_small(ui, &tr("＋ 添加音效"), &p).clicked() {
                 actions.push(SbPanelAction::AddFiles);
             }
-            if btn_small(ui, "添加文件夹", &p).clicked() {
+            if btn_small(ui, &tr("添加文件夹"), &p).clicked() {
                 actions.push(SbPanelAction::AddFolder);
             }
         });
@@ -525,22 +526,22 @@ impl MusicListApp {
                                     }
                                     resp.context_menu(|ui| {
                                         if mode != SfxTriggerMode::Hold {
-                                            if ui.button("触发").clicked() {
+                                            if ui.button(tr("触发")).clicked() {
                                                 actions.push(SbPanelAction::Trigger(item.id));
                                                 ui.close_menu();
                                             }
                                         }
                                         if status.is_some() {
-                                            if ui.button("停止（淡出）").clicked() {
+                                            if ui.button(tr("停止（淡出）")).clicked() {
                                                 actions.push(SbPanelAction::Stop(item.id));
                                                 ui.close_menu();
                                             }
                                         }
-                                        if ui.button("编辑属性").clicked() {
+                                        if ui.button(tr("编辑属性")).clicked() {
                                             actions.push(SbPanelAction::Select(item.id));
                                             ui.close_menu();
                                         }
-                                        if ui.button("重命名").clicked() {
+                                        if ui.button(tr("重命名")).clicked() {
                                             actions.push(SbPanelAction::Rename(item.id));
                                             ui.close_menu();
                                         }
@@ -818,12 +819,12 @@ impl MusicListApp {
             let w = (ui.available_width() - 96.0).max(100.0);
             ui.add(
                 egui::TextEdit::singleline(&mut self.sb_search)
-                    .hint_text("搜索名称 / 备注 / 模式")
+                    .hint_text(&tr("搜索名称 / 备注 / 模式"))
                     .desired_width(w),
             );
             if ui
-                .selectable_label(self.sb_playing_only, RichText::new("仅播放").size(10.5))
-                .on_hover_text("只显示正在播放或淡出中的 Cue")
+                .selectable_label(self.sb_playing_only, RichText::new(tr("仅播放")).size(10.5))
+                .on_hover_text(&tr("只显示正在播放或淡出中的 Cue"))
                 .clicked()
             {
                 self.sb_playing_only = !self.sb_playing_only;
@@ -854,7 +855,7 @@ impl MusicListApp {
                     }
                 });
             if !self.sb_search.is_empty() || self.sb_filter_mode.is_some() || self.sb_playing_only {
-                if btn_small(ui, "清除筛选", p).clicked() {
+                if btn_small(ui, &tr("清除筛选"), p).clicked() {
                     self.sb_search.clear();
                     self.sb_filter_mode = None;
                     self.sb_playing_only = false;
@@ -909,17 +910,17 @@ impl MusicListApp {
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
                 ui.label(
-                    RichText::new(format!("已选 {} 项", self.sb_selected.len()))
+                    RichText::new(trf("已选 {} 项", &[&self.sb_selected.len()]))
                         .size(11.0)
                         .color(p.accent),
                 );
                 egui::ComboBox::from_id_salt("sb_batch_ops")
-                    .selected_text(RichText::new("批量操作").size(11.0))
+                    .selected_text(RichText::new(tr("批量操作")).size(11.0))
                     .width(94.0)
                     .show_ui(ui, |ui| {
                         for m in SfxTriggerMode::ALL {
                             if ui
-                                .selectable_label(false, format!("触发模式 → {}", m.label()))
+                                .selectable_label(false, trf("触发模式 → {}", &[&m.label()]))
                                 .clicked()
                             {
                                 actions.push(SbPanelAction::BatchSetMode(m));
@@ -928,7 +929,7 @@ impl MusicListApp {
                         ui.separator();
                         for r in SfxRoute::ALL {
                             if ui
-                                .selectable_label(false, format!("路由 → {}", r.label()))
+                                .selectable_label(false, trf("路由 → {}", &[&r.label()]))
                                 .clicked()
                             {
                                 actions.push(SbPanelAction::BatchSetRoute(r));
@@ -937,31 +938,31 @@ impl MusicListApp {
                         ui.separator();
                         for c in CueColor::ALL {
                             if ui
-                                .selectable_label(false, format!("颜色 → {}", c.label()))
+                                .selectable_label(false, trf("颜色 → {}", &[&c.label()]))
                                 .clicked()
                             {
                                 actions.push(SbPanelAction::BatchSetColor(c));
                             }
                         }
                         ui.separator();
-                        if ui.button("增益 +1 dB").clicked() {
+                        if ui.button(tr("增益 +1 dB")).clicked() {
                             actions.push(SbPanelAction::BatchGain(1.0));
                         }
-                        if ui.button("增益 -1 dB").clicked() {
+                        if ui.button(tr("增益 -1 dB")).clicked() {
                             actions.push(SbPanelAction::BatchGain(-1.0));
                         }
-                        if ui.button("增益归零").clicked() {
+                        if ui.button(tr("增益归零")).clicked() {
                             actions.push(SbPanelAction::BatchGain(f32::NAN));
                         }
                         ui.separator();
-                        if ui.button("全选当前筛选").clicked() {
+                        if ui.button(tr("全选当前筛选")).clicked() {
                             actions.push(SbPanelAction::SelectAllVisible(visible_ids.clone()));
                         }
-                        if ui.button("清除选择").clicked() {
+                        if ui.button(tr("清除选择")).clicked() {
                             actions.push(SbPanelAction::ClearSelect);
                         }
                     });
-                if btn_small(ui, "全选", p).on_hover_text("全选当前筛选结果").clicked() {
+                if btn_small(ui, &tr("全选"), p).on_hover_text(&tr("全选当前筛选结果")).clicked() {
                     actions.push(SbPanelAction::SelectAllVisible(visible_ids.clone()));
                 }
                 if btn_small(ui, &tr("清除"), p).clicked() {
@@ -1053,9 +1054,9 @@ impl MusicListApp {
                             actions.push(SbPanelAction::Select(id));
                         }
                         let status_txt = match status {
-                            Some(st) if st.fading => format!("淡出 {}", fmt_remain(st.remaining_sec)),
-                            Some(st) if st.looping => format!("循环 {}", fmt_remain(st.remaining_sec)),
-                            Some(st) => format!("剩余 {}", fmt_remain(st.remaining_sec)),
+                            Some(st) if st.fading => trf("淡出 {}", &[&fmt_remain(st.remaining_sec)]),
+                            Some(st) if st.looping => trf("循环 {}", &[&fmt_remain(st.remaining_sec)]),
+                            Some(st) => trf("剩余 {}", &[&fmt_remain(st.remaining_sec)]),
                             None => String::new(),
                         };
                         if !status_txt.is_empty() {
@@ -1106,10 +1107,10 @@ impl MusicListApp {
                                 .color(p.text_tertiary),
                         );
                         if playing || fading {
-                            if btn_small(ui, "■ 停止", p).clicked() {
+                            if btn_small(ui, &tr("■ 停止"), p).clicked() {
                                 actions.push(SbPanelAction::Stop(id));
                             }
-                        } else if btn_small(ui, "▶ 触发", p).clicked() {
+                        } else if btn_small(ui, &tr("▶ 触发"), p).clicked() {
                             actions.push(SbPanelAction::Trigger(id));
                         }
                     });
@@ -1173,7 +1174,7 @@ impl MusicListApp {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.label(
-                RichText::new("音效 Cue")
+                RichText::new(tr("音效 Cue"))
                     .size(11.5)
                     .strong()
                     .color(p.accent),
@@ -1196,7 +1197,7 @@ impl MusicListApp {
                     }
                 })
                 .response
-                .on_hover_text(format!("触发模式：{}", mode.hint()));
+                .on_hover_text(trf("触发模式：{}", &[&mode.hint()]));
             if new_mode != mode {
                 item.set_sfx_trigger(new_mode);
                 *dirty = true;
@@ -1215,13 +1216,13 @@ impl MusicListApp {
                     }
                 })
                 .response
-                .on_hover_text("输出路由：混入音效通道，或跟随音乐通道的音量与闪避");
+                .on_hover_text(&tr("输出路由：混入音效通道，或跟随音乐通道的音量与闪避"));
             if route != old_route {
                 item.sfx_route = route;
                 *dirty = true;
             }
             // 颜色
-            ui.label(RichText::new("颜色").size(11.0).color(p.text_secondary));
+            ui.label(RichText::new(tr("颜色")).size(11.0).color(p.text_secondary));
             for c in CueColor::ALL {
                 let resp = ui
                     .allocate_exact_size(vec2(16.0, 16.0), Sense::click())
@@ -1254,16 +1255,16 @@ impl MusicListApp {
                 }
             }
             // 备注
-            ui.label(RichText::new("备注").size(11.0).color(p.text_secondary));
+            ui.label(RichText::new(tr("备注")).size(11.0).color(p.text_secondary));
             let notes_resp = ui.add(
                 egui::TextEdit::singleline(&mut item.cue_notes)
-                    .hint_text("主持提示 / 使用说明")
+                    .hint_text(&tr("主持提示 / 使用说明"))
                     .desired_width(170.0),
             );
             if notes_resp.changed() {
                 *dirty = true;
             }
-            notes_resp.on_hover_text("Cue 备注会显示在列表视图与悬停提示中");
+            notes_resp.on_hover_text(&tr("Cue 备注会显示在列表视图与悬停提示中"));
         });
     }
 
@@ -1275,9 +1276,9 @@ impl MusicListApp {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             ui.add_space(14.0);
-            ui.label(RichText::new("项目属性 · 总控").size(13.0).strong().color(p.text));
+            ui.label(RichText::new(tr("项目属性 · 总控")).size(13.0).strong().color(p.text));
             ui.label(
-                RichText::new("均衡 / 压制 / 闪避")
+                RichText::new(tr("均衡 / 压制 / 闪避"))
                     .size(11.0)
                     .color(p.text_tertiary),
             );
@@ -1307,7 +1308,7 @@ impl MusicListApp {
                         ui.set_width((ui.available_width() - 12.0).max(200.0));
                         // 自动压制（限幅）
                         if toggle(ui, &mut lim_enabled, "自动压制（音量过大时限制）", &p)
-                            .on_hover_text("输出峰值超过阈值时自动压低，避免爆音与削波")
+                            .on_hover_text(&tr("输出峰值超过阈值时自动压低，避免爆音与削波"))
                             .changed()
                         {
                             lim_changed = true;
@@ -1315,7 +1316,7 @@ impl MusicListApp {
                         ui.horizontal(|ui| {
                             ui.add_sized(
                                 vec2(30.0, 18.0),
-                                egui::Label::new(RichText::new("阈值").size(11.5).color(p.text_secondary)),
+                                egui::Label::new(RichText::new(tr("阈值")).size(11.5).color(p.text_secondary)),
                             );
                             if h_slider(ui, &mut lim_db, -12.0, 0.0, 112.0, &p, p.accent).changed() {
                                 lim_db = (lim_db * 2.0).round() / 2.0;
@@ -1328,7 +1329,7 @@ impl MusicListApp {
                         });
                         // 音效压低音乐（闪避）
                         if toggle(ui, &mut duck_enabled, "播放音效时压低音乐", &p)
-                            .on_hover_text("音效响起时自动降低音乐通道音量，音效结束后恢复；手动闪避按钮与左右 Alt 的触发方式可在设置中调整")
+                            .on_hover_text(&tr("音效响起时自动降低音乐通道音量，音效结束后恢复；手动闪避按钮与左右 Alt 的触发方式可在设置中调整"))
                             .changed()
                         {
                             duck_changed = true;
@@ -1336,7 +1337,7 @@ impl MusicListApp {
                         ui.horizontal(|ui| {
                             ui.add_sized(
                                 vec2(30.0, 18.0),
-                                egui::Label::new(RichText::new("幅度").size(11.5).color(p.text_secondary)),
+                                egui::Label::new(RichText::new(tr("幅度")).size(11.5).color(p.text_secondary)),
                             );
                             if h_slider(ui, &mut duck_amount, 0.0, 1.0, 112.0, &p, p.accent).changed() {
                                 duck_changed = true;
@@ -1362,7 +1363,7 @@ impl MusicListApp {
                         // 总均衡器
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("总均衡器")
+                                RichText::new(tr("总均衡器"))
                                     .size(12.0)
                                     .strong()
                                     .color(p.text_secondary),

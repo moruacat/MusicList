@@ -5,6 +5,7 @@
 //! - HTTP GET：`/api/?Function=SetText&Input=..&SelectedName=..&Value=..`
 //! - 所有网络操作带超时；失败只记录状态，不影响音频与编辑。
 
+use crate::app::i18n::trf;
 use crate::model::VmixConfig;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -96,7 +97,7 @@ fn worker_loop(cfg: VmixConfig, rx: Receiver<VmixText>, status: StatusCell) {
         }
         for item in pending {
             match send_set_text(&cfg, &item.field, &item.value) {
-                Ok(()) => set_status(&status, true, format!("已发送 {} = {}", item.field, item.value)),
+                Ok(()) => set_status(&status, true, trf("已发送 {} = {}", &[&item.field, &item.value])),
                 Err(e) => set_status(&status, false, e),
             }
         }

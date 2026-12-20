@@ -1,5 +1,6 @@
 //! 右侧属性面板：单曲音量、起始段、淡入淡出、10 段均衡器、循环
 
+use crate::app::i18n::trf;
 use crate::app::i18n::tr;
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
@@ -39,7 +40,7 @@ fn ui_lyric_list(
     let mut jump: Option<f64> = None;
     if item.lyrics.is_empty() {
         ui.label(
-            RichText::new("尚无歌词，点「歌词…」导入或编辑")
+            RichText::new(tr("尚无歌词，点「歌词…」导入或编辑"))
                 .size(11.0)
                 .color(p.text_tertiary),
         );
@@ -284,13 +285,13 @@ impl MusicListApp {
 
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new(format!("已选 {} 首 · 批量编辑", items.len()))
+                RichText::new(trf("已选 {} 首 · 批量编辑", &[&items.len()]))
                     .size(13.5)
                     .strong()
                     .color(p.text),
             );
             ui.label(
-                RichText::new("未修改项保持原值")
+                RichText::new(tr("未修改项保持原值"))
                     .size(11.0)
                     .color(p.text_tertiary),
             );
@@ -379,11 +380,11 @@ impl MusicListApp {
                 .size(11.5)
                 .color(if mode_same { p.text_secondary } else { p.accent }),
             )
-            .on_hover_text("多选曲目自动下一首三态；来源（继承自组 / 继承自列表 / 手动覆盖）可在单选属性中查看");
+            .on_hover_text(&tr("多选曲目自动下一首三态；来源（继承自组 / 继承自列表 / 手动覆盖）可在单选属性中查看"));
         });
         ui.horizontal_wrapped(|ui| {
             for m in AutoNextMode::ALL {
-                if btn_small(ui, &format!("全部{}", m.label()), p)
+                if btn_small(ui, &trf("全部{}", &[&m.label()]), p)
                     .on_hover_text(m.hint())
                     .clicked()
                 {
@@ -393,7 +394,7 @@ impl MusicListApp {
         });
         if !mode_same {
             ui.label(
-                RichText::new("混合值：选中曲目的自动下一首模式不一致，可用上方按钮一键覆盖")
+                RichText::new(tr("混合值：选中曲目的自动下一首模式不一致，可用上方按钮一键覆盖"))
                     .size(11.0)
                     .color(p.accent),
             );
@@ -404,7 +405,7 @@ impl MusicListApp {
         section_title(ui, p, "均衡器预设（批量应用）");
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_salt("batch_eq_preset")
-                .selected_text(RichText::new("选择预设…").size(12.0))
+                .selected_text(RichText::new(tr("选择预设…")).size(12.0))
                 .width(140.0)
                 .show_ui(ui, |ui| {
                     for (pi, preset) in EQ_PRESETS.iter().enumerate() {
@@ -493,7 +494,7 @@ impl MusicListApp {
         }
         ui.add_space(8.0);
         ui.label(
-            RichText::new("批量修改会应用到所有选中曲目，可用 Ctrl+Z 撤销。")
+            RichText::new(tr("批量修改会应用到所有选中曲目，可用 Ctrl+Z 撤销。"))
                 .size(11.0)
                 .color(p.text_tertiary),
         );
@@ -508,7 +509,7 @@ impl MusicListApp {
                 ui.set_width((ui.available_width() - 14.0).max(200.0));
                 ui.add_space(6.0);
                 ui.label(
-                    RichText::new("演出锁定中")
+                    RichText::new(tr("演出锁定中"))
                         .size(13.0)
                         .strong()
                         .color(p.warning),
@@ -628,7 +629,7 @@ impl MusicListApp {
                     expand = true;
                 }
                 ui.add_space(6.0);
-                ui.label(RichText::new("属\n性").size(11.0).color(p.text_tertiary));
+                ui.label(RichText::new(tr("属\n性")).size(11.0).color(p.text_tertiary));
             });
         } else {
             ui.add_space(6.0);
@@ -636,7 +637,7 @@ impl MusicListApp {
                 if icon_button(ui, Icon::ChevronUp, 22.0, &p, false, "展开属性面板").clicked() {
                     expand = true;
                 }
-                ui.label(RichText::new("属性（已折叠）").size(12.0).color(p.text_tertiary));
+                ui.label(RichText::new(tr("属性（已折叠）")).size(12.0).color(p.text_tertiary));
             });
         }
         if expand {
@@ -719,14 +720,14 @@ impl MusicListApp {
             );
             if !item.artist.is_empty() {
                 ui.label(
-                    RichText::new(format!("艺术家 {}", item.artist))
+                    RichText::new(trf("艺术家 {}", &[&item.artist]))
                         .size(11.5)
                         .color(p.text_tertiary),
                 );
             }
             if !item.album.is_empty() {
                 ui.label(
-                    RichText::new(format!("专辑 {}", item.album))
+                    RichText::new(trf("专辑 {}", &[&item.album]))
                         .size(11.5)
                         .color(p.text_tertiary),
                 );
@@ -752,12 +753,12 @@ impl MusicListApp {
             });
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("范围 -24 ~ +12 dB，可直接输入")
+                    RichText::new(tr("范围 -24 ~ +12 dB，可直接输入"))
                         .size(11.0)
                         .color(p.text_tertiary),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if btn_small(ui, "归零", &p).clicked() {
+                    if btn_small(ui, &tr("归零"), &p).clicked() {
                         item.gain_db = 0.0;
                         dirty = true;
                     }
@@ -780,7 +781,7 @@ impl MusicListApp {
             ui.horizontal(|ui| {
                 ui.add_sized(
                     vec2(30.0, 18.0),
-                    egui::Label::new(RichText::new("起始").size(12.0).color(p.text_secondary)),
+                    egui::Label::new(RichText::new(tr("起始")).size(12.0).color(p.text_secondary)),
                 );
                 let resp = ui.add(
                     egui::DragValue::new(&mut item.start_time)
@@ -827,7 +828,7 @@ impl MusicListApp {
                 ui.horizontal(|ui| {
                     ui.add_sized(
                         vec2(30.0, 18.0),
-                        egui::Label::new(RichText::new("结束").size(12.0).color(p.text_secondary)),
+                        egui::Label::new(RichText::new(tr("结束")).size(12.0).color(p.text_secondary)),
                     );
                     let resp = ui.add(
                         egui::DragValue::new(end)
@@ -864,12 +865,12 @@ impl MusicListApp {
                         fmt_time(len)
                     )
                 }
-                None => format!("从 {} 开始，到结尾", fmt_time(item.start_time)),
+                None => trf("从 {} 开始，到结尾", &[&fmt_time(item.start_time)]),
             };
             ui.label(RichText::new(clip_text).size(11.5).color(p.text_tertiary));
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if item.has_trim() && btn_small(ui, "重置区间", &p).clicked() {
+                if item.has_trim() && btn_small(ui, &tr("重置区间"), &p).clicked() {
                     item.start_time = 0.0;
                     item.end_time = None;
                     dirty = true;
@@ -916,32 +917,32 @@ impl MusicListApp {
                 section_title(ui, &p, "标记（快速跳转）");
                 ui.horizontal(|ui| {
                     if btn_small(ui, &tr("＋ 添加标记"), &p)
-                        .on_hover_text("正在播放本曲时添加到当前播放位置，否则添加到起始点")
+                        .on_hover_text(&tr("正在播放本曲时添加到当前播放位置，否则添加到起始点"))
                         .clicked()
                     {
                         add_marker = true;
                     }
-                    if btn_small(ui, "精确选取…", &p)
-                        .on_hover_text("打开波形精确选取器，可同时调整区间与添加标记")
+                    if btn_small(ui, &tr("精确选取…"), &p)
+                        .on_hover_text(&tr("打开波形精确选取器，可同时调整区间与添加标记"))
                         .clicked()
                     {
                         open_wave = true;
                     }
-                    if btn_small(ui, "歌词…", &p)
-                        .on_hover_text("打开歌词编辑器，导入/导出歌词并逐字打点")
+                    if btn_small(ui, &tr("歌词…"), &p)
+                        .on_hover_text(&tr("打开歌词编辑器，导入/导出歌词并逐字打点"))
                         .clicked()
                     {
                         open_lyric = true;
                     }
                     ui.label(
-                        RichText::new(format!("{} 个标记 · {} 行歌词", item.markers.len(), item.lyrics.len()))
+                        RichText::new(trf("{} 个标记 · {} 行歌词", &[&item.markers.len(), &item.lyrics.len()]))
                             .size(11.0)
                             .color(p.text_tertiary),
                     );
                 });
                 if item.markers.is_empty() {
                     ui.label(
-                        RichText::new("还没有标记；添加后点击左侧时间即可快速跳转")
+                        RichText::new(tr("还没有标记；添加后点击左侧时间即可快速跳转"))
                             .size(11.0)
                             .color(p.text_tertiary),
                     );
@@ -949,7 +950,7 @@ impl MusicListApp {
                     for (mi, m) in item.markers.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
                             if btn_small(ui, &format!("▶ {}", fmt_time(m.time)), &p)
-                                .on_hover_text("点击跳转到该标记")
+                                .on_hover_text(&tr("点击跳转到该标记"))
                                 .clicked()
                             {
                                 jump_marker = Some(m.time);
@@ -1095,7 +1096,7 @@ impl MusicListApp {
                         }
                     })
                     .response
-                    .on_hover_text("叠加：本曲均衡器与总均衡器共同作用；覆盖：本曲均衡器替代总均衡器");
+                    .on_hover_text(&tr("叠加：本曲均衡器与总均衡器共同作用；覆盖：本曲均衡器替代总均衡器"));
             });
             ui.horizontal(|ui| {
                 ui.add_sized(
@@ -1140,7 +1141,7 @@ impl MusicListApp {
             });
             ui.add_space(4.0);
             ui.label(
-                RichText::new("拖动推子或输入数值微调各频段，范围 ±12 dB；可在上方选择预设")
+                RichText::new(tr("拖动推子或输入数值微调各频段，范围 ±12 dB；可在上方选择预设"))
                     .size(11.0)
                     .color(p.text_tertiary),
             );
@@ -1178,7 +1179,7 @@ impl MusicListApp {
                     dirty = true;
                 }
                 ui.label(
-                    RichText::new("播完一遍后自动重播，播满次数后结束")
+                    RichText::new(tr("播完一遍后自动重播，播满次数后结束"))
                         .size(11.0)
                         .color(p.text_tertiary),
                 );
@@ -1224,18 +1225,18 @@ impl MusicListApp {
                     .size(11.0)
                     .color(if eff { p.success } else { p.text_tertiary }),
                 )
-                .on_hover_text("徽章：有效值来源（继承自组 / 继承自列表 / 手动覆盖）与生效结果");
+                .on_hover_text(&tr("徽章：有效值来源（继承自组 / 继承自列表 / 手动覆盖）与生效结果"));
             });
             if mode != cur_mode {
                 item.set_auto_next_mode(mode);
                 dirty = true;
             }
             ui.label(
-                RichText::new("自动下一首：播完继续；自动下一组：组末进下一组；循环优先；重复次数播满后按此规则继续。")
+                RichText::new(tr("自动下一首：播完继续；自动下一组：组末进下一组；循环优先；重复次数播满后按此规则继续。"))
                     .size(10.5)
                     .color(p.text_tertiary),
             )
-            .on_hover_text("自动下一首：本曲播完后是否进入下一首（组外曲目继承列表设置）；\n自动下一组：音乐组最后一首播完后是否进入下一组；\n循环：无限重播直到手动停止（优先级最高）；\n重复次数：连续播放 N 遍，播满后仍按自动下一首规则决定是否继续。");
+            .on_hover_text(&tr("自动下一首：本曲播完后是否进入下一首（组外曲目继承列表设置）；\n自动下一组：音乐组最后一首播完后是否进入下一组；\n循环：无限重播直到手动停止（优先级最高）；\n重复次数：连续播放 N 遍，播满后仍按自动下一首规则决定是否继续。"));
             ui.add_space(14.0);
             if !is_sfx {
                 hline(ui, &p);
@@ -1243,7 +1244,7 @@ impl MusicListApp {
                 section_title(ui, &p, "按钮绑定");
                 self.ui_binding_control(ui, &p, id, &mut item.hotkey, &mut dirty);
                 ui.label(
-                    RichText::new("点击后按下按键绑定；Esc 取消、Backspace 清除。主键盘 1-9、Shift+数字与设置中的快捷键不可绑定。")
+                    RichText::new(tr("点击后按下按键绑定；Esc 取消、Backspace 清除。主键盘 1-9、Shift+数字与设置中的快捷键不可绑定。"))
                         .size(10.5)
                         .color(p.text_tertiary),
                 );
@@ -1320,7 +1321,7 @@ impl MusicListApp {
             {
                 let mut add_clicked = false;
                 let mut play_clicked = false;
-                ui.label(RichText::new("音乐库曲目").size(11.5).color(p.text_tertiary));
+                ui.label(RichText::new(tr("音乐库曲目")).size(11.5).color(p.text_tertiary));
                 ui.add_space(4.0);
                 ui.label(RichText::new(&entry.title).size(15.0).strong().color(p.text));
                 ui.add_space(6.0);
@@ -1352,7 +1353,7 @@ impl MusicListApp {
                 );
                 ui.add_space(12.0);
                 ui.label(
-                    RichText::new("加入播放队列后，可在队列中选中它并单独设置音量、起始段、淡入淡出与均衡器。")
+                    RichText::new(tr("加入播放队列后，可在队列中选中它并单独设置音量、起始段、淡入淡出与均衡器。"))
                         .size(11.5)
                         .color(p.text_tertiary),
                 );
@@ -1382,9 +1383,9 @@ impl MusicListApp {
                         Icon::Music,
                         "当前节目概览",
                         vec![
-                            format!("节目：{}", program.name),
-                            format!("播放列表：{} 首 · {}", program.playlist.len(), fmt_time(total)),
-                            format!("音效板：{} 个音效", program.soundboard.len()),
+                            trf("节目：{}", &[&program.name]),
+                            trf("播放列表：{} 首 · {}", &[&program.playlist.len(), &fmt_time(total)]),
+                            trf("音效板：{} 个音效", &[&program.soundboard.len()]),
                         ],
                     )
                 } else {
@@ -1395,10 +1396,10 @@ impl MusicListApp {
                 let total: f64 = self.data.player.queue.iter().filter_map(|t| t.clip_len()).sum();
                 (
                     Icon::Speaker,
-                    "播放队列概览",
+                    &tr("播放队列概览"),
                     vec![
-                        format!("队列：{} 首 · {}", self.data.player.queue.len(), fmt_time(total)),
-                        format!("音乐库：{} 首", self.data.player.library.len()),
+                        trf("队列：{} 首 · {}", &[&self.data.player.queue.len(), &fmt_time(total)]),
+                        trf("音乐库：{} 首", &[&self.data.player.library.len()]),
                     ],
                 )
             }
@@ -1421,7 +1422,7 @@ impl MusicListApp {
         hline(ui, &p);
         ui.add_space(10.0);
         ui.label(
-            RichText::new("在列表中点击一首曲目，即可在这里单独设置：")
+            RichText::new(tr("在列表中点击一首曲目，即可在这里单独设置："))
                 .size(12.0)
                 .color(p.text_secondary),
         );
@@ -1437,7 +1438,7 @@ impl MusicListApp {
         }
         ui.add_space(12.0);
         ui.label(
-            RichText::new("播放中修改属性会立即生效；修改起始段 / 结束点会在松开时从新起点重新播放。")
+            RichText::new(tr("播放中修改属性会立即生效；修改起始段 / 结束点会在松开时从新起点重新播放。"))
                 .size(11.0)
                 .color(p.text_tertiary),
         );
@@ -1556,7 +1557,7 @@ impl MusicListApp {
                         );
                         self.ui_binding_control(ui, &p, id, &mut item.hotkey, &mut dirty);
                         ui.label(
-                            RichText::new("主键盘 1-9 / Shift+数字 / 设置快捷键不可用")
+                            RichText::new(tr("主键盘 1-9 / Shift+数字 / 设置快捷键不可用"))
                                 .size(10.5)
                                 .color(p.text_tertiary),
                         );
@@ -1704,7 +1705,7 @@ impl MusicListApp {
                         });
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new("淡入 / 淡出")
+                            RichText::new(tr("淡入 / 淡出"))
                                 .size(11.5)
                                 .strong()
                                 .color(p.text_secondary),
@@ -1769,7 +1770,7 @@ impl MusicListApp {
                     ui.vertical(|ui| {
                         ui.set_width(300.0);
                         ui.label(
-                            RichText::new("起始段")
+                            RichText::new(tr("起始段"))
                                 .size(11.5)
                                 .strong()
                                 .color(p.text_secondary),
@@ -1862,7 +1863,7 @@ impl MusicListApp {
                         );
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
-                            if item.has_trim() && btn_small(ui, "重置区间", &p).clicked() {
+                            if item.has_trim() && btn_small(ui, &tr("重置区间"), &p).clicked() {
                                 item.start_time = 0.0;
                                 item.end_time = None;
                                 dirty = true;
@@ -1905,32 +1906,32 @@ impl MusicListApp {
                             }
                             ui.add_space(4.0);
                             ui.label(
-                                RichText::new("标记（快速跳转，可重命名）")
+                                RichText::new(tr("标记（快速跳转，可重命名）"))
                                     .size(11.5)
                                     .strong()
                                     .color(p.text_secondary),
                             );
                             ui.horizontal(|ui| {
                                 if btn_small(ui, &tr("＋ 添加标记"), &p)
-                                    .on_hover_text("正在播放本曲时添加到当前播放位置，否则添加到起始点")
+                                    .on_hover_text(&tr("正在播放本曲时添加到当前播放位置，否则添加到起始点"))
                                     .clicked()
                                 {
                                     add_marker = true;
                                 }
-                                if btn_small(ui, "精确选取…", &p)
-                                    .on_hover_text("打开波形精确选取器，可同时调整区间与添加标记")
+                                if btn_small(ui, &tr("精确选取…"), &p)
+                                    .on_hover_text(&tr("打开波形精确选取器，可同时调整区间与添加标记"))
                                     .clicked()
                                 {
                                     open_wave = true;
                                 }
-                                if btn_small(ui, "歌词…", &p)
-                                    .on_hover_text("打开歌词编辑器，导入/导出歌词并逐字打点")
+                                if btn_small(ui, &tr("歌词…"), &p)
+                                    .on_hover_text(&tr("打开歌词编辑器，导入/导出歌词并逐字打点"))
                                     .clicked()
                                 {
                                     open_lyric = true;
                                 }
                                 ui.label(
-                                    RichText::new(format!("{} 个标记 · {} 行歌词", item.markers.len(), item.lyrics.len()))
+                                    RichText::new(trf("{} 个标记 · {} 行歌词", &[&item.markers.len(), &item.lyrics.len()]))
                                         .size(11.0)
                                         .color(p.text_tertiary),
                                 );
@@ -1938,7 +1939,7 @@ impl MusicListApp {
                             for (mi, m) in item.markers.iter_mut().enumerate() {
                                 ui.horizontal(|ui| {
                                     if btn_small(ui, &format!("▶ {}", fmt_time(m.time)), &p)
-                                        .on_hover_text("点击跳转到该标记")
+                                        .on_hover_text(&tr("点击跳转到该标记"))
                                         .clicked()
                                     {
                                         jump_marker = Some(m.time);
@@ -1949,7 +1950,7 @@ impl MusicListApp {
                                                 .desired_width(150.0)
                                                 .font(egui::TextStyle::Small),
                                         )
-                                        .on_hover_text("标记名称（可重命名）")
+                                        .on_hover_text(&tr("标记名称（可重命名）"))
                                         .changed()
                                     {
                                         dirty = true;
@@ -2048,7 +2049,7 @@ impl MusicListApp {
                                     }
                                 })
                                 .response
-                                .on_hover_text("叠加：与总均衡器共同作用；覆盖：本曲均衡器替代总均衡器");
+                                .on_hover_text(&tr("叠加：与总均衡器共同作用；覆盖：本曲均衡器替代总均衡器"));
                         });
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(tr("前级")).size(11.5).color(p.text_secondary));
@@ -2066,7 +2067,7 @@ impl MusicListApp {
                         });
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new("拖动推子微调各频段，范围 ±12 dB；可在上方选择预设")
+                            RichText::new(tr("拖动推子微调各频段，范围 ±12 dB；可在上方选择预设"))
                                 .size(11.0)
                                 .color(p.text_tertiary),
                         );
@@ -2434,7 +2435,7 @@ fn inline_waveform(
         } else {
             m.name.trim()
         };
-        format!("{} · {}（点击跳转）", label, fmt_time(m.time))
+        trf("{} · {}（点击跳转）", &[&label, &fmt_time(m.time)])
     } else {
         "点击波形跳转；拖动「起」/「止」手柄调整选区".to_string()
     };
