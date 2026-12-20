@@ -136,14 +136,16 @@ impl LyricEditorState {
         true
     }
 
-    /// 撤销当前行上一次打点（退格）
+    /// 撤销上一字打点（退格）：把指针回退一格并清掉该字时间，光标停在刚清掉的字上
     pub fn undo_stamp(&mut self) {
         self.sync_text();
         if self.char_cursor > 0 {
             self.char_cursor -= 1;
-        }
-        if let Some(line) = self.lines.get_mut(self.selected) {
-            line.char_times.truncate(self.char_cursor);
+            if let Some(line) = self.lines.get_mut(self.selected) {
+                if self.char_cursor < line.char_times.len() {
+                    line.char_times.truncate(self.char_cursor);
+                }
+            }
         }
     }
 
@@ -251,6 +253,12 @@ pub enum EditorAction {
     ExportLrc,
     ExportMlrc,
     AutoFind,
+    /// 播放/暂停切换
+    PlayPause,
+    /// 跳到选中行首时间
+    JumpLineStart,
+    /// 跳到当前字的已打点时间（未打点则跳行首）
+    JumpCharTime,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -259,6 +267,7 @@ pub fn ui_lyrics_editor(
     p: &Palette,
     st: &mut LyricEditorState,
     pos_sec: f64,
+    playing: bool,
 ) -> EditorAction {
     let mut action = EditorAction::None;
     ui.horizontal(|ui| {
@@ -299,119 +308,156 @@ pub fn ui_lyrics_editor(
             action = EditorAction::AutoFind;
         }
     });
-    ui.add_space(4.0);
+    // 播放控制条（打点不用再切底栏）
     ui.horizontal(|ui| {
+        let play_label = if playing { "⏸ 暂停" } else { "▶ 播放" };
+        if btn_small(ui, play_label, p).clicked() {
+            action = EditorAction::PlayPause;
+        }
+        if btn_small(ui, "⟲ 行首", p)
+            .on_hover_text("播放头跳到选中行的时间")
+            .clicked()
+        {
+            action = EditorAction::JumpLineStart;
+        }
+        if btn_small(ui, "◎ 字时间", p)
+            .on_hover_text("播放头跳到当前字的打点时间（未打点则跳行首）")
+            .clicked()
+        {
+            action = EditorAction::JumpCharTime;
+        }
+        ui.label(
+            RichText::new(format!("{pos_sec:.2}s"))
+                .size(12.0)
+                .monospace()
+                .color(p.accent),
+        );
         if btn_small(ui, "＋ 行", p).clicked() {
             st.add_line();
         }
         if btn_small(ui, "－ 行", p).clicked() {
             st.remove_line();
         }
-        if btn_small(ui, "整句均分时间", p)
+        if btn_small(ui, "整句均分", p)
             .on_hover_text("按字数把本行时间均分到每个字，便于再微调")
             .clicked()
         {
             st.even_split_current();
         }
-        let cursor_info = if st.lines.is_empty() {
-            "—".to_string()
-        } else {
-            format!("句 {}/{} · 字 {}/{}", st.selected + 1, st.lines.len(), st.char_cursor + 1,
-                st.lines.get(st.selected).map(|l| l.char_count()).unwrap_or(0))
-        };
-        ui.label(
-            RichText::new(format!("播放头 {pos_sec:.2}s · {cursor_info}"))
-                .size(11.0)
-                .color(p.text_tertiary),
-        );
     });
-    ui.add_space(4.0);
+    ui.add_space(3.0);
     ui.label(
-        RichText::new("空格打点 · ↑↓ 切句 · ←→ 移字 · 退格撤销 · Enter 确认")
+        RichText::new("点字选目标 → 空格打点（跟着唱逐字敲）· 蓝色=已打点，灰色=未打点 · ←→ 移字 · 退格撤销 · ↑↓ 切句")
             .size(10.5)
             .color(p.text_tertiary),
     );
     ui.add_space(6.0);
     hline(ui, p);
 
-    // 行列表（滚动）
+    // 歌词画布（酷狗式）：每行直接显示歌词，字按打点状态着色，点字选中
     egui::ScrollArea::vertical()
         .id_salt("lyric_editor_lines")
-        .max_height(280.0)
+        .max_height(300.0)
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let font = FontId::proportional(15.0);
+            let char_w = 16.0;
+            let row_h = 25.0;
             for i in 0..st.lines.len() {
                 let selected = i == st.selected;
-                let (rect, resp) = ui.allocate_exact_size(
-                    egui::vec2(ui.available_width(), 26.0),
-                    egui::Sense::click(),
-                );
-                if selected {
-                    ui.painter()
-                        .rect_filled(rect, CornerRadius::same(4), p.selection);
-                } else if resp.hovered() {
-                    ui.painter().rect_filled(rect, CornerRadius::same(4), p.hover);
-                }
-                let time_text = format!("{:05.2}", st.lines[i].time);
-                ui.painter().text(
-                    rect.left_center() + egui::vec2(6.0, 0.0),
-                    Align2::LEFT_CENTER,
-                    time_text,
-                    FontId::monospace(11.0),
-                    p.text_tertiary,
-                );
-                let counted = if st.lines[i].char_times.len() >= st.lines[i].char_count()
-                    && st.lines[i].char_count() > 0
-                {
-                    "✓"
-                } else {
-                    "·"
-                };
-                ui.painter().text(
-                    rect.right_center() - egui::vec2(16.0, 0.0),
-                    Align2::RIGHT_CENTER,
-                    counted,
-                    FontId::proportional(11.0),
-                    if counted == "✓" { p.success } else { p.text_tertiary },
-                );
-                if resp.clicked() {
-                    st.selected = i;
-                    st.char_cursor = 0;
-                }
+                let line = &st.lines[i];
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    // 行时间（点击跳到行首）
+                    let time_resp = ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{:05.2}", line.time))
+                                .size(10.5)
+                                .monospace()
+                                .color(if selected { p.accent } else { p.text_tertiary }),
+                        )
+                        .sense(egui::Sense::click()),
+                    );
+                    if time_resp.clicked() {
+                        st.selected = i;
+                        st.char_cursor = 0;
+                        action = EditorAction::JumpLineStart;
+                    }
+                    ui.add_space(6.0);
+                    // 逐字：已打点 accent，未打点灰，当前字带底框
+                    for ci in 0..line.char_count() {
+                        let ch = line.text.chars().nth(ci).unwrap_or(' ');
+                        let painted = ci < line.char_times.len();
+                        let is_cursor = selected && ci == st.char_cursor;
+                        let (rect, resp) = ui.allocate_exact_size(
+                            egui::vec2(char_w, row_h),
+                            egui::Sense::click(),
+                        );
+                        if is_cursor {
+                            ui.painter().rect_filled(
+                                rect,
+                                CornerRadius::same(3),
+                                p.selection,
+                            );
+                        } else if resp.hovered() {
+                            ui.painter().rect_filled(
+                                rect,
+                                CornerRadius::same(3),
+                                p.hover,
+                            );
+                        }
+                        let color = if is_cursor {
+                            p.accent
+                        } else if painted {
+                            p.success
+                        } else {
+                            p.text_tertiary
+                        };
+                        ui.painter().text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            ch.to_string(),
+                            font.clone(),
+                            color,
+                        );
+                        if resp.clicked() {
+                            // 选中该字，并把播放头跳到它的打点时间便于重打
+                            st.selected = i;
+                            st.char_cursor = ci;
+                            action = EditorAction::JumpCharTime;
+                        }
+                    }
+                    // 行尾进度
+                    let painted_n = line.char_times.len().min(line.char_count());
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!("{painted_n}/{}", line.char_count()))
+                            .size(10.0)
+                            .color(if painted_n == line.char_count() && line.char_count() > 0 {
+                                p.success
+                            } else {
+                                p.text_tertiary
+                            }),
+                    );
+                });
             }
         });
 
-    // 当前行文本编辑
+    // 改本行文字（次要区域，避免和打点画布抢视觉）
     ui.add_space(6.0);
-    if st.selected < st.text_buf.len() {
-        ui.label(RichText::new("行文本").size(11.0).color(p.text_tertiary));
-        let resp = ui.add(
-            egui::TextEdit::singleline(&mut st.text_buf[st.selected])
-                .desired_width(f32::INFINITY)
-                .font(egui::TextStyle::Body),
-        );
-        if resp.changed() {
-            st.sync_text();
-        }
-        // 逐字时间预览
-        if st.selected < st.lines.len() {
-            let line = &st.lines[st.selected];
-            let mut parts = String::new();
-            for (ci, ch) in line.text.chars().enumerate() {
-                if ci > 0 {
-                    parts.push(' ');
-                }
-                if ci == st.char_cursor {
-                    parts.push('[');
-                }
-                parts.push(ch);
-                if ci == st.char_cursor {
-                    parts.push(']');
-                }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("改本行文字").size(10.5).color(p.text_tertiary));
+        if st.selected < st.text_buf.len() {
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut st.text_buf[st.selected])
+                    .desired_width(f32::INFINITY)
+                    .font(egui::TextStyle::Body),
+            );
+            if resp.changed() {
+                st.sync_text();
             }
-            ui.label(RichText::new(parts).size(13.0).color(p.accent));
         }
-    }
+    });
 
     if !st.validation.is_empty() {
         ui.add_space(4.0);

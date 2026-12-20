@@ -3102,6 +3102,7 @@ impl MusicListApp {
         }
         let p = self.p;
         let pos = self.music_status.as_ref().map(|m| m.pos_sec).unwrap_or(0.0);
+        let playing = self.controller.now.is_some() && !self.controller.paused;
         let mut action = lyrics_ui::EditorAction::None;
         let mut import_lrc = false;
         let mut import_mlrc = false;
@@ -3117,7 +3118,7 @@ impl MusicListApp {
             .vscroll(false)
             .show(ctx, |ui| {
                 if let Some(st) = self.lyric_editor.as_mut() {
-                    action = lyrics_ui::ui_lyrics_editor(ui, &p, st, pos);
+                    action = lyrics_ui::ui_lyrics_editor(ui, &p, st, pos, playing);
                 }
             });
         match action {
@@ -3128,6 +3129,32 @@ impl MusicListApp {
             lyrics_ui::EditorAction::ExportLrc => export_lrc = true,
             lyrics_ui::EditorAction::ExportMlrc => export_mlrc = true,
             lyrics_ui::EditorAction::AutoFind => self.auto_find_lyrics(),
+            lyrics_ui::EditorAction::PlayPause => {
+                // 若当前没在播放编辑曲目，先起播再切换
+                let editing_id = self.lyric_editor.as_ref().map(|s| s.track_id);
+                if self.controller.now.as_ref().map(|n| n.item_id) != editing_id {
+                    if let Some(id) = editing_id {
+                        self.play_track_by_id(id);
+                    }
+                } else {
+                    self.controller.toggle_play_pause(self.engine.as_ref());
+                }
+            }
+            lyrics_ui::EditorAction::JumpLineStart => {
+                if let Some(st) = self.lyric_editor.as_ref() {
+                    let t = st.lines.get(st.selected).map(|l| l.time).unwrap_or(0.0);
+                    self.editor_seek_to(t);
+                }
+            }
+            lyrics_ui::EditorAction::JumpCharTime => {
+                if let Some(st) = self.lyric_editor.as_ref() {
+                    let t = st.lines.get(st.selected).and_then(|l| l.char_times.get(st.char_cursor))
+                        .copied()
+                        .or_else(|| st.lines.get(st.selected).map(|l| l.time))
+                        .unwrap_or(0.0);
+                    self.editor_seek_to(t);
+                }
+            }
             lyrics_ui::EditorAction::None => {}
         }
         if !window_open {
@@ -3243,6 +3270,19 @@ impl MusicListApp {
             self.play_track_by_id(item_id);
         }
         self.controller.seek(self.engine.as_ref(), target);
+    }
+
+    /// 歌词编辑器内 seek：确保正在播放编辑曲目后跳到目标时间
+    fn editor_seek_to(&mut self, target: f64) {
+        let editing_id = self.lyric_editor.as_ref().map(|s| s.track_id);
+        let is_current = self.controller.now.as_ref().map(|n| n.item_id) == editing_id
+            && self.music_status.is_some();
+        if !is_current {
+            if let Some(id) = editing_id {
+                self.play_track_by_id(id);
+            }
+        }
+        self.controller.seek(self.engine.as_ref(), target.max(0.0));
     }
 
     /// 跳转到上一个 / 下一个标记（dir < 0 上一个，dir > 0 下一个）
