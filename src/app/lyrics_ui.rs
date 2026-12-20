@@ -36,6 +36,8 @@ pub struct LyricEditorState {
     pub selected: usize,
     /// 当前打点字符指针（行内索引）
     pub char_cursor: usize,
+    /// 是否正在按住键打点（当前字正在唱）
+    pub stamping: bool,
     /// 多行文本编辑缓冲（与 lines 同步；每行一个字符串）
     pub text_buf: Vec<String>,
     /// 上次校验错误（阻断保存）
@@ -60,6 +62,7 @@ impl LyricEditorState {
             lines,
             selected: 0,
             char_cursor: 0,
+            stamping: false,
             text_buf,
             validation: Vec::new(),
             unpainted: Vec::new(),
@@ -75,6 +78,7 @@ impl LyricEditorState {
         self.lines = lines;
         self.selected = 0;
         self.char_cursor = 0;
+        self.stamping = false;
         self.validation.clear();
         self.unpainted.clear();
     }
@@ -96,7 +100,7 @@ impl LyricEditorState {
                 if o.text == *text {
                     o.clone()
                 } else {
-                    LyricLine { time: o.time, text: text.clone(), char_times: Vec::new() }
+                    LyricLine { time: o.time, text: text.clone(), char_times: Vec::new(), char_ends: Vec::new() }
                 }
             } else {
                 let t = if i == 0 { 0.0 } else { prev_time + 2.0 };
@@ -109,6 +113,7 @@ impl LyricEditorState {
         self.text_buf = self.lines.iter().map(|l| l.text.clone()).collect();
         self.selected = 0;
         self.char_cursor = 0;
+        self.stamping = false;
         self.validation.clear();
         self.unpainted.clear();
         self.phase = LyricPhase::Rhythm;
@@ -120,6 +125,7 @@ impl LyricEditorState {
         self.text_all = self.lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n");
         self.selected = 0;
         self.char_cursor = 0;
+        self.stamping = false;
         self.phase = LyricPhase::Write;
     }
 
@@ -130,6 +136,7 @@ impl LyricEditorState {
                 line.text = buf.clone();
                 let n = line.char_count();
                 line.char_times.truncate(n);
+                line.char_ends.truncate(n);
                 if line.char_times.len() < n {
                     let base = *line.char_times.last().unwrap_or(&line.time);
                     let step = 0.2;
@@ -156,33 +163,60 @@ impl LyricEditorState {
 
     /// 用当前播放位置给「当前字」打点，并推进指针；句末自动跳到下一句。
     /// 返回是否发生了打点。
-    pub fn stamp(&mut self, pos_sec: f64) -> bool {
+    /// 按下键：当前字开始唱 → 记录起始时间（卡拉OK打点第一步）
+    pub fn stamp_start(&mut self, pos_sec: f64) -> bool {
         self.sync_text();
-        let Some(line) = self.lines.get_mut(self.selected) else {
-            return false;
-        };
-        if line.text.is_empty() {
+        if self.selected >= self.lines.len() {
             return false;
         }
-        let n = line.char_count();
+        let n = self.lines[self.selected].char_count();
         if self.char_cursor >= n {
-            // 本句已打完，跳到下一句首字
+            // 本句已打完，自动进下一句首字
             if self.selected + 1 < self.lines.len() {
                 self.selected += 1;
                 self.char_cursor = 0;
+            } else {
+                return false;
             }
-            return false;
         }
+        let ci = self.char_cursor;
+        let line = &mut self.lines[self.selected];
         if line.char_times.len() < n {
             line.char_times.resize(n, line.time);
         }
-        line.char_times[self.char_cursor] = pos_sec.max(0.0);
-        // 给第一个字打点即确定本句开始时间，让播放高亮与打点一致
-        if self.char_cursor == 0 {
+        if line.char_ends.len() < n {
+            line.char_ends.resize(n, line.time);
+        }
+        line.char_times[ci] = pos_sec.max(0.0);
+        if ci == 0 {
             line.time = pos_sec.max(0.0);
         }
-        self.char_cursor += 1;
-        if self.char_cursor >= n && self.selected + 1 < self.lines.len() {
+        self.stamping = true;
+        true
+    }
+
+    /// 松开键：当前字唱完 → 记录结束时间，光标推进到下一字（卡拉OK打点第二步）
+    pub fn stamp_end(&mut self, pos_sec: f64) -> bool {
+        self.sync_text();
+        if !self.stamping {
+            return false;
+        }
+        self.stamping = false;
+        if self.selected >= self.lines.len() {
+            return false;
+        }
+        let ci = self.char_cursor;
+        let line = &mut self.lines[self.selected];
+        if line.char_ends.len() <= ci {
+            line.char_ends.resize(ci + 1, line.time);
+        }
+        let start = line.char_times.get(ci).copied().unwrap_or(line.time);
+        line.char_ends[ci] = pos_sec.max(start);
+        // 推进到下一字；句末进下一句
+        let n = line.char_count();
+        if ci + 1 < n {
+            self.char_cursor = ci + 1;
+        } else if self.selected + 1 < self.lines.len() {
             self.selected += 1;
             self.char_cursor = 0;
         }
@@ -192,22 +226,52 @@ impl LyricEditorState {
     /// 撤销上一字打点（退格）：把指针回退一格并清掉该字时间，光标停在刚清掉的字上
     pub fn undo_stamp(&mut self) {
         self.sync_text();
+        self.stamping = false;
         if self.char_cursor > 0 {
             self.char_cursor -= 1;
             if let Some(line) = self.lines.get_mut(self.selected) {
-                if self.char_cursor < line.char_times.len() {
-                    line.char_times.truncate(self.char_cursor);
-                }
+                line.char_times.truncate(self.char_cursor);
+                line.char_ends.truncate(self.char_cursor);
             }
         }
     }
-
 }
 
 /// 歌词条状态：当前行 / 下一行索引（由 App 每帧计算后传入绘制）
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LyricBarState {
     pub line: Option<usize>,
+}
+
+/// 某字在播放位置下的卡拉OK进度 0..1（0=未唱，1=唱完）。
+/// 用字的起止时间线性插值，得到字内渐变填充效果。
+pub fn char_progress(line: &LyricLine, ci: usize, effective: f64) -> f32 {
+    let start = line.char_times.get(ci).copied().unwrap_or(line.time);
+    let end = line.char_end(ci);
+    if effective <= start {
+        return 0.0;
+    }
+    if effective >= end {
+        return 1.0;
+    }
+    let span = (end - start).max(1e-3);
+    ((effective - start) / span).clamp(0.0, 1.0) as f32
+}
+
+/// 卡拉OK字色：未唱=次级色，唱完=强调色，唱中=两者插值
+fn karaoke_color(p: &Palette, progress: f32) -> Color32 {
+    let a = p.text_secondary;
+    let b = p.accent;
+    Color32::from_rgba_unmultiplied(
+        lerp_u8(a.r(), b.r(), progress),
+        lerp_u8(a.g(), b.g(), progress),
+        lerp_u8(a.b(), b.b(), progress),
+        255,
+    )
+}
+
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
 }
 
 /// 绘制底部歌词条。返回 (是否点击了显示开关, 是否点击了编辑器入口)。
@@ -242,17 +306,13 @@ pub fn ui_lyrics_bar(
                 let mut job = egui::text::LayoutJob::default();
                 let font_id = FontId::proportional(14.0);
                 for (ci, ch) in line.text.chars().enumerate() {
-                    let passed = line
-                        .char_times
-                        .get(ci)
-                        .map(|t| effective >= *t)
-                        .unwrap_or(false);
+                    let progress = char_progress(line, ci, effective);
                     job.append(
                         &ch.to_string(),
                         0.0,
                         egui::TextFormat {
                             font_id: font_id.clone(),
-                            color: if passed { p.accent } else { p.text_secondary },
+                            color: karaoke_color(p, progress),
                             ..Default::default()
                         },
                     );
@@ -458,7 +518,7 @@ pub fn ui_lyrics_editor(
     });
     ui.add_space(3.0);
     ui.label(
-        RichText::new("先播放歌曲，点字选目标 → 跟着唱逐字敲空格 · 绿色=已打点，灰色=未打点 · 退格撤销 · ↑↓ 切句")
+        RichText::new("播放歌曲，点字选目标 → 按住空格唱这个字、松开结束（按住多久=唱多久）· 绿色=已打点 · 退格撤销")
             .size(10.5)
             .color(p.text_tertiary),
     );
@@ -500,15 +560,22 @@ pub fn ui_lyrics_editor(
                         let ch = line.text.chars().nth(ci).unwrap_or(' ');
                         let painted = ci < line.char_times.len();
                         let is_cursor = selected && ci == st.char_cursor;
+                        let is_singing = is_cursor && st.stamping;
                         let (rect, resp) = ui.allocate_exact_size(
                             egui::vec2(char_w, row_h),
                             egui::Sense::click(),
                         );
-                        if is_cursor {
+                        if is_singing {
                             ui.painter().rect_filled(
                                 rect,
                                 CornerRadius::same(3),
                                 p.selection,
+                            );
+                        } else if is_cursor {
+                            ui.painter().rect_filled(
+                                rect,
+                                CornerRadius::same(3),
+                                p.hover,
                             );
                         } else if resp.hovered() {
                             ui.painter().rect_filled(
@@ -517,10 +584,12 @@ pub fn ui_lyrics_editor(
                                 p.hover,
                             );
                         }
-                        let color = if is_cursor {
+                        let color = if is_singing {
                             p.accent
                         } else if painted {
                             p.success
+                        } else if is_cursor {
+                            p.text
                         } else {
                             p.text_tertiary
                         };
@@ -641,5 +710,52 @@ mod tests {
         st.set_lines(vec![LyricLine::new(2.0, "新歌词".into())]);
         assert_eq!(st.text_all, "新歌词");
         assert_eq!(st.lines.len(), 1);
+    }
+
+    #[test]
+    fn hold_to_stamp_start_and_end() {
+        let mut st = st_with(vec![LyricLine::new(0.0, "abc".into())]);
+        // 按下：第 0 字开始于 1.0s
+        assert!(st.stamp_start(1.0));
+        assert!(st.stamping);
+        assert_eq!(st.lines[0].char_times[0], 1.0);
+        assert_eq!(st.char_cursor, 0);
+        // 松开：第 0 字结束于 1.4s，光标进到一字
+        assert!(st.stamp_end(1.4));
+        assert!(!st.stamping);
+        assert_eq!(st.lines[0].char_ends[0], 1.4);
+        assert_eq!(st.char_cursor, 1);
+        // 再按下/松开第 1 字
+        st.stamp_start(1.6);
+        st.stamp_end(2.1);
+        assert_eq!(st.lines[0].char_times[1], 1.6);
+        assert_eq!(st.lines[0].char_ends[1], 2.1);
+        assert_eq!(st.char_cursor, 2);
+    }
+
+    #[test]
+    fn char_end_falls_back_to_next_start() {
+        let mut line = LyricLine::new(0.0, "abc".into());
+        line.char_times = vec![1.0, 1.5, 2.0];
+        // 无 char_ends：结束时间回退到下一字起始
+        assert_eq!(line.char_end(0), 1.5);
+        assert_eq!(line.char_end(1), 2.0);
+        // 最后一字无下一字：估算 +0.3
+        assert_eq!(line.char_end(2), 2.3);
+        // 有显式结束时间则优先
+        line.char_ends = vec![1.4, 0.0, 0.0];
+        assert_eq!(line.char_end(0), 1.4);
+    }
+
+    #[test]
+    fn karaoke_progress_interpolates() {
+        let mut line = LyricLine::new(0.0, "ab".into());
+        line.char_times = vec![1.0, 2.0];
+        line.char_ends = vec![1.5, 2.5];
+        assert_eq!(char_progress(&line, 0, 0.9), 0.0);
+        assert_eq!(char_progress(&line, 0, 1.0), 0.0);
+        assert_eq!(char_progress(&line, 0, 1.25), 0.5);
+        assert_eq!(char_progress(&line, 0, 1.5), 1.0);
+        assert_eq!(char_progress(&line, 0, 3.0), 1.0);
     }
 }

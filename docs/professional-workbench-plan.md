@@ -353,6 +353,13 @@ TrackItem.lyrics: Vec<LyricLine>
   - 内部仍保留 `LyricLine.time`（LRC/播放高亮需要），但不出现在打节奏界面；修 `stamp` 给第一字打点时同步 `line.time`，让播放高亮与打点一致；删 `even_split_current`（依赖行时间概念）。
   - 验证：71 项测试全过、`cargo build` 无警告；真机截图确认打节奏界面只见行号/歌词/逐字颜色/播放进度。
 
+- **进展（v0.5 第二十八批 / P3-M9 打点改按住式 + 卡拉OK字内渐变）**：
+  - 用户要求：打点改为「按下开始、松开结束」——按住时长即该字演唱时长，才能做卡拉OK式显示；不再是按一下推进一字。
+  - 数据模型 `LyricLine` 新增 `char_ends`（每字结束时间，serde default 兼容旧数据）；`char_end(i)` 回退链：显式结束 → 下一字起始 → 起始+0.3；`even_split` 同步填 char_ends。
+  - 打点交互：`LyricEditorState.stamping` 状态 + `stamp_start(pos)`（按下记起始，首字同步行时间）/ `stamp_end(pos)`（松开记结束并推进光标）；App 键盘处理改用 `key_pressed`（开始）/`key_released`（结束）；退格撤销同时清起止时间。
+  - 卡拉OK显示：新增 `char_progress`（起止时间线性插值 0..1）+ `karaoke_color`（次级色→强调色插值）；底部歌词条逐字用 `LayoutJob` 按进度着色，实现字内渐变填充；编辑器画布区分"正在唱"（accent 高亮底框）/"已打点"（绿）/"未打点"（灰）。
+  - 验证：74 项测试全过（新增 3 项：按住打点起止/char_end 回退/进度插值）；`cargo build` 无警告；真机截图确认歌词条卡拉OK渐变与界面提示。
+
 ### 4.5.3 丝滑过渡动画
 **目标**：在不影响音频与操作响应的前提下，为界面状态变化增加统一、克制的过渡动画。
 

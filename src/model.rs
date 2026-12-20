@@ -186,7 +186,7 @@ pub struct TrackMarker {
     pub name: String,
 }
 
-/// 歌词行（P3-M9）：行时间 + 逐字起始时间
+/// 歌词行（P3-M9）：行时间 + 逐字起止时间（卡拉OK式）
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LyricLine {
     /// 行起始时间（秒）
@@ -198,6 +198,9 @@ pub struct LyricLine {
     /// 逐字起始时间（绝对秒，第 i 项对应第 i 个字符；空表示未打点）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub char_times: Vec<f64>,
+    /// 逐字结束时间（绝对秒；按住键打点时松开时刻。空/短缺失时回退到下一字起始）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub char_ends: Vec<f64>,
 }
 
 impl LyricLine {
@@ -206,6 +209,7 @@ impl LyricLine {
             time,
             text,
             char_times: Vec::new(),
+            char_ends: Vec::new(),
         }
     }
 
@@ -214,17 +218,35 @@ impl LyricLine {
         self.text.chars().count()
     }
 
+    /// 第 i 字的结束时间：优先用打点结束时间，否则回退到下一字起始，最后用起始+估算时长
+    pub fn char_end(&self, i: usize) -> f64 {
+        let start = self.char_times.get(i).copied().unwrap_or(self.time);
+        if let Some(end) = self.char_ends.get(i).copied() {
+            if end >= start {
+                return end;
+            }
+        }
+        if let Some(next) = self.char_times.get(i + 1).copied() {
+            if next >= start {
+                return next;
+            }
+        }
+        start + 0.3
+    }
+
     /// 按行时长把时间均分到每个字（用于导入 LRC 后快速预填）
     pub fn even_split(&mut self, next_time: Option<f64>) {
         let n = self.char_count();
         if n == 0 {
             self.char_times.clear();
+            self.char_ends.clear();
             return;
         }
         let end = next_time.unwrap_or(self.time + 2.0);
         let span = (end - self.time).max(0.0);
         let step = span / n as f64;
         self.char_times = (0..n).map(|i| self.time + step * i as f64).collect();
+        self.char_ends = (0..n).map(|i| self.time + step * (i + 1) as f64).collect();
     }
 }
 

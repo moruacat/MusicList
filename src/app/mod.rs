@@ -3011,8 +3011,13 @@ impl MusicListApp {
         let mut consumed = false;
         let mut close = false;
         ctx.input(|i| {
+            // 卡拉OK打点：按下=字开始，松开=字结束（按住时长就是唱这个字的时长）
             if i.key_pressed(egui::Key::Space) {
-                st.stamp(pos);
+                st.stamp_start(pos);
+                consumed = true;
+            }
+            if i.key_released(egui::Key::Space) {
+                st.stamp_end(pos);
                 consumed = true;
             }
             if i.key_pressed(egui::Key::ArrowUp) {

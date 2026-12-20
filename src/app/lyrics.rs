@@ -359,6 +359,7 @@ mod tests {
             time: 1.0,
             text: "x".into(),
             char_times: vec![2.0, 1.5],
+            char_ends: Vec::new(),
         };
         assert!(!validate_times(&[bad]).is_empty());
     }
