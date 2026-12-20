@@ -1,5 +1,6 @@
 //! 精确区段选取器：波形图 + 起点/终点两个可拖动选择器 + 播放指示器
 
+use crate::app::i18n::tr;
 use crate::app::hotkeys;
 use crate::app::widgets::*;
 use crate::app::{MusicListApp, ToastKind};
@@ -374,7 +375,7 @@ impl MusicListApp {
                         {
                             ed.end = end_v.clamp(ed.start + 0.05, ed.duration);
                         }
-                        ui.label(RichText::new("止").size(11.5).color(p.text_secondary));
+                        ui.label(RichText::new(tr("止")).size(11.5).color(p.text_secondary));
                         let mut start_v = ed.start;
                         if drag_f64(ui, &mut start_v, 0.0..=ed.duration, 0.1, " s", 2, 68.0)
                             .on_hover_text("起始时间（可直接输入秒数）")
@@ -382,7 +383,7 @@ impl MusicListApp {
                         {
                             ed.start = start_v.clamp(0.0, (ed.end - 0.05).max(0.0));
                         }
-                        ui.label(RichText::new("起").size(11.5).color(p.text_secondary));
+                        ui.label(RichText::new(tr("起")).size(11.5).color(p.text_secondary));
                     });
                 });
                 ui.add_space(6.0);
@@ -782,7 +783,7 @@ impl MusicListApp {
                     if btn(ui, "重置选区", &p).clicked() {
                         reset_region = true;
                     }
-                    if btn(ui, "＋ 添加标记", &p)
+                    if btn(ui, &tr("＋ 添加标记"), &p)
                         .on_hover_text("在播放指示器位置添加标记（未在播放时加到选区起点）")
                         .clicked()
                     {
@@ -799,7 +800,7 @@ impl MusicListApp {
                         if btn_primary(ui, "应用选区", &p).clicked() {
                             apply = true;
                         }
-                        if btn(ui, "取消", &p).clicked() {
+                        if btn(ui, &tr("取消"), &p).clicked() {
                             close = true;
                         }
                     });
@@ -822,7 +823,7 @@ impl MusicListApp {
                     {
                         ed.loop_track = !ed.loop_track;
                     }
-                    ui.label(RichText::new("重复").size(11.0).color(p.text_secondary));
+                    ui.label(RichText::new(tr("重复")).size(11.0).color(p.text_secondary));
                     let mut rep = ed.repeat_count.clamp(1, 99) as i32;
                     if ui
                         .add(
@@ -893,7 +894,7 @@ impl MusicListApp {
                                         {
                                             seek_to = Some(m.time);
                                         }
-                                        if ui.small_button("×").on_hover_text("删除标记").clicked() {
+                                        if ui.small_button("×").on_hover_text(tr("删除标记")).clicked() {
                                             remove_idx = Some(mi);
                                         }
                                     }
@@ -938,7 +939,7 @@ impl MusicListApp {
                     .max(0.0);
                 let time = (time * 1000.0).round() / 1000.0;
                 if ed.markers.iter().any(|m| (m.time - time).abs() < 0.02) {
-                    self.show_toast(ToastKind::Info, "该位置已有标记");
+                    self.show_toast(ToastKind::Info, tr("该位置已有标记"));
                 } else {
                     let n = ed.markers.len() + 1;
                     ed.markers.push(TrackMarker {

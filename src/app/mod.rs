@@ -1,4 +1,5 @@
 pub mod home;
+pub mod i18n;
 pub mod commands;
 pub mod diag_log;
 #[allow(dead_code)]
@@ -20,6 +21,7 @@ pub mod theme;
 pub mod waveform_ui;
 pub mod widgets;
 
+use i18n::tr;
 use crate::audio::decode::is_audio_file;
 use crate::audio::engine::{AudioEngine, MusicStatus, SfxStatus};
 use crate::controller::PlaybackController;
@@ -247,6 +249,7 @@ pub struct MusicListApp {
     pub controller: PlaybackController,
     pub p: Palette,
     applied_theme: ThemeMode,
+    pub applied_language: Language,
     pub show_settings: bool,
     // 项目模式选择
     pub selected_project: Option<u64>,
@@ -428,6 +431,10 @@ pub struct MusicListApp {
 impl MusicListApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut data = persist::load();
+        // 本地化：释放语言文件模板并加载当前语言
+        if let Err(e) = i18n::reload(data.settings.language) {
+            eprintln!("[i18n] 加载失败：{e}");
+        }
         let p = theme::apply(&cc.egui_ctx, data.settings.theme);
         let mode = data.settings.last_mode;
         let (engine, engine_error) = match AudioEngine::new(data.settings.audio_device.as_deref()) {
@@ -489,6 +496,7 @@ impl MusicListApp {
         }
         let (probe_tx, probe_rx) = channel();
         let applied_theme = data.settings.theme;
+        let applied_language = data.settings.language;
         let audio_devices = AudioEngine::list_devices();
         let onboarding_choice = if mode == AppMode::Player {
             AppMode::Player
@@ -507,6 +515,7 @@ impl MusicListApp {
             controller: PlaybackController::new(),
             p,
             applied_theme,
+            applied_language,
             show_settings: false,
             selected_project,
             selected_program,
@@ -1131,7 +1140,7 @@ impl MusicListApp {
                     close_after = true;
                 }
             });
-        egui::Window::new("命令面板")
+        egui::Window::new(tr("命令面板"))
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -1142,7 +1151,7 @@ impl MusicListApp {
             .show(ctx, |ui| {
                 ui.set_width(540.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("命令面板").size(13.0).strong().color(p.text));
+                    ui.label(RichText::new(tr("命令面板")).size(13.0).strong().color(p.text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new("Ctrl+K 开关 · ↑↓ 选择 · Enter 执行 · Esc 关闭")
@@ -1314,7 +1323,7 @@ impl MusicListApp {
                         DialogAction::NewProgram(pid),
                     );
                 } else {
-                    self.show_toast(ToastKind::Info, "请先选择一个项目");
+                    self.show_toast(ToastKind::Info, tr("请先选择一个项目"));
                 }
             }
             A::NewGroup => {
@@ -1329,7 +1338,7 @@ impl MusicListApp {
                         },
                     );
                 } else {
-                    self.show_toast(ToastKind::Info, "请先选择一个节目");
+                    self.show_toast(ToastKind::Info, tr("请先选择一个节目"));
                 }
             }
             A::ClearPlaylist => {
@@ -1344,7 +1353,7 @@ impl MusicListApp {
                         },
                     );
                 } else {
-                    self.show_toast(ToastKind::Info, "请先选择一个节目");
+                    self.show_toast(ToastKind::Info, tr("请先选择一个节目"));
                 }
             }
             A::ToggleDuck => {
@@ -2130,7 +2139,7 @@ impl MusicListApp {
             groups += g;
         }
         if items == 0 {
-            self.show_toast(ToastKind::Info, "未发现支持的音频文件");
+            self.show_toast(ToastKind::Info, tr("未发现支持的音频文件"));
             return;
         }
         let msg = if groups > 0 {
@@ -2233,14 +2242,14 @@ impl MusicListApp {
             match target {
                 AddTarget::Playlist => {
                     if self.current_program().is_none() {
-                        self.show_toast(ToastKind::Info, "请先创建项目和节目");
+                        self.show_toast(ToastKind::Info, tr("请先创建项目和节目"));
                         return;
                     }
                     self.add_paths_to_playlist(files);
                 }
                 AddTarget::Soundboard => {
                     if self.current_program().is_none() {
-                        self.show_toast(ToastKind::Info, "请先创建项目和节目");
+                        self.show_toast(ToastKind::Info, tr("请先创建项目和节目"));
                         return;
                     }
                     self.add_paths_to_soundboard(files);
@@ -2264,14 +2273,14 @@ impl MusicListApp {
             match target {
                 AddTarget::Playlist => {
                     if self.current_program().is_none() {
-                        self.show_toast(ToastKind::Info, "请先创建项目和节目");
+                        self.show_toast(ToastKind::Info, tr("请先创建项目和节目"));
                         return;
                     }
                     self.add_paths_to_playlist(files);
                 }
                 AddTarget::Soundboard => {
                     if self.current_program().is_none() {
-                        self.show_toast(ToastKind::Info, "请先创建项目和节目");
+                        self.show_toast(ToastKind::Info, tr("请先创建项目和节目"));
                         return;
                     }
                     self.add_paths_to_soundboard(files);
@@ -2287,7 +2296,7 @@ impl MusicListApp {
 
     pub fn add_library_folder(&mut self) {
         if self.scan.running {
-            self.show_toast(ToastKind::Info, "正在扫描中，请稍候…");
+            self.show_toast(ToastKind::Info, tr("正在扫描中，请稍候…"));
             return;
         }
         let Some(dir) = rfd::FileDialog::new().pick_folder() else { return };
@@ -2303,7 +2312,7 @@ impl MusicListApp {
 
     pub fn start_scan(&mut self, folders: Vec<String>, clear_existing: bool) {
         if self.scan.running {
-            self.show_toast(ToastKind::Info, "正在扫描中，请稍候…");
+            self.show_toast(ToastKind::Info, tr("正在扫描中，请稍候…"));
             return;
         }
         if folders.is_empty() {
@@ -2677,7 +2686,7 @@ impl MusicListApp {
     /// 按音效的触发模式触发 cue（点击音效格、数字键或「触发」按钮都走这里）
     pub fn trigger_sfx_item(&mut self, id: u64) {
         let Some(engine) = &self.engine else {
-            self.show_toast(ToastKind::Error, "音频引擎不可用");
+            self.show_toast(ToastKind::Error, tr("音频引擎不可用"));
             return;
         };
         let Some(item) = self.data.find_track(id).cloned() else {
@@ -2846,7 +2855,7 @@ impl MusicListApp {
         let time = (time.max(0.0) * 1000.0).round() / 1000.0;
         if let Some(t) = self.data.find_track_mut(item_id) {
             if t.markers.iter().any(|m| (m.time - time).abs() < 0.02) {
-                self.show_toast(ToastKind::Info, "该位置已有标记");
+                self.show_toast(ToastKind::Info, tr("该位置已有标记"));
                 return;
             }
             let n = t.markers.len() + 1;
@@ -3137,7 +3146,7 @@ impl MusicListApp {
     /// 导出当前选中节目单（JSON / CSV / 可打印 cue 表）
     pub fn export_rundown(&mut self, kind: crate::app::rundown::RundownFormat) {
         let (Some(pid), Some(gid)) = (self.selected_project, self.selected_program) else {
-            self.show_toast(ToastKind::Info, "请先选择一个节目");
+            self.show_toast(ToastKind::Info, tr("请先选择一个节目"));
             return;
         };
         let Some(prog) = self.data.program(pid, gid).cloned() else {
@@ -3194,7 +3203,7 @@ impl MusicListApp {
             return;
         }
         let Some(pid) = self.selected_project else {
-            self.show_toast(ToastKind::Info, "请先选择一个项目");
+            self.show_toast(ToastKind::Info, tr("请先选择一个项目"));
             return;
         };
         let path = rfd::FileDialog::new()
@@ -3480,7 +3489,7 @@ impl MusicListApp {
             }
         }
         if files.is_empty() && folders.is_empty() {
-            self.show_toast(ToastKind::Info, "未发现支持的音频文件");
+            self.show_toast(ToastKind::Info, tr("未发现支持的音频文件"));
             return;
         }
         let pos = pointer.unwrap_or(egui::Pos2::ZERO);
@@ -3500,7 +3509,7 @@ impl MusicListApp {
                         scan::collect_audio_files(f, &mut all);
                     }
                     if all.is_empty() {
-                        self.show_toast(ToastKind::Info, "未发现支持的音频文件");
+                        self.show_toast(ToastKind::Info, tr("未发现支持的音频文件"));
                         return;
                     }
                     self.add_paths_to_soundboard(all);
@@ -3516,7 +3525,7 @@ impl MusicListApp {
                     scan::collect_audio_files(f, &mut all);
                 }
                 if all.is_empty() {
-                    self.show_toast(ToastKind::Info, "未发现支持的音频文件");
+                    self.show_toast(ToastKind::Info, tr("未发现支持的音频文件"));
                     return;
                 }
                 self.add_paths_to_queue(all);
@@ -4012,7 +4021,7 @@ impl MusicListApp {
             return;
         };
         if n == 0 {
-            self.show_toast(ToastKind::Info, "序号从 1 开始");
+            self.show_toast(ToastKind::Info, tr("序号从 1 开始"));
             return;
         }
         let (len, hit) = self.quick_index_lookup(n);
@@ -4342,7 +4351,7 @@ impl MusicListApp {
                 .collect();
             let mut new_mode: Option<AppMode> = None;
             let mut open_recent: Option<u64> = None;
-            ui.label(RichText::new("工作区").size(11.0).color(p.text_tertiary));
+            ui.label(RichText::new(tr("工作区")).size(11.0).color(p.text_tertiary));
             ui.add_space(2.0);
             egui::ComboBox::from_id_salt("workspace_switch")
                 .width(116.0)
@@ -4380,7 +4389,7 @@ impl MusicListApp {
                         ui.close_menu();
                     }
                     ui.separator();
-                    ui.label(RichText::new("最近项目").size(11.0).color(p.text_tertiary));
+                    ui.label(RichText::new(tr("最近项目")).size(11.0).color(p.text_tertiary));
                     if recent.is_empty() {
                         ui.label(RichText::new("暂无最近项目").size(11.5).color(p.text_tertiary));
                     } else {
@@ -4635,7 +4644,7 @@ impl MusicListApp {
                     if prev.clicked() {
                         self.controller.prev(self.engine.as_ref(), &self.data);
                     }
-                    if play.on_hover_text("播放 / 暂停").clicked() {
+                    if play.on_hover_text(tr("播放 / 暂停")).clicked() {
                         self.play_or_pause();
                     }
                     if stop.clicked() {
@@ -4990,7 +4999,7 @@ impl MusicListApp {
                         if btn_primary(ui, "确定", &p).clicked() {
                             submit = true;
                         }
-                        if btn(ui, "取消", &p).clicked() {
+                        if btn(ui, &tr("取消"), &p).clicked() {
                             cancel = true;
                         }
                     });
@@ -5024,7 +5033,7 @@ impl MusicListApp {
                         if btn_danger(ui, &confirm_label, &p).clicked() {
                             ok = true;
                         }
-                        if btn(ui, "取消", &p).clicked() {
+                        if btn(ui, &tr("取消"), &p).clicked() {
                             cancel = true;
                         }
                     });
@@ -5265,7 +5274,7 @@ impl MusicListApp {
                         // 基础
                         ui.label(RichText::new("基础").size(12.0).strong().color(p.accent));
                         ui.add_space(3.0);
-                        ui.label(RichText::new("名称").size(11.5).color(p.text_tertiary));
+                        ui.label(RichText::new(tr("名称")).size(11.5).color(p.text_tertiary));
                         if ui.add(egui::TextEdit::singleline(&mut group.name).desired_width(f32::INFINITY)).changed() {
                             changed = true;
                         }
@@ -5282,7 +5291,7 @@ impl MusicListApp {
                                 group.color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
                                 changed = true;
                             }
-                            if ui.button("清除").clicked() {
+                            if ui.button(tr("清除")).clicked() {
                                 group.color.clear();
                                 changed = true;
                             }
@@ -5301,7 +5310,7 @@ impl MusicListApp {
                         ui.add_space(6.0);
 
                         // 播放
-                        ui.label(RichText::new("播放").size(12.0).strong().color(p.accent));
+                        ui.label(RichText::new(tr("播放")).size(12.0).strong().color(p.accent));
                         ui.add_space(3.0);
                         if toggle(ui, &mut group.auto_next, "组内自动下一首", &p)
                             .on_hover_text("开启后组内曲目播完自动播放组内下一首")
@@ -5353,7 +5362,7 @@ impl MusicListApp {
                         ui.add_space(6.0);
 
                         // 音量
-                        ui.label(RichText::new("音量").size(12.0).strong().color(p.accent));
+                        ui.label(RichText::new(tr("音量")).size(12.0).strong().color(p.accent));
                         ui.add_space(3.0);
                         ui.horizontal(|ui| {
                             let mut g = group.gain_db;
@@ -5379,9 +5388,9 @@ impl MusicListApp {
                             }
                         });
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("淡入").size(11.5).color(p.text_secondary));
+                            ui.label(RichText::new(tr("淡入")).size(11.5).color(p.text_secondary));
                             ui.add(egui::DragValue::new(&mut group.fade_in).range(0.0..=30.0).speed(0.1).suffix(" s"));
-                            ui.label(RichText::new("淡出").size(11.5).color(p.text_secondary));
+                            ui.label(RichText::new(tr("淡出")).size(11.5).color(p.text_secondary));
                             ui.add(egui::DragValue::new(&mut group.fade_out).range(0.0..=30.0).speed(0.1).suffix(" s"));
                             changed = true;
                             audio_changed = true;
@@ -5392,7 +5401,7 @@ impl MusicListApp {
 
                         // 均衡器
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("均衡器").size(12.0).strong().color(p.accent));
+                            ui.label(RichText::new(tr("均衡器")).size(12.0).strong().color(p.accent));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 egui::ComboBox::from_id_salt("group_eq_mode")
                                     .selected_text(match group.eq_mode {
@@ -5418,7 +5427,7 @@ impl MusicListApp {
                             audio_changed = true;
                         }
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("前级").size(11.0).color(p.text_tertiary));
+                            ui.label(RichText::new(tr("前级")).size(11.0).color(p.text_tertiary));
                             if ui.add(egui::DragValue::new(&mut group.eq.preamp_db).range(-24.0..=24.0).speed(0.1).suffix(" dB")).changed() {
                                 changed = true;
                                 audio_changed = true;
@@ -5447,7 +5456,7 @@ impl MusicListApp {
                         ui.add_space(6.0);
                         crate::app::widgets::scroll_bottom_pad(ui);
                         ui.horizontal(|ui| {
-                            if btn(ui, "删除音乐组（曲目保留）", &p).clicked() {
+                            if btn(ui, &tr("删除音乐组（曲目保留）"), &p).clicked() {
                                 delete = true;
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -5495,6 +5504,8 @@ impl MusicListApp {
         self.data = data;
         self.p = crate::app::theme::apply(ctx, self.data.settings.theme);
         self.applied_theme = self.data.settings.theme;
+        let _ = i18n::reload(self.data.settings.language);
+        self.applied_language = self.data.settings.language;
         self.selected_item = None;
         self.selected_set.clear();
         self.select_anchor = None;
@@ -5922,7 +5933,7 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if btn_primary(ui, "关闭", &p).clicked() {
+                    if btn_primary(ui, &tr("关闭"), &p).clicked() {
                         close_clicked = true;
                     }
                     if searching {
@@ -6196,7 +6207,7 @@ impl MusicListApp {
         let mut cancel = false;
         let mut pick_file = false;
         let mut pick_folder = false;
-        egui::Window::new("新建项目")
+        egui::Window::new(tr("新建项目"))
             .collapsible(false)
             .resizable(false)
             .default_width(470.0)
@@ -6258,7 +6269,7 @@ impl MusicListApp {
                             pick_folder = true;
                         }
                     }
-                    if !dlg.path.is_empty() && btn_small(ui, "清除", &p).clicked() {
+                    if !dlg.path.is_empty() && btn_small(ui, &tr("清除"), &p).clicked() {
                         dlg.path.clear();
                     }
                 });
@@ -6286,7 +6297,7 @@ impl MusicListApp {
                     if btn_primary(ui, "创建项目", &p).clicked() {
                         submit = true;
                     }
-                    if btn(ui, "取消", &p).clicked() {
+                    if btn(ui, &tr("取消"), &p).clicked() {
                         cancel = true;
                     }
                 });
@@ -6348,7 +6359,7 @@ impl MusicListApp {
         let mut pick_folder = false;
         let mut cancel = false;
         let error = self.open_project.as_ref().and_then(|d| d.error.clone());
-        egui::Window::new("打开项目")
+        egui::Window::new(tr("打开项目"))
             .collapsible(false)
             .resizable(false)
             .default_width(430.0)
@@ -6367,7 +6378,7 @@ impl MusicListApp {
                     pick_file = true;
                 }
                 ui.add_space(6.0);
-                if btn(ui, "选择项目文件夹…", &p).clicked() {
+                if btn(ui, &tr("选择项目文件夹…"), &p).clicked() {
                     pick_folder = true;
                 }
                 if let Some(err) = &error {
@@ -6376,7 +6387,7 @@ impl MusicListApp {
                 }
                 ui.add_space(12.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if btn(ui, "取消", &p).clicked() {
+                    if btn(ui, &tr("取消"), &p).clicked() {
                         cancel = true;
                     }
                 });
@@ -6477,7 +6488,7 @@ impl MusicListApp {
                 ui.add_space(12.0);
                 hline(ui, &p);
                 ui.add_space(10.0);
-                ui.label(RichText::new("文件关联").size(12.5).strong().color(p.text_secondary));
+                ui.label(RichText::new(tr("文件关联")).size(12.5).strong().color(p.text_secondary));
                 ui.add_space(4.0);
                 if toggle(
                     ui,
@@ -7734,6 +7745,12 @@ impl App for MusicListApp {
         if self.applied_theme != self.data.settings.theme {
             self.p = theme::apply(ctx, self.data.settings.theme);
             self.applied_theme = self.data.settings.theme;
+        }
+        if self.applied_language != self.data.settings.language {
+            if let Err(e) = i18n::reload(self.data.settings.language) {
+                self.show_toast(ToastKind::Error, format!("语言加载失败：{e}"));
+            }
+            self.applied_language = self.data.settings.language;
         }
 
         // 快捷键录制优先处理

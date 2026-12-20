@@ -1,5 +1,6 @@
 //! 首页：模式入口与最近项目
 
+use crate::app::i18n::tr;
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::{MusicListApp, NewProjectDialog, NewProjectMode, OpenProjectDialog};
@@ -208,17 +209,17 @@ impl MusicListApp {
                         ui.add_space(18.0);
                         // 快捷操作
                         ui.horizontal(|ui| {
-                            if btn_primary(ui, "＋ 新建项目", &p).clicked() {
+                            if btn_primary(ui, &tr("＋ 新建项目"), &p).clicked() {
                                 new_project = true;
                             }
-                            if btn(ui, "打开项目…", &p).clicked() {
+                            if btn(ui, &tr("打开项目…"), &p).clicked() {
                                 open_project = true;
                             }
                         });
                         ui.add_space(20.0);
                         // 最近项目
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("最近项目").size(15.0).strong().color(p.text));
+                            ui.label(RichText::new(tr("最近项目")).size(15.0).strong().color(p.text));
                             ui.label(
                                 RichText::new(format!("共 {} 个项目", self.data.projects.len()))
                                     .size(11.5)
@@ -248,7 +249,7 @@ impl MusicListApp {
                                 .show(ui, |ui| {
                                     ui.set_width(content_w - 34.0);
                                     ui.label(
-                                        RichText::new("还没有项目").size(13.5).color(p.text_secondary),
+                                        RichText::new(tr("还没有项目")).size(13.5).color(p.text_secondary),
                                     );
                                     ui.add_space(2.0);
                                     ui.label(

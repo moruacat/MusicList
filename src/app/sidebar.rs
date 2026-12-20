@@ -1,5 +1,6 @@
 //! 左侧边栏：项目树（项目 → 节目）/ 播放器音乐库文件夹
 
+use crate::app::i18n::tr;
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::{ConfirmAction, DialogAction, MusicListApp};
@@ -312,7 +313,7 @@ impl MusicListApp {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.add_space(14.0);
-            ui.label(RichText::new("项目").size(12.0).color(p.text_secondary));
+            ui.label(RichText::new(tr("项目")).size(12.0).color(p.text_secondary));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
                 if icon_button(ui, Icon::Plus, 24.0, &p, false, "新建项目").clicked() {
@@ -349,7 +350,7 @@ impl MusicListApp {
                 if projects.is_empty() {
                     ui.add_space(24.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("还没有项目").size(12.5).color(p.text_tertiary));
+                        ui.label(RichText::new(tr("还没有项目")).size(12.5).color(p.text_tertiary));
                         ui.add_space(2.0);
                         ui.label(
                             RichText::new("点击下方「新建项目」开始")
@@ -417,7 +418,7 @@ impl MusicListApp {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.add_space(4.0);
                                 more_menu(ui, &p, |ui| {
-                                    if ui.button("重命名项目").clicked() {
+                                    if ui.button(tr("重命名项目")).clicked() {
                                         actions.push(SideAction::RenameProject(*pid));
                                         ui.close_menu();
                                     }
@@ -426,7 +427,7 @@ impl MusicListApp {
                                         ui.close_menu();
                                     }
                                     ui.separator();
-                                    if ui.button("删除项目").clicked() {
+                                    if ui.button(tr("删除项目")).clicked() {
                                         actions.push(SideAction::DeleteProject(*pid));
                                         ui.close_menu();
                                     }
@@ -496,7 +497,7 @@ impl MusicListApp {
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.add_space(4.0);
                                         more_menu(ui, &p, |ui| {
-                                            if ui.button("重命名节目").clicked() {
+                                            if ui.button(tr("重命名节目")).clicked() {
                                                 actions.push(SideAction::RenameProgram(*pid, *gid));
                                                 ui.close_menu();
                                             }
@@ -513,7 +514,7 @@ impl MusicListApp {
                                                 ui.close_menu();
                                             }
                                             ui.separator();
-                                            if ui.button("删除节目").clicked() {
+                                            if ui.button(tr("删除节目")).clicked() {
                                                 actions.push(SideAction::DeleteProgram(*pid, *gid));
                                                 ui.close_menu();
                                             }
@@ -563,7 +564,7 @@ impl MusicListApp {
                                     ui.allocate_exact_size(egui::vec2(14.0, 14.0), Sense::hover());
                                 paint_icon(ui.painter(), ir, Icon::Plus, p.accent);
                                 ui.label(
-                                    RichText::new("新建节目").size(12.0).color(p.accent),
+                                    RichText::new(tr("新建节目")).size(12.0).color(p.accent),
                                 );
                             },
                         );
@@ -610,7 +611,7 @@ impl MusicListApp {
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             ui.add_space(14.0);
-            ui.label(RichText::new("音乐库").size(12.0).color(p.text_secondary));
+            ui.label(RichText::new(tr("音乐库")).size(12.0).color(p.text_secondary));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
                 if icon_button(ui, Icon::Plus, 24.0, &p, false, "添加音乐文件夹").clicked() {

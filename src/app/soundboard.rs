@@ -1,5 +1,6 @@
 //! 项目模式右侧音效板面板：分页网格（3×3）/ cue 列表视图、触发模式、状态显示与分页命名
 
+use crate::app::i18n::tr;
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::{AddTarget, DialogAction, DragSource, MusicListApp};
@@ -354,7 +355,7 @@ impl MusicListApp {
         // 标题 + 翻页 + 停止全部合并为一行，给下方项目总控留出空间
         ui.horizontal(|ui| {
             ui.add_space(14.0);
-            ui.label(RichText::new("音效板").size(15.0).strong().color(p.text));
+            ui.label(RichText::new(tr("音效板")).size(15.0).strong().color(p.text));
             ui.label(
                 RichText::new(format!("{} 个", total))
                     .size(11.5)
@@ -546,7 +547,7 @@ impl MusicListApp {
                                             ui.close_menu();
                                         }
                                         ui.separator();
-                                        if ui.button("删除").clicked() {
+                                        if ui.button(tr("删除")).clicked() {
                                             actions.push(SbPanelAction::Delete(item.id));
                                             ui.close_menu();
                                         }
@@ -957,7 +958,7 @@ impl MusicListApp {
                 if btn_small(ui, "全选", p).on_hover_text("全选当前筛选结果").clicked() {
                     actions.push(SbPanelAction::SelectAllVisible(visible_ids.clone()));
                 }
-                if btn_small(ui, "清除", p).clicked() {
+                if btn_small(ui, &tr("清除"), p).clicked() {
                     actions.push(SbPanelAction::ClearSelect);
                 }
             });
@@ -1364,7 +1365,7 @@ impl MusicListApp {
                                 eq_changed = true;
                             }
                             egui::ComboBox::from_id_salt("project_master_eq_preset")
-                                .selected_text(RichText::new("预设").size(11.5))
+                                .selected_text(RichText::new(tr("预设")).size(11.5))
                                 .width(76.0)
                                 .show_ui(ui, |ui| {
                                     for preset in EQ_PRESETS {
@@ -1375,7 +1376,7 @@ impl MusicListApp {
                                         }
                                     }
                                 });
-                            if btn_small(ui, "重置", &p).clicked() {
+                            if btn_small(ui, &tr("重置"), &p).clicked() {
                                 eq.reset();
                                 eq_changed = true;
                             }
@@ -1383,7 +1384,7 @@ impl MusicListApp {
                         ui.horizontal(|ui| {
                             ui.add_sized(
                                 vec2(30.0, 18.0),
-                                egui::Label::new(RichText::new("前级").size(11.5).color(p.text_secondary)),
+                                egui::Label::new(RichText::new(tr("前级")).size(11.5).color(p.text_secondary)),
                             );
                             let mut pre = eq.preamp_db;
                             if h_slider(ui, &mut pre, -12.0, 12.0, 112.0, &p, p.accent).changed() {

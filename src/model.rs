@@ -50,6 +50,29 @@ pub enum RepeatMode {
     One,
 }
 
+/// 界面语言（P2-M8）
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Language {
+    #[default]
+    ZhCN,
+    EnUS,
+}
+
+impl Language {
+    pub fn code(self) -> &'static str {
+        match self {
+            Language::ZhCN => "zh-CN",
+            Language::EnUS => "en-US",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Language::ZhCN => "中文",
+            Language::EnUS => "English",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AppMode {
     #[default]
@@ -1082,6 +1105,9 @@ impl Default for HotkeyConfig {
 pub struct AppSettings {
     #[serde(default)]
     pub theme: ThemeMode,
+    /// 界面语言
+    #[serde(default)]
+    pub language: Language,
     #[serde(default = "default_master_volume")]
     pub master_volume: f32,
     #[serde(default = "default_volume")]
@@ -1296,6 +1322,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             theme: ThemeMode::Dark,
+            language: Language::ZhCN,
             master_volume: 0.85,
             music_volume: 1.0,
             sfx_volume: 1.0,

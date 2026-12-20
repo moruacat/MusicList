@@ -247,6 +247,7 @@
 
 ## 4. P2 播放器与生态
 
+- **进展（v0.5 第二十一批 / P2-M8 第六批：本地化文件式 i18n）**：新增 `app/i18n.rs` 与 `locales/zh-CN.json`、`locales/en-US.json`——外部 JSON 文件式双语，key 为原始中文文本，value 为译文；首次启动从内置模板释放到 `<data_dir>/locales/`，语言文件可在设置页「重载」即时生效；`tr(key)` 未命中回退中文，保证渐进覆盖不破坏界面。`AppSettings.language`（serde default 中文）；设置页外观区加中文/English 切换与重载按钮。批量把 159 处高频 UI 文本改为 `tr()`（RichText/label/btn/tooltip/hover 等），en-US.json 含 186 个 key（71 条已翻译，其余留空回退中文）。54 项测试全过（含本地化模板解析测试）；真机截图确认英文界面（Workspace/Library/Playback Queue/Add to Queue/Play Now）与语言文件自动生成。剩余约 880 条低频文本未翻译，后续可直接在 JSON 加译文并包裹 tr()。
 - **进展（v0.5 第二十批 / P2-M8 第五批：智能列表与增量索引）**：`LibraryEntry` 新增 mtime/year/rating/play_count/last_played（serde default）；`decode::probe_meta` 解析 Date/OriginalDate/EncodingDate 年份；增量扫描按 path→mtime 跳过未变文件（ScanMsg::Unchanged），保留评分/播放次数等用户数据；侧栏新增智能列表（最近添加7天/最常播放/高评分4★+/未评分），点击筛选音乐库；音乐库行右键可设星级；播放库曲目时 play_count+1 并记录 last_played。`smart_matches` 纯函数 12 项断言，53 项测试全过；真机截图核对侧栏智能列表与计数。
 - **进展（v0.5 第十八批 / P2-M8 第三批：诊断日志导出）**：新增 `app/diag_log.rs`——进程内环形日志缓冲（上限 500 条，级别/Unix 时间/消息），show_toast、启动、设备切换、远程命令等自动记录；一键导出诊断报告（文本或 JSON），包含系统/进程、音频引擎（设备/格式/缓冲/限幅/闪避/削波）、播放状态（电平/随机重复）、远程控制、数据/备份、全部日志；入口：命令面板两条命令、设置页「诊断报告」按钮、诊断弹窗「导出诊断报告/清空日志」。时间为 UTC 标注。新增 2 项测试（缓冲上限/格式、报告文本与 JSON），51 项全过；真机导出报告验证内容（版本/启动日志）。
 

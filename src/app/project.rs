@@ -1,5 +1,6 @@
 //! 项目模式主区域：播放列表（支持音乐组）+ 下方属性面板（音效板在右侧面板）
 
+use crate::app::i18n::tr;
 use crate::app::sidebar::more_menu;
 use crate::app::table::{inline_empty, track_matches_search, track_row, track_table_header, RowAction};
 use crate::app::theme::Palette;
@@ -161,16 +162,16 @@ fn group_header_row(
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(menu_rect), |ui| {
         more_menu(ui, p, |ui| {
-            if ui.button("组属性…").clicked() {
+            if ui.button(tr("组属性…")).clicked() {
                 actions.push(GroupAction::OpenProps(g.id));
                 ui.close_menu();
             }
-            if ui.button("重命名音乐组").clicked() {
+            if ui.button(tr("重命名音乐组")).clicked() {
                 actions.push(GroupAction::Rename(g.id));
                 ui.close_menu();
             }
             ui.separator();
-            if ui.button("删除音乐组（曲目保留）").clicked() {
+            if ui.button(tr("删除音乐组（曲目保留）")).clicked() {
                 actions.push(GroupAction::Delete(g.id));
                 ui.close_menu();
             }
@@ -189,15 +190,15 @@ fn group_header_row(
             ui.close_menu();
         }
         ui.separator();
-        if ui.button("组属性…").clicked() {
+        if ui.button(tr("组属性…")).clicked() {
             actions.push(GroupAction::OpenProps(g.id));
             ui.close_menu();
         }
-        if ui.button("重命名音乐组").clicked() {
+        if ui.button(tr("重命名音乐组")).clicked() {
             actions.push(GroupAction::Rename(g.id));
             ui.close_menu();
         }
-        if ui.button("删除音乐组（曲目保留）").clicked() {
+        if ui.button(tr("删除音乐组（曲目保留）")).clicked() {
             actions.push(GroupAction::Delete(g.id));
             ui.close_menu();
         }
@@ -217,7 +218,7 @@ impl MusicListApp {
                     "新建项目时需要选择存储位置：引用模式（单个项目文件，引用原音频）或复制模式（项目文件夹，复制音频）",
                     &p,
                 );
-                if btn_primary(ui, "＋ 新建项目", &p).clicked() {
+                if btn_primary(ui, &tr("＋ 新建项目"), &p).clicked() {
                     self.new_project = Some(NewProjectDialog {
                         name: String::new(),
                         mode: NewProjectMode::File,
@@ -331,7 +332,7 @@ impl MusicListApp {
                                 if btn_small(ui, "清空列表", &p).clicked() {
                                     head_actions.push(ListHeadAction::Clear);
                                 }
-                                if btn_small(ui, "＋ 添加文件夹", &p).clicked() {
+                                if btn_small(ui, &tr("＋ 添加文件夹"), &p).clicked() {
                                     head_actions.push(ListHeadAction::AddFolder);
                                 }
                                 if btn_primary_small(ui, "＋ 添加曲目", &p).clicked() {
@@ -349,7 +350,7 @@ impl MusicListApp {
                             let search_resp = ui
                                 .add(
                                     egui::TextEdit::singleline(&mut self.playlist_search)
-                                        .hint_text("搜索音乐（Ctrl+F）")
+                                        .hint_text(tr("搜索音乐（Ctrl+F）"))
                                         .desired_width(250.0),
                                 )
                                 .on_hover_text("搜索标题 / 文件名 / 艺术家 / 专辑 / 标记名");
@@ -373,7 +374,7 @@ impl MusicListApp {
                                     .size(11.5)
                                     .color(p.accent),
                                 );
-                                if btn_small(ui, "清除", &p).clicked() {
+                                if btn_small(ui, &tr("清除"), &p).clicked() {
                                     self.playlist_search.clear();
                                 }
                             }
@@ -630,7 +631,7 @@ impl MusicListApp {
                                         head_actions.push(ListHeadAction::BatchDelete);
                                     }
                                     egui::ComboBox::from_id_salt("batch_group_move")
-                                        .selected_text(RichText::new("移入音乐组").size(11.5))
+                                        .selected_text(RichText::new(tr("移入音乐组")).size(11.5))
                                         .width(104.0)
                                         .show_ui(ui, |ui| {
                                             for g in &program.groups {

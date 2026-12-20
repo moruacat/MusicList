@@ -1,11 +1,12 @@
 //! 设置窗口：外观、音频输出、音量、数据与快捷键
 
+use crate::app::i18n::tr;
 use crate::app::hotkeys;
 use crate::app::integration;
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::{HotkeyTarget, MusicListApp, ToastKind};
-use crate::model::{DuckMode, DuckSidechain, ThemeMode};
+use crate::model::{DuckMode, DuckSidechain, Language, ThemeMode};
 use crate::persist;
 use egui::{vec2, Align2, CornerRadius, RichText, Sense, Stroke, StrokeKind, Ui};
 
@@ -66,6 +67,7 @@ impl MusicListApp {
         let p = self.p;
         let mut open = self.show_settings;
         let mut new_theme: Option<ThemeMode> = None;
+        let mut new_language: Option<Language> = None;
         let mut volume_changed = false;
         let mut open_dir = false;
         let mut save_clicked = false;
@@ -86,7 +88,7 @@ impl MusicListApp {
         let devices = self.audio_devices.clone();
         let cur_device = self.data.settings.audio_device.clone();
 
-        egui::Window::new("设置")
+        egui::Window::new(tr("设置"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -117,6 +119,20 @@ impl MusicListApp {
                         let active = self.data.settings.theme == mode;
                         if choice_button(ui, &p, label, active).clicked() && !active {
                             new_theme = Some(mode);
+                        }
+                    }
+                });
+                setting_row(ui, &p, "语言 / Language", |ui| {
+                    for lang in [Language::ZhCN, Language::EnUS] {
+                        let active = self.data.settings.language == lang;
+                        if choice_button(ui, &p, lang.label(), active).clicked() && !active {
+                            new_language = Some(lang);
+                        }
+                    }
+                    if ui.button("重载").clicked() {
+                        match crate::app::i18n::reload(self.data.settings.language) {
+                            Ok(n) => self.show_toast(ToastKind::Success, format!("已加载 {n} 条翻译")),
+                            Err(e) => self.show_toast(ToastKind::Error, format!("重载失败：{e}")),
                         }
                     }
                 });
@@ -195,7 +211,7 @@ impl MusicListApp {
                 ui.add_space(10.0);
 
                 // 音量
-                ui.label(RichText::new("音量").size(13.0).strong().color(p.text));
+                ui.label(RichText::new(tr("音量")).size(13.0).strong().color(p.text));
                 ui.add_space(6.0);
                 setting_row(ui, &p, "总音量", |ui| {
                     if h_slider(ui, &mut self.data.settings.master_volume, 0.0, 1.0, 180.0, &p, p.accent)
@@ -548,7 +564,7 @@ impl MusicListApp {
 
                 // 远程控制（OSC / MIDI）
                 ui.add_space(10.0);
-                ui.label(RichText::new("远程控制").size(13.0).strong().color(p.text));
+                ui.label(RichText::new(tr("远程控制")).size(13.0).strong().color(p.text));
                 ui.add_space(4.0);
                 setting_row(ui, &p, "OSC 接收", |ui| {
                     if toggle(
@@ -648,7 +664,7 @@ impl MusicListApp {
                 ui.add_space(6.0);
 
                 // 数据
-                ui.label(RichText::new("数据").size(13.0).strong().color(p.text));
+                ui.label(RichText::new(tr("数据")).size(13.0).strong().color(p.text));
                 ui.add_space(6.0);
                 setting_row(ui, &p, "配置文件", |ui| {
                     let path = persist::data_file();
@@ -883,6 +899,10 @@ impl MusicListApp {
         }
         if let Some(theme) = new_theme {
             self.data.settings.theme = theme;
+            self.mark_dirty();
+        }
+        if let Some(lang) = new_language {
+            self.data.settings.language = lang;
             self.mark_dirty();
         }
         if volume_changed {

@@ -1,5 +1,6 @@
 //! 曲目表格（播放列表 / 播放队列共用）：表头与自绘行
 
+use crate::app::i18n::tr;
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::model::TrackItem;
@@ -276,30 +277,30 @@ pub fn track_row(
     cell_text(painter, rect, x, cols.lp, &lp, font, lp_color);
 
     resp.context_menu(|ui| {
-        if ui.button("播放").clicked() {
+        if ui.button(tr("播放")).clicked() {
             actions.push(RowAction::Play(index));
             ui.close_menu();
         }
-        if ui.button("打开波形视图…").clicked() {
+        if ui.button(tr("打开波形视图…")).clicked() {
             actions.push(RowAction::OpenWave(index));
             ui.close_menu();
         }
         ui.separator();
-        if ui.button("上移").clicked() {
+        if ui.button(tr("上移")).clicked() {
             actions.push(RowAction::MoveUp(index));
             ui.close_menu();
         }
-        if ui.button("下移").clicked() {
+        if ui.button(tr("下移")).clicked() {
             actions.push(RowAction::MoveDown(index));
             ui.close_menu();
         }
-        if ui.button("复制一份").clicked() {
+        if ui.button(tr("复制一份")).clicked() {
             actions.push(RowAction::Duplicate(index));
             ui.close_menu();
         }
         if !groups.is_empty() || item.group_id.is_some() {
             ui.separator();
-            ui.menu_button("移入音乐组", |ui| {
+            ui.menu_button(tr("移入音乐组"), |ui| {
                 for (gid, name) in groups {
                     let checked = item.group_id == Some(*gid);
                     if ui
@@ -315,7 +316,7 @@ pub fn track_row(
                 }
                 if item.group_id.is_some() {
                     ui.separator();
-                    if ui.button("移出音乐组").clicked() {
+                    if ui.button(tr("移出音乐组")).clicked() {
                         actions.push(RowAction::MoveToGroup {
                             index,
                             group_id: None,
@@ -327,7 +328,7 @@ pub fn track_row(
         }
         if !item.markers.is_empty() {
             ui.separator();
-            ui.menu_button("跳转到标记", |ui| {
+            ui.menu_button(tr("跳转到标记"), |ui| {
                 for m in &item.markers {
                     if ui
                         .button(format!("{}  {}", fmt_time(m.time), m.name))
@@ -343,7 +344,7 @@ pub fn track_row(
             });
         }
         ui.separator();
-        if ui.button("删除").clicked() {
+        if ui.button(tr("删除")).clicked() {
             actions.push(RowAction::Delete(index));
             ui.close_menu();
         }
@@ -626,16 +627,16 @@ pub fn track_row_player(
     }
 
     resp.context_menu(|ui| {
-        if ui.button("播放").clicked() {
+        if ui.button(tr("播放")).clicked() {
             actions.push(RowAction::Play(index));
             ui.close_menu();
         }
-        if ui.button("打开波形视图…").clicked() {
+        if ui.button(tr("打开波形视图…")).clicked() {
             actions.push(RowAction::OpenWave(index));
             ui.close_menu();
         }
         ui.separator();
-        if ui.button("播放完这首后停止").clicked() {
+        if ui.button(tr("播放完这首后停止")).clicked() {
             actions.push(RowAction::StopAfterThis(index));
             ui.close_menu();
         }
@@ -644,21 +645,21 @@ pub fn track_row_player(
             ui.close_menu();
         }
         ui.separator();
-        if ui.button("上移").clicked() {
+        if ui.button(tr("上移")).clicked() {
             actions.push(RowAction::MoveUp(index));
             ui.close_menu();
         }
-        if ui.button("下移").clicked() {
+        if ui.button(tr("下移")).clicked() {
             actions.push(RowAction::MoveDown(index));
             ui.close_menu();
         }
-        if ui.button("复制一份").clicked() {
+        if ui.button(tr("复制一份")).clicked() {
             actions.push(RowAction::Duplicate(index));
             ui.close_menu();
         }
         if !item.markers.is_empty() {
             ui.separator();
-            ui.menu_button("跳转到标记", |ui| {
+            ui.menu_button(tr("跳转到标记"), |ui| {
                 for m in &item.markers {
                     if ui
                         .button(format!("{}  {}", fmt_time(m.time), m.name))
@@ -674,7 +675,7 @@ pub fn track_row_player(
             });
         }
         ui.separator();
-        if ui.button("删除").clicked() {
+        if ui.button(tr("删除")).clicked() {
             actions.push(RowAction::Delete(index));
             ui.close_menu();
         }

@@ -1,5 +1,6 @@
 //! 右侧属性面板：单曲音量、起始段、淡入淡出、10 段均衡器、循环
 
+use crate::app::i18n::tr;
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::{hotkeys, HotkeyTarget, MusicListApp};
@@ -92,7 +93,7 @@ impl MusicListApp {
         if hotkeys::recorder_button(ui, p, &cur, is_rec) {
             self.recording = if is_rec { None } else { Some(target) };
         }
-        if binding.is_some() && btn_small(ui, "清除", p).clicked() {
+        if binding.is_some() && btn_small(ui, &tr("清除"), p).clicked() {
             *binding = None;
             *dirty = true;
             if is_rec {
@@ -218,7 +219,7 @@ impl MusicListApp {
                 set_gain = Some((g * 10.0).round() / 10.0);
             }
             if !gain_same {
-                ui.label(RichText::new("混合值").size(11.0).color(p.text_tertiary));
+                ui.label(RichText::new(tr("混合值")).size(11.0).color(p.text_tertiary));
             }
         });
         ui.add_space(8.0);
@@ -228,7 +229,7 @@ impl MusicListApp {
         let fi_first = items[0].fade_in;
         let fi_same = items.iter().all(|t| (t.fade_in - fi_first).abs() < 0.05);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("淡入").size(11.5).color(p.text_secondary));
+            ui.label(RichText::new(tr("淡入")).size(11.5).color(p.text_secondary));
             let mut v = if fi_same { fi_first as f32 } else { 0.0 };
             if h_slider(ui, &mut v, 0.0, 15.0, 120.0, p, p.accent).changed() {
                 set_fade_in = Some(((v as f64) * 10.0).round() / 10.0);
@@ -238,13 +239,13 @@ impl MusicListApp {
                 set_fade_in = Some(((fv as f64) * 10.0).round() / 10.0);
             }
             if !fi_same {
-                ui.label(RichText::new("混合").size(11.0).color(p.text_tertiary));
+                ui.label(RichText::new(tr("混合")).size(11.0).color(p.text_tertiary));
             }
         });
         let fo_first = items[0].fade_out;
         let fo_same = items.iter().all(|t| (t.fade_out - fo_first).abs() < 0.05);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("淡出").size(11.5).color(p.text_secondary));
+            ui.label(RichText::new(tr("淡出")).size(11.5).color(p.text_secondary));
             let mut v = if fo_same { fo_first as f32 } else { 0.0 };
             if h_slider(ui, &mut v, 0.0, 15.0, 120.0, p, p.accent).changed() {
                 set_fade_out = Some(((v as f64) * 10.0).round() / 10.0);
@@ -254,7 +255,7 @@ impl MusicListApp {
                 set_fade_out = Some(((fv as f64) * 10.0).round() / 10.0);
             }
             if !fo_same {
-                ui.label(RichText::new("混合").size(11.0).color(p.text_tertiary));
+                ui.label(RichText::new(tr("混合")).size(11.0).color(p.text_tertiary));
             }
         });
         ui.add_space(8.0);
@@ -269,7 +270,7 @@ impl MusicListApp {
                 set_loop = Some(lv);
             }
             if !loop_all && !loop_none {
-                ui.label(RichText::new("混合值").size(11.0).color(p.text_tertiary));
+                ui.label(RichText::new(tr("混合值")).size(11.0).color(p.text_tertiary));
             }
         });
         let mode_first = items[0].auto_next_mode_effective();
@@ -320,7 +321,7 @@ impl MusicListApp {
                         }
                     }
                 });
-            if btn_small(ui, "重置属性", p).clicked() {
+            if btn_small(ui, &tr("重置属性"), p).clicked() {
                 reset_all = true;
             }
         });
@@ -467,7 +468,7 @@ impl MusicListApp {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_space(14.0);
-            ui.label(RichText::new("属性").size(15.0).strong().color(p.text));
+            ui.label(RichText::new(tr("属性")).size(15.0).strong().color(p.text));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(10.0);
                 let collapsed_icon = match self.data.settings.props_dock {
@@ -575,7 +576,7 @@ impl MusicListApp {
             // ===== 选项卡 0：属性（名称 / 音量 / 淡入淡出 / 循环 / 自动下一首） =====
             if tab == 0 {
             // 名称
-            ui.label(RichText::new("名称").size(11.5).color(p.text_tertiary));
+            ui.label(RichText::new(tr("名称")).size(11.5).color(p.text_tertiary));
             ui.add_space(2.0);
             if ui
                 .add(
@@ -819,7 +820,7 @@ impl MusicListApp {
             if !is_sfx {
                 section_title(ui, &p, "标记（快速跳转）");
                 ui.horizontal(|ui| {
-                    if btn_small(ui, "＋ 添加标记", &p)
+                    if btn_small(ui, &tr("＋ 添加标记"), &p)
                         .on_hover_text("正在播放本曲时添加到当前播放位置，否则添加到起始点")
                         .clicked()
                     {
@@ -880,7 +881,7 @@ impl MusicListApp {
             ui.horizontal(|ui| {
                 ui.add_sized(
                     vec2(30.0, 18.0),
-                    egui::Label::new(RichText::new("淡入").size(12.0).color(p.text_secondary)),
+                    egui::Label::new(RichText::new(tr("淡入")).size(12.0).color(p.text_secondary)),
                 );
                 let mut v = item.fade_in as f32;
                 if h_slider(ui, &mut v, 0.0, 15.0, 122.0, &p, p.accent).changed() {
@@ -896,7 +897,7 @@ impl MusicListApp {
             ui.horizontal(|ui| {
                 ui.add_sized(
                     vec2(30.0, 18.0),
-                    egui::Label::new(RichText::new("淡出").size(12.0).color(p.text_secondary)),
+                    egui::Label::new(RichText::new(tr("淡出")).size(12.0).color(p.text_secondary)),
                 );
                 let mut v = item.fade_out as f32;
                 if h_slider(ui, &mut v, 0.0, 15.0, 122.0, &p, p.accent).changed() {
@@ -922,7 +923,7 @@ impl MusicListApp {
                     dirty = true;
                 }
                 egui::ComboBox::from_id_salt("eq_preset")
-                    .selected_text(RichText::new("预设").size(12.0))
+                    .selected_text(RichText::new(tr("预设")).size(12.0))
                     .width(90.0)
                     .show_ui(ui, |ui| {
                         for preset in EQ_PRESETS {
@@ -934,7 +935,7 @@ impl MusicListApp {
                         }
                     });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if btn_small(ui, "重置", &p).clicked() {
+                    if btn_small(ui, &tr("重置"), &p).clicked() {
                         item.eq.reset();
                         dirty = true;
                     }
@@ -944,7 +945,7 @@ impl MusicListApp {
             ui.horizontal(|ui| {
                 ui.add_sized(
                     vec2(30.0, 18.0),
-                    egui::Label::new(RichText::new("模式").size(12.0).color(p.text_secondary)),
+                    egui::Label::new(RichText::new(tr("模式")).size(12.0).color(p.text_secondary)),
                 );
                 egui::ComboBox::from_id_salt("eq_mode_top")
                     .selected_text(
@@ -985,7 +986,7 @@ impl MusicListApp {
             ui.horizontal(|ui| {
                 ui.add_sized(
                     vec2(30.0, 18.0),
-                    egui::Label::new(RichText::new("前级").size(12.0).color(p.text_secondary)),
+                    egui::Label::new(RichText::new(tr("前级")).size(12.0).color(p.text_secondary)),
                 );
                 let mut pre = item.eq.preamp_db;
                 if h_slider(ui, &mut pre, -12.0, 12.0, 118.0, &p, p.accent).changed() {
@@ -1049,7 +1050,7 @@ impl MusicListApp {
             ui.horizontal(|ui| {
                 ui.add_sized(
                     vec2(30.0, 18.0),
-                    egui::Label::new(RichText::new("重复").size(12.0).color(p.text_secondary)),
+                    egui::Label::new(RichText::new(tr("重复")).size(12.0).color(p.text_secondary)),
                 );
                 let mut rep = item.repeat_count.max(1) as i32;
                 let resp = ui.add(
@@ -1094,7 +1095,7 @@ impl MusicListApp {
                         }
                     })
                     .response
-                    .on_hover_text("自动下一首三态：跟随上级 / 手动覆盖开 / 手动覆盖关");
+                    .on_hover_text(tr("自动下一首三态：跟随上级 / 手动覆盖开 / 手动覆盖关"));
                 let (eff, src) = match mode {
                     AutoNextMode::ManualOn => (true, "手动覆盖"),
                     AutoNextMode::ManualOff => (false, "手动覆盖"),
@@ -1146,7 +1147,7 @@ impl MusicListApp {
                 if btn_primary(ui, label, &p).clicked() {
                     play_clicked = true;
                 }
-                if btn(ui, "重置属性", &p).clicked() {
+                if btn(ui, &tr("重置属性"), &p).clicked() {
                     item.gain_db = 0.0;
                     item.start_time = 0.0;
                     item.end_time = None;
@@ -1237,10 +1238,10 @@ impl MusicListApp {
                 );
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    if btn_primary(ui, "立即播放", &p).clicked() {
+                    if btn_primary(ui, &tr("立即播放"), &p).clicked() {
                         play_clicked = true;
                     }
-                    if btn(ui, "添加到队列", &p).clicked() {
+                    if btn(ui, &tr("添加到队列"), &p).clicked() {
                         add_clicked = true;
                     }
                 });
@@ -1329,7 +1330,7 @@ impl MusicListApp {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_space(12.0);
-            ui.label(RichText::new("属性").size(14.0).strong().color(p.text));
+            ui.label(RichText::new(tr("属性")).size(14.0).strong().color(p.text));
             if let Some(id) = self.selected_item {
                 if let Some(item) = self.data.find_track(id) {
                     let kind = if self.data.is_sfx(id) { "音效" } else { "音乐" };
@@ -1426,7 +1427,7 @@ impl MusicListApp {
                     ui.horizontal(|ui| {
                         ui.add_space(10.0);
                         ui.label(
-                            RichText::new("按钮绑定")
+                            RichText::new(tr("按钮绑定"))
                                 .size(11.5)
                                 .strong()
                                 .color(p.text_secondary),
@@ -1462,7 +1463,7 @@ impl MusicListApp {
                     // 列1：名称与操作
                     ui.vertical(|ui| {
                         ui.set_width(124.0);
-                        ui.label(RichText::new("名称").size(11.0).color(p.text_tertiary));
+                        ui.label(RichText::new(tr("名称")).size(11.0).color(p.text_tertiary));
                         if ui
                             .add(
                                 egui::TextEdit::singleline(&mut item.title)
@@ -1489,7 +1490,7 @@ impl MusicListApp {
                             play_clicked = true;
                         }
                         ui.add_space(2.0);
-                        if btn_small(ui, "重置属性", &p).clicked() {
+                        if btn_small(ui, &tr("重置属性"), &p).clicked() {
                             item.gain_db = 0.0;
                             item.start_time = 0.0;
                             item.end_time = None;
@@ -1507,7 +1508,7 @@ impl MusicListApp {
                         }
                         ui.add_space(6.0);
                         ui.label(
-                            RichText::new("自动下一首")
+                            RichText::new(tr("自动下一首"))
                                 .size(11.5)
                                 .strong()
                                 .color(p.text_secondary),
@@ -1530,7 +1531,7 @@ impl MusicListApp {
                                 }
                             })
                             .response
-                            .on_hover_text("自动下一首三态：跟随上级 / 手动覆盖开 / 手动覆盖关");
+                            .on_hover_text(tr("自动下一首三态：跟随上级 / 手动覆盖开 / 手动覆盖关"));
                         if mode != cur_mode {
                             item.set_auto_next_mode(mode);
                             dirty = true;
@@ -1556,7 +1557,7 @@ impl MusicListApp {
                     // 列2：音量 / 淡入淡出 / 重复 / 循环
                     ui.vertical(|ui| {
                         ui.set_width(160.0);
-                        ui.label(RichText::new("音量").size(11.5).strong().color(p.text_secondary));
+                        ui.label(RichText::new(tr("音量")).size(11.5).strong().color(p.text_secondary));
                         let mut gain = item.gain_db;
                         ui.horizontal(|ui| {
                             if h_slider(ui, &mut gain, -24.0, 12.0, 92.0, &p, p.accent).changed() {
@@ -1612,7 +1613,7 @@ impl MusicListApp {
                         });
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("重复").size(11.5).color(p.text_secondary));
+                            ui.label(RichText::new(tr("重复")).size(11.5).color(p.text_secondary));
                             let mut rep = item.repeat_count.max(1) as i32;
                             if ui
                                 .add(
@@ -1658,7 +1659,7 @@ impl MusicListApp {
                             36000.0
                         };
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("起").size(11.5).color(p.text_secondary));
+                            ui.label(RichText::new(tr("起")).size(11.5).color(p.text_secondary));
                             let resp = ui.add(
                                 egui::DragValue::new(&mut item.start_time)
                                     .speed(0.1)
@@ -1699,7 +1700,7 @@ impl MusicListApp {
                                 min_end + 36000.0
                             };
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("止").size(11.5).color(p.text_secondary));
+                                ui.label(RichText::new(tr("止")).size(11.5).color(p.text_secondary));
                                 let resp = ui.add(
                                     egui::DragValue::new(end)
                                         .speed(0.1)
@@ -1788,7 +1789,7 @@ impl MusicListApp {
                                     .color(p.text_secondary),
                             );
                             ui.horizontal(|ui| {
-                                if btn_small(ui, "＋ 添加标记", &p)
+                                if btn_small(ui, &tr("＋ 添加标记"), &p)
                                     .on_hover_text("正在播放本曲时添加到当前播放位置，否则添加到起始点")
                                     .clicked()
                                 {
@@ -1846,7 +1847,7 @@ impl MusicListApp {
                             ui.set_width(228.0);
                         ui.horizontal(|ui| {
                             ui.label(
-                                RichText::new("均衡器")
+                                RichText::new(tr("均衡器"))
                                     .size(11.5)
                                     .strong()
                                     .color(p.text_secondary),
@@ -1855,7 +1856,7 @@ impl MusicListApp {
                                 dirty = true;
                             }
                             egui::ComboBox::from_id_salt("eq_preset_bottom")
-                                .selected_text(RichText::new("预设").size(11.5))
+                                .selected_text(RichText::new(tr("预设")).size(11.5))
                                 .width(80.0)
                                 .show_ui(ui, |ui| {
                                     for preset in EQ_PRESETS {
@@ -1866,13 +1867,13 @@ impl MusicListApp {
                                         }
                                     }
                                 });
-                            if btn_small(ui, "重置", &p).clicked() {
+                            if btn_small(ui, &tr("重置"), &p).clicked() {
                                 item.eq.reset();
                                 dirty = true;
                             }
                         });
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("模式").size(11.5).color(p.text_secondary));
+                            ui.label(RichText::new(tr("模式")).size(11.5).color(p.text_secondary));
                             egui::ComboBox::from_id_salt("eq_mode_bottom")
                                 .selected_text(
                                     RichText::new(match item.eq_mode {
@@ -1910,7 +1911,7 @@ impl MusicListApp {
                                 .on_hover_text("叠加：与总均衡器共同作用；覆盖：本曲均衡器替代总均衡器");
                         });
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("前级").size(11.5).color(p.text_secondary));
+                            ui.label(RichText::new(tr("前级")).size(11.5).color(p.text_secondary));
                             let mut pre = item.eq.preamp_db;
                             if h_slider(ui, &mut pre, -12.0, 12.0, 82.0, &p, p.accent).changed() {
                                 item.eq.preamp_db = (pre * 2.0).round() / 2.0;

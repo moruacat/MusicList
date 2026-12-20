@@ -1,5 +1,6 @@
 //! 播放器模式主区域：播放队列 + 音乐库
 
+use crate::app::i18n::tr;
 use crate::app::table::{
     inline_empty, track_matches_search, track_row_player, track_table_header_player, RowAction,
 };
@@ -233,11 +234,11 @@ fn library_row(
 
     let path = entry.path.clone();
     resp.context_menu(|ui| {
-        if ui.button("立即播放").clicked() {
+        if ui.button(tr("立即播放")).clicked() {
             actions.push(LibAction::Play(path.clone()));
             ui.close_menu();
         }
-        if ui.button("添加到队列").clicked() {
+        if ui.button(tr("添加到队列")).clicked() {
             actions.push(LibAction::AddToQueue(path.clone()));
             ui.close_menu();
         }
@@ -251,7 +252,7 @@ fn library_row(
                     ui.close_menu();
                 }
             }
-            if ui.button("清除").clicked() {
+            if ui.button(tr("清除")).clicked() {
                 actions.push(LibAction::SetRating(path.clone(), 0));
                 ui.close_menu();
             }
@@ -336,7 +337,7 @@ impl MusicListApp {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         ui.add_space(14.0);
-                        ui.label(RichText::new("播放队列").size(14.0).strong().color(p.text));
+                        ui.label(RichText::new(tr("播放队列")).size(14.0).strong().color(p.text));
                         ui.label(
                             RichText::new(format!("{} 首 · {}", queue.len(), fmt_time(total_dur)))
                                 .size(11.5)
@@ -373,7 +374,7 @@ impl MusicListApp {
                                 head_actions.push(QueueHeadAction::ToggleShuffle);
                             }
                             ui.menu_button(
-                                RichText::new("列").size(11.5).color(p.text_secondary),
+                                RichText::new(tr("列")).size(11.5).color(p.text_secondary),
                                 |ui| {
                                     for (bit, label) in [
                                         (1u16, "艺术家"),
@@ -392,14 +393,14 @@ impl MusicListApp {
                                         }
                                     }
                                     ui.separator();
-                                    if ui.button("显示全部列").clicked() {
+                                    if ui.button(tr("显示全部列")).clicked() {
                                         queue_hidden = 0;
                                         ui.close_menu();
                                     }
                                 },
                             )
                             .response
-                            .on_hover_text("选择要显示的表格列");
+                            .on_hover_text(tr("选择要显示的表格列"));
                             if btn_small(ui, "清空队列", &p).clicked() {
                                 head_actions.push(QueueHeadAction::Clear);
                             }
@@ -411,10 +412,10 @@ impl MusicListApp {
                             if btn_small(ui, &remove_label, &p).clicked() {
                                 head_actions.push(QueueHeadAction::RemoveSelected);
                             }
-                            if btn_small(ui, "＋ 添加文件夹", &p).clicked() {
+                            if btn_small(ui, &tr("＋ 添加文件夹"), &p).clicked() {
                                 head_actions.push(QueueHeadAction::AddFolder);
                             }
-                            if btn_primary_small(ui, "＋ 添加文件", &p).clicked() {
+                            if btn_primary_small(ui, &tr("＋ 添加文件"), &p).clicked() {
                                 head_actions.push(QueueHeadAction::AddFiles);
                             }
                         });
@@ -441,7 +442,7 @@ impl MusicListApp {
                                     .size(11.5)
                                     .color(p.accent),
                             );
-                            if btn_small(ui, "清除", &p).clicked() {
+                            if btn_small(ui, &tr("清除"), &p).clicked() {
                                 self.queue_search.clear();
                             }
                         }
@@ -669,7 +670,7 @@ impl MusicListApp {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         ui.add_space(14.0);
-                        ui.label(RichText::new("音乐库").size(14.0).strong().color(p.text));
+                        ui.label(RichText::new(tr("音乐库")).size(14.0).strong().color(p.text));
                         ui.label(
                             RichText::new(format!("{} / {} 首", filtered.len(), total_lib))
                                 .size(11.5)
@@ -679,7 +680,7 @@ impl MusicListApp {
                         let search_resp = ui
                             .add(
                                 egui::TextEdit::singleline(&mut self.search)
-                                    .hint_text("搜索音乐（Ctrl+F）")
+                                    .hint_text(tr("搜索音乐（Ctrl+F）"))
                                     .desired_width(190.0),
                             )
                             .on_hover_text("搜索标题 / 艺术家 / 专辑 / 文件夹");
@@ -690,7 +691,7 @@ impl MusicListApp {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.add_space(12.0);
                             ui.menu_button(
-                                RichText::new("列").size(11.5).color(p.text_secondary),
+                                RichText::new(tr("列")).size(11.5).color(p.text_secondary),
                                 |ui| {
                                     for (bit, label) in [
                                         (1u16, "艺术家"),
@@ -708,24 +709,24 @@ impl MusicListApp {
                                         }
                                     }
                                     ui.separator();
-                                    if ui.button("显示全部列").clicked() {
+                                    if ui.button(tr("显示全部列")).clicked() {
                                         lib_hidden = 0;
                                         ui.close_menu();
                                     }
                                 },
                             )
                             .response
-                            .on_hover_text("选择要显示的表格列");
-                            if btn(ui, "立即播放", &p).clicked() {
+                            .on_hover_text(tr("选择要显示的表格列"));
+                            if btn(ui, &tr("立即播放"), &p).clicked() {
                                 lib_head.push("play_selected");
                             }
-                            if btn(ui, "添加到队列", &p).clicked() {
+                            if btn(ui, &tr("添加到队列"), &p).clicked() {
                                 lib_head.push("add_selected");
                             }
-                            if btn(ui, "＋ 添加文件夹", &p).clicked() {
+                            if btn(ui, &tr("＋ 添加文件夹"), &p).clicked() {
                                 lib_head.push("add_folder");
                             }
-                            if btn(ui, "＋ 添加文件", &p).clicked() {
+                            if btn(ui, &tr("＋ 添加文件"), &p).clicked() {
                                 lib_head.push("add_files");
                             }
                         });
@@ -1003,7 +1004,7 @@ impl MusicListApp {
                             .play_player(self.engine.as_ref(), &self.data, index);
                     }
                     self.controller.request_stop_after_current();
-                    self.show_toast(ToastKind::Info, "播放完这首后停止");
+                    self.show_toast(ToastKind::Info, tr("播放完这首后停止"));
                 }
                 RowAction::PlayNext(index) => {
                     self.controller.next(self.engine.as_ref(), &self.data);
@@ -1119,14 +1120,14 @@ impl MusicListApp {
                             self.add_library_to_queue(vec![entry], false);
                         }
                     } else {
-                        self.show_toast(ToastKind::Info, "请先在音乐库中选择一首曲目");
+                        self.show_toast(ToastKind::Info, tr("请先在音乐库中选择一首曲目"));
                     }
                 }
                 "play_selected" => {
                     if let Some(path) = self.library_selected.clone() {
                         self.play_library_path(&path);
                     } else {
-                        self.show_toast(ToastKind::Info, "请先在音乐库中选择一首曲目");
+                        self.show_toast(ToastKind::Info, tr("请先在音乐库中选择一首曲目"));
                     }
                 }
                 _ => {}
