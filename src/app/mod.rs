@@ -254,6 +254,10 @@ pub struct MusicListApp {
     applied_theme: ThemeMode,
     pub applied_language: Language,
     pub show_settings: bool,
+    /// 设置中心搜索框（P3-M11）
+    pub settings_search: String,
+    /// 设置中心是否聚焦搜索框
+    pub settings_search_focus: bool,
     // 项目模式选择
     pub selected_project: Option<u64>,
     pub selected_program: Option<u64>,
@@ -533,6 +537,8 @@ impl MusicListApp {
             applied_theme,
             applied_language,
             show_settings: false,
+            settings_search: String::new(),
+            settings_search_focus: false,
             selected_project,
             selected_program,
             selected_item: None,
@@ -749,6 +755,14 @@ impl MusicListApp {
         }
         if std::env::var("MUSICLIST_SHOW_SETTINGS").is_ok() {
             self.show_settings = true;
+        }
+        if let Ok(v) = std::env::var("MUSICLIST_SETTINGS_CATEGORY") {
+            if let Ok(cat) = v.parse::<u8>() {
+                self.data.settings.settings_last_category = cat.min(6);
+            }
+        }
+        if let Ok(v) = std::env::var("MUSICLIST_SETTINGS_SEARCH") {
+            self.settings_search = v;
         }
         if let Ok(v) = std::env::var("MUSICLIST_SB_PAGE") {
             if let Ok(page) = v.parse::<usize>() {
@@ -4279,6 +4293,10 @@ impl MusicListApp {
             }
             self.focus_search = true;
         }
+        // Ctrl+, 打开/关闭设置中心（P3-M11）
+        if ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::Comma)) {
+            self.show_settings = !self.show_settings;
+        }
         // Ctrl+K 命令面板（开关；打开时拦截其他全局快捷键）
         if ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::K)) {
             self.show_palette = !self.show_palette;
@@ -4326,7 +4344,9 @@ impl MusicListApp {
                 self.controller.next(self.engine.as_ref(), &self.data);
             }
             // 标记快速跳转：< 上一个标记 / > 下一个标记（逗号 / 句号键，兼容 Shift 输入的 < >）
-            if ctx.input(|i| i.key_pressed(egui::Key::Comma)) {
+            // Ctrl+, 已用于设置中心，排除组合键
+            if ctx.input(|i| i.key_pressed(egui::Key::Comma)
+                && !i.modifiers.ctrl && !i.modifiers.command) {
                 self.jump_adjacent_marker(-1);
             }
             if ctx.input(|i| i.key_pressed(egui::Key::Period)) {

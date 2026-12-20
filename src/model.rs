@@ -1342,6 +1342,9 @@ pub struct AppSettings {
     /// vMix GT 字幕推送配置（P3-M10）
     #[serde(default)]
     pub vmix: VmixConfig,
+    /// 设置中心上次打开的分类（P3-M11）
+    #[serde(default)]
+    pub settings_last_category: u8,
 }
 
 /// vMix GT 字幕推送配置
@@ -1505,6 +1508,7 @@ impl Default for AppSettings {
             lyrics_panel_visible: true,
             lyrics_karaoke: true,
             vmix: VmixConfig::default(),
+            settings_last_category: 0,
         }
     }
 }

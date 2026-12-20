@@ -8,7 +8,7 @@ use crate::app::widgets::*;
 use crate::app::{HotkeyTarget, MusicListApp, ToastKind};
 use crate::model::{DuckMode, DuckSidechain, Language, ThemeMode};
 use crate::persist;
-use egui::{vec2, Align2, CornerRadius, RichText, Sense, Stroke, StrokeKind, Ui};
+use egui::{vec2, Align2, CornerRadius, FontId, RichText, Sense, Stroke, StrokeKind, Ui};
 
 fn name_label(ui: &mut Ui, p: &Palette, text: &str) {
     ui.allocate_ui_with_layout(
@@ -62,9 +62,30 @@ fn setting_row(ui: &mut Ui, p: &Palette, label: &str, add: impl FnOnce(&mut Ui))
     });
 }
 
+/// 设置中心分类（P3-M11）：索引 / 名称 / 搜索关键词（中英）
+pub const SETTINGS_CATEGORIES: [(&str, &str); 7] = [
+    ("外观", "外观 主题 颜色 字体 theme color font appearance 深色 浅色 语言 language"),
+    ("音频", "音频 输出 设备 音量 限幅 电平 采样率 audio device volume limiter meter"),
+    ("播放", "播放 过渡 交叉淡化 gapless crossfade replaygain 队列 历史 queue"),
+    ("闪避", "闪避 侧链 duck sidechain alt 压制 阈值 attack release"),
+    ("远程与字幕", "远程 osc midi vmix 字幕 推送 subtitle remote 控制"),
+    ("数据", "数据 备份 便携 文件关联 诊断 配置 backup portable association diagnostics"),
+    ("快捷键", "快捷键 按键 绑定 hotkey key shortcut 冲突"),
+];
+
 impl MusicListApp {
+    /// 某分类在当前搜索/选中状态下是否显示其内容
+    fn settings_cat_visible(&self, cat: u8) -> bool {
+        let (name, keywords) = SETTINGS_CATEGORIES[cat as usize];
+        let q = self.settings_search.trim().to_lowercase();
+        if q.is_empty() {
+            self.data.settings.settings_last_category == cat
+        } else {
+            name.to_lowercase().contains(&q) || keywords.to_lowercase().contains(&q)
+        }
+    }
+
     pub fn ui_settings(&mut self, ctx: &egui::Context) {
-        let p = self.p;
         let mut open = self.show_settings;
         let mut new_theme: Option<ThemeMode> = None;
         let mut new_language: Option<Language> = None;
@@ -88,29 +109,100 @@ impl MusicListApp {
         let devices = self.audio_devices.clone();
         let cur_device = self.data.settings.audio_device.clone();
 
-        egui::Window::new(tr("设置"))
+        let screen = ctx.screen_rect();
+        let win_w = (screen.width() - 80.0).max(760.0);
+        let win_h = (screen.height() - 60.0).max(520.0);
+        let p = self.p;
+        egui::Window::new(tr("设置中心"))
+            .id(egui::Id::new("settings_full_page"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([470.0, 660.0])
-            .min_size([430.0, 360.0])
+            .default_size([win_w, win_h])
+            .min_size([640.0, 480.0])
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.set_width(460.0);
-                let mut scroll = egui::ScrollArea::vertical()
-                    .id_salt("settings_scroll")
-                    .max_height(600.0)
-                    .auto_shrink([false, false])
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
-                if let Ok(v) = std::env::var("MUSICLIST_SETTINGS_SCROLL") {
-                    if let Ok(offset) = v.parse::<f32>() {
-                        scroll = scroll.vertical_scroll_offset(offset);
-                    }
-                }
-                scroll
-                    .show(ui, |ui| {
-                ui.set_width(460.0);
+                // 全页设置中心：左侧分类导航 + 右侧内容区
+                let nav_w = 190.0;
+                ui.horizontal_top(|ui| {
+                    // ===== 左侧分类导航 =====
+                    ui.vertical(|ui| {
+                            ui.set_max_width(nav_w);
+                            ui.label(RichText::new(tr("设置")).size(17.0).strong().color(p.text));
+                            ui.add_space(8.0);
+                            // 搜索框
+                            let search_resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.settings_search)
+                                    .desired_width(nav_w - 10.0)
+                                    .hint_text(format!("{} 设置…", tr("搜索"))),
+                            );
+                            if search_resp.clicked() {
+                                self.settings_search_focus = true;
+                            }
+                            ui.add_space(8.0);
+                            // 分类列表
+                            let q = self.settings_search.trim().to_lowercase();
+                            let cur = self.data.settings.settings_last_category;
+                            for (i, (name, keywords)) in SETTINGS_CATEGORIES.iter().enumerate() {
+                                if !q.is_empty()
+                                    && !name.to_lowercase().contains(&q)
+                                    && !keywords.to_lowercase().contains(&q)
+                                {
+                                    continue;
+                                }
+                                let selected = q.is_empty() && cur == i as u8;
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    vec2(nav_w - 8.0, 34.0),
+                                    egui::Sense::click(),
+                                );
+                                if selected {
+                                    ui.painter().rect_filled(rect, egui::CornerRadius::same(6), p.selection);
+                                    ui.painter().rect_filled(
+                                        egui::Rect::from_min_size(rect.min, vec2(3.0, rect.height())),
+                                        egui::CornerRadius::same(2), p.accent,
+                                    );
+                                } else if resp.hovered() {
+                                    ui.painter().rect_filled(rect, egui::CornerRadius::same(6), p.hover);
+                                }
+                                ui.painter().text(
+                                    rect.left_center() + vec2(12.0, 0.0),
+                                    Align2::LEFT_CENTER,
+                                    *name,
+                                    FontId::proportional(13.0),
+                                    if selected { p.accent } else { p.text_secondary },
+                                );
+                                if resp.clicked() {
+                                    self.data.settings.settings_last_category = i as u8;
+                                    self.settings_search.clear();
+                                    self.mark_dirty();
+                                }
+                            }
+                    }); // 左侧导航 vertical
 
+                    // ===== 右侧内容区 =====
+                    ui.separator();
+                    ui.vertical(|ui| {
+                            let q_right = self.settings_search.trim().to_lowercase();
+                            if !q_right.is_empty() {
+                                ui.label(
+                                    RichText::new(format!("搜索“{}”的设置", self.settings_search.trim()))
+                                        .size(12.0).color(p.text_secondary),
+                                );
+                                ui.add_space(6.0);
+                            }
+                            let mut scroll = egui::ScrollArea::vertical()
+                                .id_salt("settings_scroll")
+                                .auto_shrink([false, false])
+                                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
+                            if let Ok(v) = std::env::var("MUSICLIST_SETTINGS_SCROLL") {
+                                if let Ok(offset) = v.parse::<f32>() {
+                                    scroll = scroll.vertical_scroll_offset(offset);
+                                }
+                            }
+                            scroll.show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+
+                if self.settings_cat_visible(0) {
                 // 外观
                 ui.label(RichText::new("外观").size(13.0).strong().color(p.text));
                 ui.add_space(6.0);
@@ -140,6 +232,8 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(10.0);
 
+                }
+                if self.settings_cat_visible(1) {
                 // 音频输出
                 ui.label(RichText::new("音频输出").size(13.0).strong().color(p.text));
                 ui.add_space(6.0);
@@ -210,6 +304,8 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(10.0);
 
+                }
+                if self.settings_cat_visible(1) {
                 // 音量
                 ui.label(RichText::new(tr("音量")).size(13.0).strong().color(p.text));
                 ui.add_space(6.0);
@@ -277,6 +373,8 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(10.0);
 
+                }
+                if self.settings_cat_visible(2) {
                 // 播放器过渡（gapless / 交叉淡化）
                 ui.label(RichText::new("播放器过渡").size(13.0).strong().color(p.text));
                 ui.add_space(6.0);
@@ -302,6 +400,8 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(10.0);
 
+                }
+                if self.settings_cat_visible(3) {
                 // 手动闪避（Alt 功能）
                 ui.label(RichText::new("手动闪避").size(13.0).strong().color(p.text));
                 ui.add_space(6.0);
@@ -352,6 +452,8 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(10.0);
 
+                }
+                if self.settings_cat_visible(3) {
                 // 闪避参数化（P1-M7）
                 ui.label(RichText::new("闪避参数").size(13.0).strong().color(p.text));
                 ui.add_space(6.0);
@@ -454,6 +556,8 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(10.0);
 
+                }
+                if self.settings_cat_visible(1) {
                 // 限幅器与电平表参数（P1-M7）
                 ui.label(RichText::new("限幅器 / 电平表").size(13.0).strong().color(p.text));
                 ui.add_space(6.0);
@@ -562,6 +666,8 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(10.0);
 
+                }
+                if self.settings_cat_visible(4) {
                 // 远程控制（OSC / MIDI）
                 ui.add_space(10.0);
                 ui.label(RichText::new(tr("远程控制")).size(13.0).strong().color(p.text));
@@ -663,6 +769,8 @@ impl MusicListApp {
                 });
                 ui.add_space(6.0);
 
+                }
+                if self.settings_cat_visible(4) {
                 // vMix GT 字幕推送（P3-M10）
                 ui.label(RichText::new(tr("vMix GT 字幕")).size(13.0).strong().color(p.text));
                 ui.add_space(6.0);
@@ -748,6 +856,8 @@ impl MusicListApp {
                 });
                 ui.add_space(6.0);
 
+                }
+                if self.settings_cat_visible(5) {
                 // 数据
                 ui.label(RichText::new(tr("数据")).size(13.0).strong().color(p.text));
                 ui.add_space(6.0);
@@ -874,6 +984,8 @@ impl MusicListApp {
                 hline(ui, &p);
                 ui.add_space(10.0);
 
+                }
+                if self.settings_cat_visible(6) {
                 // 快捷键
                 ui.label(RichText::new("快捷键绑定").size(13.0).strong().color(p.text));
                 ui.add_space(4.0);
@@ -972,7 +1084,10 @@ impl MusicListApp {
                         .color(p.text_tertiary),
                 );
                 scroll_bottom_pad(ui);
-                    });
+                } // 快捷键段
+                    }); // scroll.show
+                    }); // 右侧内容区 vertical
+                }); // horizontal_top
             });
 
         self.show_settings = open;

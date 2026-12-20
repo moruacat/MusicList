@@ -24,6 +24,13 @@
 - 播放器模式元数据表格（标题/艺术家/专辑），项目模式保持原排歌布局。
 - **BUG 修复（v0.5 第二十九批）**：Shift+数字快速序号失效 + 小键盘支持。根因：egui 的 `key_pressed(Num1)` 读的是**逻辑键**，Shift+1 时逻辑键变成 `!`（Exclamationmark），检测不到；改用扫 `Event::Key` 的 `physical_key`（物理位置，主键盘与小键盘 `Numpad1` 都映射为 `Num1`），过滤 key-repeat，保留逻辑键回退。真机注入 Shift+1 事件序列验证 toast「▶ 第 1 首」与播放成功；新增 `key_to_digit` 单测。
 
+- **进展（v0.5 第三十批 / P3-M11 第一批：全页设置中心框架）**：
+  - 模态设置窗口改为**全页设置中心**：左侧分类导航（190px、选中蓝底+强调竖条）+ 右侧内容区（撑满），顶部搜索框；`AppSettings.settings_last_category` + `App.settings_search/settings_search_focus` 持久化/状态。
+  - 7 个分类（外观/音频/播放/闪避/远程与字幕/数据/快捷键），现有设置项按段归置（`settings_cat_visible(cat)` 控制显示）；搜索跨分类匹配名称+中英关键词，命中分类导航与内容同时显示。
+  - 入口：顶栏齿轮 / 命令面板「设置」/ `Ctrl+,`（新增，避开单独逗号键的标记跳转）/ `MUSICLIST_SHOW_SETTINGS` 钩子；`Esc` 返回原工作区。回归钩子 `MUSICLIST_SETTINGS_CATEGORY=n` / `MUSICLIST_SETTINGS_SEARCH=...`。
+  - 验证：75 项测试全过、`cargo build` 无警告；真机截图核对外观/音频分类切换与搜索「vmix」跨分类定位（左侧仅远程与字幕、右侧只显相关设置）。
+  - 待续（M11 第二批）：字体清晰度优化（msyh.ttc index 1 + msyhbd 粗体、整数字号、高 DPI 验证）、每页「重置本页」、窄窗口导航折叠。
+
 ### 设计原则
 1. **先专业骨架，后功能堆叠**：撤销、键盘、计量、恢复优先于更多按钮。
 2. **破坏性操作优先可撤销，而非弹窗确认**；仅退出/覆盖不可逆场景保留确认。
