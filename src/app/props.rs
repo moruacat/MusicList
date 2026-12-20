@@ -46,6 +46,7 @@ fn ui_lyric_list(
         return None;
     }
     let max_h = 150.0;
+    let mut current_rect: Option<Rect> = None;
     egui::ScrollArea::vertical()
         .id_salt("props_lyric_list")
         .max_height(max_h)
@@ -57,6 +58,9 @@ fn ui_lyric_list(
                     vec2(ui.available_width(), 24.0),
                     Sense::click(),
                 );
+                if is_cur {
+                    current_rect = Some(rect);
+                }
                 if is_cur {
                     ui.painter()
                         .rect_filled(rect, CornerRadius::same(4), p.selection);
@@ -103,6 +107,13 @@ fn ui_lyric_list(
                 }
                 if resp.clicked() {
                     jump = Some(line.time);
+                }
+            }
+            // 当前行滚出可视区时自动跟随（P3-M12 打磨）：播放进度推进后当前行不会看不见
+            if let Some(r) = current_rect {
+                let clip = ui.clip_rect();
+                if r.top() < clip.top() || r.bottom() > clip.bottom() {
+                    ui.scroll_to_rect(r, Some(Align::Center));
                 }
             }
         });

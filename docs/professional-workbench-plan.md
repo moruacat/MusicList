@@ -37,6 +37,8 @@
   - 窄窗口折叠：设置窗口内容宽 < 640px 时左侧导航折叠为 52px 图标条（展开按钮 + 分类首字 + tooltip 全名），`MUSICLIST_MIN_SIZE` 钩子可覆盖最小窗口尺寸以回归验证。
   - 验证：75 项测试全过、build 无警告；真机截图确认字体更清晰、真粗体标题、重置按钮、窄窗口折叠条。
 
+- **BUG 修复（v0.5 打磨批）**：歌词打点空白字符无需单独敲键（`LyricLine.char_is_blank` + `skip_blanks_forward`，空白字继承相邻字时间、光标自动跳过）；属性面板歌词列表与编辑器画布在播放/打点推进时自动滚动到当前行（`scroll_to_rect`，仅当当前行滚出可视区时触发，不打断手动滚动）。新增 2 项空白跳过测试，79 项全过；真机截图确认 12 行歌词播放到第 9 行时列表自动跟随高亮。
+
 - **进展（v0.5 第三十二批 / P3-M12：动画基础与减少动态效果）**：
   - 新增 `app/animation.rs`：统一 helper `motion_allowed` / `anim_bool` / `anim_value` / `alpha_at`，基于 egui `animate_bool_with_time` / `animate_value_with_time`（状态 id 避免每帧重置）；`animation_enabled=false` 或 `reduced_motion=true` 时立即完成。
   - `AppSettings.animation_enabled`（默认 true）/ `reduced_motion`（默认 false）；设置页外观分类加两个开关，纳入外观「重置本页」。

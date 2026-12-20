@@ -218,6 +218,12 @@ impl LyricLine {
         self.text.chars().count()
     }
 
+    /// 第 i 个字符是否为可跳过的空白字符（打点时无需单独敲键）
+    pub fn char_is_blank(&self, i: usize) -> bool {
+        self.text.chars().nth(i).map(|c| c.is_whitespace()).unwrap_or(false)
+    }
+
+
     /// 第 i 字的结束时间：优先用打点结束时间，否则回退到下一字起始，最后用起始+估算时长
     pub fn char_end(&self, i: usize) -> f64 {
         let start = self.char_times.get(i).copied().unwrap_or(self.time);

@@ -163,21 +163,56 @@ impl LyricEditorState {
 
     /// 用当前播放位置给「当前字」打点，并推进指针；句末自动跳到下一句。
     /// 返回是否发生了打点。
-    /// 按下键：当前字开始唱 → 记录起始时间（卡拉OK打点第一步）
+    /// 光标向前跳过空白字符：空白字继承前一个字的时间（无需用户单独敲键）
+    fn skip_blanks_forward(&mut self, fallback_pos: f64) {
+        let Some(line) = self.lines.get_mut(self.selected) else { return };
+        let n = line.char_count();
+        while self.char_cursor < n && line.char_is_blank(self.char_cursor) {
+            let prev = if self.char_cursor > 0 {
+                line.char_times.get(self.char_cursor - 1).copied()
+            } else {
+                None
+            };
+            let t = prev.unwrap_or(fallback_pos.max(line.time));
+            if line.char_times.len() <= self.char_cursor {
+                line.char_times.resize(self.char_cursor + 1, t);
+            }
+            if line.char_ends.len() <= self.char_cursor {
+                line.char_ends.resize(self.char_cursor + 1, t);
+            }
+            line.char_times[self.char_cursor] = t;
+            line.char_ends[self.char_cursor] = t;
+            self.char_cursor += 1;
+        }
+    }
+
+    /// 句末自动进下一句（含跳空白）
+    fn advance_line_if_done(&mut self, fallback_pos: f64) {
+        if self.selected >= self.lines.len() {
+            return;
+        }
+        let n = self.lines[self.selected].char_count();
+        if self.char_cursor >= n && self.selected + 1 < self.lines.len() {
+            self.selected += 1;
+            self.char_cursor = 0;
+            self.skip_blanks_forward(fallback_pos);
+        }
+    }
+
+    /// 按下键：当前字开始唱 → 记录起始时间（卡拉OK打点第一步；自动跳过空白字）
     pub fn stamp_start(&mut self, pos_sec: f64) -> bool {
         self.sync_text();
         if self.selected >= self.lines.len() {
             return false;
         }
+        self.advance_line_if_done(pos_sec.max(0.0));
+        if self.selected >= self.lines.len() {
+            return false;
+        }
+        self.skip_blanks_forward(pos_sec.max(0.0));
         let n = self.lines[self.selected].char_count();
         if self.char_cursor >= n {
-            // 本句已打完，自动进下一句首字
-            if self.selected + 1 < self.lines.len() {
-                self.selected += 1;
-                self.char_cursor = 0;
-            } else {
-                return false;
-            }
+            return false;
         }
         let ci = self.char_cursor;
         let line = &mut self.lines[self.selected];
@@ -195,7 +230,7 @@ impl LyricEditorState {
         true
     }
 
-    /// 松开键：当前字唱完 → 记录结束时间，光标推进到下一字（卡拉OK打点第二步）
+    /// 松开键：当前字唱完 → 记录结束时间，光标推进到下一字（自动跳过空白字）
     pub fn stamp_end(&mut self, pos_sec: f64) -> bool {
         self.sync_text();
         if !self.stamping {
@@ -212,27 +247,32 @@ impl LyricEditorState {
         }
         let start = line.char_times.get(ci).copied().unwrap_or(line.time);
         line.char_ends[ci] = pos_sec.max(start);
-        // 推进到下一字；句末进下一句
-        let n = line.char_count();
-        if ci + 1 < n {
-            self.char_cursor = ci + 1;
-        } else if self.selected + 1 < self.lines.len() {
-            self.selected += 1;
-            self.char_cursor = 0;
-        }
+        self.char_cursor = ci + 1;
+        // 跳过空白字（继承刚打完这个字的时间），再判断句末
+        self.skip_blanks_forward(pos_sec.max(start));
+        self.advance_line_if_done(pos_sec.max(start));
         true
     }
 
-    /// 撤销上一字打点（退格）：把指针回退一格并清掉该字时间，光标停在刚清掉的字上
+    /// 撤销上一字打点（退格）：回退到上一个可打点字并清掉其时间
     pub fn undo_stamp(&mut self) {
         self.sync_text();
         self.stamping = false;
-        if self.char_cursor > 0 {
-            self.char_cursor -= 1;
-            if let Some(line) = self.lines.get_mut(self.selected) {
-                line.char_times.truncate(self.char_cursor);
-                line.char_ends.truncate(self.char_cursor);
+        // 回退，跳过空白字
+        loop {
+            if self.char_cursor == 0 {
+                break;
             }
+            self.char_cursor -= 1;
+            let blank = self.lines.get(self.selected)
+                .map(|l| l.char_is_blank(self.char_cursor)).unwrap_or(false);
+            if !blank {
+                break;
+            }
+        }
+        if let Some(line) = self.lines.get_mut(self.selected) {
+            line.char_times.truncate(self.char_cursor);
+            line.char_ends.truncate(self.char_cursor);
         }
     }
 }
@@ -534,10 +574,11 @@ pub fn ui_lyrics_editor(
             let font = FontId::proportional(15.0);
             let char_w = 16.0;
             let row_h = 25.0;
+            let mut selected_rect: Option<egui::Rect> = None;
             for i in 0..st.lines.len() {
                 let selected = i == st.selected;
                 let line = &st.lines[i];
-                ui.horizontal(|ui| {
+                let row_resp = ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     // 行号（点击整行选中，跳到该行开头方便重打）
                     let idx_resp = ui.add(
@@ -613,7 +654,17 @@ pub fn ui_lyrics_editor(
                                 p.text_tertiary
                             }),
                     );
-                });
+                }).response;
+                if selected {
+                    selected_rect = Some(row_resp.rect);
+                }
+            }
+            // 跟随选中行滚动：打点推进到下一句时自动滚到视野内，不会看不见
+            if let Some(r) = selected_rect {
+                let clip = ui.clip_rect();
+                if r.top() < clip.top() || r.bottom() > clip.bottom() {
+                    ui.scroll_to_rect(r, Some(Align::Center));
+                }
             }
         });
 
@@ -725,6 +776,41 @@ mod tests {
         assert_eq!(st.lines[0].char_times[1], 1.6);
         assert_eq!(st.lines[0].char_ends[1], 2.1);
         assert_eq!(st.char_cursor, 2);
+    }
+
+    #[test]
+    fn stamp_skips_whitespace() {
+        // "A B"：索引 0=A, 1=空格, 2=B —— 空格无需单独敲键，自动继承相邻字时间
+        let mut st = st_with(vec![LyricLine::new(0.0, "A B".into())]);
+        st.stamp_start(1.0);
+        assert_eq!(st.char_cursor, 0); // A
+        st.stamp_end(1.4);
+        assert_eq!(st.char_cursor, 2); // 跳过空格，直接到 B
+        assert_eq!(st.lines[0].char_times[1], 1.0); // 空格继承 A 的起始时间（随 A 一起点亮）
+        assert_eq!(st.lines[0].char_ends[1], 1.0);
+
+        st.stamp_start(1.6);
+        assert_eq!(st.char_cursor, 2); // B
+        st.stamp_end(2.0);
+        assert_eq!(st.lines[0].char_times[2], 1.6);
+        assert_eq!(st.lines[0].char_ends[2], 2.0);
+    }
+
+    #[test]
+    fn stamp_skips_leading_and_trailing_whitespace() {
+        let mut st = st_with(vec![LyricLine::new(0.0, "  hi  ".into())]);
+        st.stamp_start(1.0);
+        // 开头两个空格被跳过，光标到 'h'（索引 2）
+        assert_eq!(st.char_cursor, 2);
+        assert_eq!(st.lines[0].char_times[0], 1.0);
+        assert_eq!(st.lines[0].char_times[1], 1.0);
+        st.stamp_end(1.3);
+        assert_eq!(st.char_cursor, 3); // 'i'
+        st.stamp_start(1.4);
+        st.stamp_end(1.7);
+        // 结尾空格继承 'i' 的起始时间
+        assert_eq!(st.lines[0].char_times[4], 1.4);
+        assert_eq!(st.lines[0].char_times[5], 1.4);
     }
 
     #[test]
