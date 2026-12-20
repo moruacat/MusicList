@@ -247,6 +247,7 @@
 
 ## 4. P2 播放器与生态
 
+- **进展（v0.5 第二十批 / P2-M8 第五批：智能列表与增量索引）**：`LibraryEntry` 新增 mtime/year/rating/play_count/last_played（serde default）；`decode::probe_meta` 解析 Date/OriginalDate/EncodingDate 年份；增量扫描按 path→mtime 跳过未变文件（ScanMsg::Unchanged），保留评分/播放次数等用户数据；侧栏新增智能列表（最近添加7天/最常播放/高评分4★+/未评分），点击筛选音乐库；音乐库行右键可设星级；播放库曲目时 play_count+1 并记录 last_played。`smart_matches` 纯函数 12 项断言，53 项测试全过；真机截图核对侧栏智能列表与计数。
 - **进展（v0.5 第十八批 / P2-M8 第三批：诊断日志导出）**：新增 `app/diag_log.rs`——进程内环形日志缓冲（上限 500 条，级别/Unix 时间/消息），show_toast、启动、设备切换、远程命令等自动记录；一键导出诊断报告（文本或 JSON），包含系统/进程、音频引擎（设备/格式/缓冲/限幅/闪避/削波）、播放状态（电平/随机重复）、远程控制、数据/备份、全部日志；入口：命令面板两条命令、设置页「诊断报告」按钮、诊断弹窗「导出诊断报告/清空日志」。时间为 UTC 标注。新增 2 项测试（缓冲上限/格式、报告文本与 JSON），51 项全过；真机导出报告验证内容（版本/启动日志）。
 
 - **进展（v0.5 第十七批 / P2-M8 第二批：MIDI/OSC 远程控制）**：新增 `app/remote.rs`——OSC UDP 接收线程（`/musiclist/<cmd>`：cue/play/pause/stop/next/prev/duck/go/stop_all，带参数解析）与 cue 事件输出 sink（`/musiclist/cue` 消息：事件类型/项目/节目/曲目/槽位），命令经 mpsc 在 App 主线程执行；MIDI 输入监听（Note 0-8→音效板 1-9、36-44→队列 1-9、60 播放/暂停、61 停止、62 闪避、63/64 上下首、65 全部停止），设备下拉可选；设置页新增远程控制区（OSC 开关/端口/输出目标、MIDI 开关/设备），全部 serde default 兼容旧数据；修复远程 StopAll 绕过 App 包装导致不发 cue 事件的问题。新增 2 项测试（OSC 命令解析 + MIDI 映射），49 项全过；真机双向验证 OSC 接收（duck/stop_all 生效）与输出（收到 `/musiclist/cue` 包）。

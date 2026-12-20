@@ -259,6 +259,8 @@ pub struct MusicListApp {
     pub expanded_projects: HashSet<u64>,
     // 播放器模式选择
     pub selected_folder: Option<String>,
+    /// 智能列表选择（Some 时覆盖文件夹筛选）
+    pub selected_smart: Option<SmartList>,
     pub search: String,
     pub library_selected: Option<String>,
     /// 搜索（Ctrl+F）：项目播放列表 / 播放队列，以及搜索框聚焦请求
@@ -513,6 +515,7 @@ impl MusicListApp {
             select_anchor: None,
             expanded_projects,
             selected_folder: None,
+            selected_smart: None,
             search: String::new(),
             library_selected: None,
             playlist_search: String::new(),
@@ -2317,12 +2320,24 @@ impl MusicListApp {
             scanned: 0,
         };
         self.mark_dirty();
-        scan::spawn_scan(folders, tx);
+        // 增量索引：清库时为空，否则按现有条目的 path→mtime
+        let existing: std::collections::HashMap<String, u64> = if clear_existing {
+            std::collections::HashMap::new()
+        } else {
+            self.data
+                .player
+                .library
+                .iter()
+                .map(|e| (e.path.clone(), e.mtime))
+                .collect()
+        };
+        scan::spawn_scan(folders, existing, tx);
     }
 
     pub fn rescan_all(&mut self) {
         let folders = self.data.player.folders.clone();
-        self.start_scan(folders, true);
+        // 增量重扫：保留播放次数/评分等用户数据，仅更新变更文件
+        self.start_scan(folders, false);
     }
 
     // ---------- 播放操作 ----------
@@ -3326,11 +3341,27 @@ impl MusicListApp {
         for m in scan_msgs {
             match m {
                 ScanMsg::Entry(entry) => {
-                    if !self.data.player.library.iter().any(|e| e.path == entry.path) {
+                    if let Some(old) = self
+                        .data
+                        .player
+                        .library
+                        .iter_mut()
+                        .find(|e| e.path == entry.path)
+                    {
+                        // 保留用户数据（评分/播放次数/最近播放）
+                        let rating = old.rating;
+                        let play_count = old.play_count;
+                        let last_played = old.last_played;
+                        *old = entry;
+                        old.rating = rating;
+                        old.play_count = play_count;
+                        old.last_played = last_played;
+                    } else {
                         self.data.player.library.push(entry);
                         self.scan.scanned += 1;
                     }
                 }
+                ScanMsg::Unchanged => {}
                 ScanMsg::Done => scan_done = true,
             }
         }

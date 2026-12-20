@@ -3,6 +3,7 @@
 use crate::audio::decode::{is_audio_file, probe_meta};
 use crate::model::LibraryEntry;
 use std::path::{Path, PathBuf};
+use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender};
 
 /// 递归收集文件夹内的音频文件（不跟随符号链接，避免循环）
@@ -24,6 +25,8 @@ pub fn collect_audio_files(dir: &Path, out: &mut Vec<PathBuf>) {
 
 pub enum ScanMsg {
     Entry(LibraryEntry),
+    /// 未变更文件（保留原条目，仅用于统计）
+    Unchanged,
     Done,
 }
 
@@ -43,8 +46,23 @@ impl ScanState {
     }
 }
 
-/// 后台扫描多个文件夹，逐个发送音乐库条目
-pub fn spawn_scan(folders: Vec<String>, tx: Sender<ScanMsg>) {
+/// 文件修改时间（Unix 秒）
+pub fn file_mtime(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// 后台扫描多个文件夹，逐个发送音乐库条目。
+/// `existing` 为 path→mtime 索引；mtime 相同的文件跳过探测（增量扫描）。
+pub fn spawn_scan(
+    folders: Vec<String>,
+    existing: HashMap<String, u64>,
+    tx: Sender<ScanMsg>,
+) {
     std::thread::spawn(move || {
         for folder in folders {
             let root = PathBuf::from(&folder);
@@ -55,19 +73,26 @@ pub fn spawn_scan(folders: Vec<String>, tx: Sender<ScanMsg>) {
             collect_audio_files(&root, &mut files);
             files.sort();
             for path in files {
+                let path_str = path.to_string_lossy().to_string();
+                let mtime = file_mtime(&path);
+                if existing.get(&path_str).copied() == Some(mtime) && mtime != 0 {
+                    let _ = tx.send(ScanMsg::Unchanged);
+                    continue;
+                }
                 let meta = probe_meta(&path);
                 let file_stem = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_else(|| "未知曲目".to_string());
-                let (title, artist, album, duration) = match meta {
+                let (title, artist, album, duration, year) = match meta {
                     Ok(m) => (
                         m.title.unwrap_or_else(|| file_stem.clone()),
                         m.artist.unwrap_or_default(),
                         m.album.unwrap_or_default(),
                         m.duration,
+                        m.year,
                     ),
-                    Err(_) => (file_stem, String::new(), String::new(), None),
+                    Err(_) => (file_stem, String::new(), String::new(), None, None),
                 };
                 let entry = LibraryEntry {
                     path: path.to_string_lossy().to_string(),
@@ -76,6 +101,11 @@ pub fn spawn_scan(folders: Vec<String>, tx: Sender<ScanMsg>) {
                     album,
                     duration,
                     folder: folder.clone(),
+                    mtime,
+                    year,
+                    rating: 0,
+                    play_count: 0,
+                    last_played: 0,
                 };
                 if tx.send(ScanMsg::Entry(entry)).is_err() {
                     return;

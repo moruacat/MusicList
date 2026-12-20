@@ -7,7 +7,7 @@ use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::{AddTarget, ConfirmAction, DragSource, MusicListApp, ToastKind};
 use crate::controller::PlaySource;
-use crate::model::{LibraryEntry, RepeatMode};
+use crate::model::{LibraryEntry, RepeatMode, SmartList};
 use egui::{
     pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Rect, RichText, Sense,
     Ui,
@@ -16,6 +16,7 @@ use egui::{
 #[derive(Clone, Debug)]
 enum LibAction {
     Play(String),
+    SetRating(String, u8),
     AddToQueue(String),
     RemoveEntry(String),
     Select(String),
@@ -241,6 +242,21 @@ fn library_row(
             ui.close_menu();
         }
         ui.separator();
+        ui.label("评分");
+        ui.horizontal(|ui| {
+            for star in 1..=5u8 {
+                let label = if star <= entry.rating { "★" } else { "☆" };
+                if ui.button(label).clicked() {
+                    actions.push(LibAction::SetRating(path.clone(), star));
+                    ui.close_menu();
+                }
+            }
+            if ui.button("清除").clicked() {
+                actions.push(LibAction::SetRating(path.clone(), 0));
+                ui.close_menu();
+            }
+        });
+        ui.separator();
         if ui.button("从音乐库移除").clicked() {
             actions.push(LibAction::RemoveEntry(path.clone()));
             ui.close_menu();
@@ -254,6 +270,23 @@ fn library_row(
 }
 
 impl MusicListApp {
+    /// 智能列表匹配（纯函数，便于测试）
+    pub fn smart_matches(smart: &SmartList, e: &LibraryEntry, now_secs: u64) -> bool {
+        match smart {
+            SmartList::All => true,
+            SmartList::RecentlyAdded { days } => {
+                now_secs.saturating_sub(e.mtime) <= (*days as u64) * 86400
+            }
+            SmartList::MostPlayed => e.play_count > 0,
+            SmartList::HighlyRated { min } => e.rating >= *min,
+            SmartList::Unrated => e.rating == 0,
+            SmartList::ByArtist(v) => e.artist.eq_ignore_ascii_case(v),
+            SmartList::ByAlbum(v) => e.album.eq_ignore_ascii_case(v),
+            SmartList::ByYear(y) => e.year == Some(*y),
+            SmartList::ByFolder(v) => e.folder == *v,
+        }
+    }
+
     pub fn ui_player_mode(&mut self, ui: &mut Ui) {
         let p = self.p;
         let avail_w = (ui.available_width() - 28.0).max(360.0);
@@ -578,6 +611,11 @@ impl MusicListApp {
         let mut lib_head: Vec<&'static str> = Vec::new();
 
         let selected_folder = self.selected_folder.clone();
+        let selected_smart = self.selected_smart.clone();
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         let search = self.search.trim().to_lowercase();
         let mut filtered: Vec<usize> = self
             .data
@@ -586,7 +624,11 @@ impl MusicListApp {
             .iter()
             .enumerate()
             .filter(|(_, e)| {
-                if let Some(folder) = &selected_folder {
+                if let Some(smart) = &selected_smart {
+                    if !Self::smart_matches(smart, e, now_secs) {
+                        return false;
+                    }
+                } else if let Some(folder) = &selected_folder {
                     if &e.folder != folder {
                         return false;
                     }
@@ -1033,6 +1075,12 @@ impl MusicListApp {
                     self.clear_selection();
                 }
                 LibAction::Play(path) => self.play_library_path(&path),
+                LibAction::SetRating(path, rating) => {
+                    if let Some(e) = self.data.player.library.iter_mut().find(|e| e.path == path) {
+                        e.rating = rating;
+                        self.mark_dirty();
+                    }
+                }
                 LibAction::AddToQueue(path) => {
                     if let Some(entry) = self
                         .data
@@ -1086,7 +1134,21 @@ impl MusicListApp {
         }
     }
 
+    /// 库曲目播放计数 +1 并记录最近播放时间
+    fn note_library_played(&mut self, path: &str) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        if let Some(e) = self.data.player.library.iter_mut().find(|e| e.path == path) {
+            e.play_count = e.play_count.saturating_add(1);
+            e.last_played = now;
+            self.mark_dirty();
+        }
+    }
+
     fn play_library_path(&mut self, path: &str) {
+        self.note_library_played(path);
         // 队列中已有相同路径则直接播放，否则加入队列后播放
         if let Some(idx) = self
             .data
@@ -1112,5 +1174,45 @@ impl MusicListApp {
         {
             self.add_library_to_queue(vec![entry], true);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(rating: u8, play_count: u32, mtime: u64) -> LibraryEntry {
+        LibraryEntry {
+            path: "a.mp3".into(),
+            title: "A".into(),
+            artist: "Artist".into(),
+            album: "Album".into(),
+            duration: None,
+            folder: "F".into(),
+            mtime,
+            year: Some(2020),
+            rating,
+            play_count,
+            last_played: 0,
+        }
+    }
+
+    #[test]
+    fn smart_list_matches() {
+        let e = entry(4, 3, 1000);
+        let now = 1000 + 3 * 86400;
+        assert!(MusicListApp::smart_matches(&SmartList::All, &e, now));
+        assert!(MusicListApp::smart_matches(&SmartList::RecentlyAdded { days: 7 }, &e, now));
+        assert!(!MusicListApp::smart_matches(&SmartList::RecentlyAdded { days: 1 }, &e, now));
+        assert!(MusicListApp::smart_matches(&SmartList::MostPlayed, &e, now));
+        assert!(MusicListApp::smart_matches(&SmartList::HighlyRated { min: 4 }, &e, now));
+        assert!(!MusicListApp::smart_matches(&SmartList::Unrated, &e, now));
+        assert!(MusicListApp::smart_matches(&SmartList::ByArtist("artist".into()), &e, now));
+        assert!(MusicListApp::smart_matches(&SmartList::ByAlbum("Album".into()), &e, now));
+        assert!(MusicListApp::smart_matches(&SmartList::ByYear(2020), &e, now));
+        assert!(MusicListApp::smart_matches(&SmartList::ByFolder("F".into()), &e, now));
+        let e2 = entry(0, 0, 1000);
+        assert!(MusicListApp::smart_matches(&SmartList::Unrated, &e2, now));
+        assert!(!MusicListApp::smart_matches(&SmartList::MostPlayed, &e2, now));
     }
 }

@@ -34,6 +34,8 @@ pub struct FileMeta {
     pub replay_gain_db: Option<f32>,
     /// ReplayGain 峰值（线性 0..1，用于峰值保护）
     pub replay_peak: Option<f32>,
+    /// 年份（从 Year/Date 标签解析）
+    pub year: Option<u32>,
 }
 
 /// 解析 ReplayGain 标签值：字符串如 "-6.3 dB" / "0.985"，或数值标签
@@ -109,6 +111,7 @@ pub fn probe_meta(path: &Path) -> Result<FileMeta, String> {
     let mut rg_track: Option<f32> = None;
     let mut rg_album: Option<f32> = None;
     let mut rg_peak: Option<f32> = None;
+    let mut year: Option<u32> = None;
     if let Some(rev) = format.metadata().current() {
         for tag in rev.tags() {
             // ReplayGain 数值标签先处理（可能以字符串或数值形式保存）
@@ -138,6 +141,9 @@ pub fn probe_meta(path: &Path) -> Result<FileMeta, String> {
                 Some(StandardTagKey::TrackTitle) if title.is_none() => title = Some(text),
                 Some(StandardTagKey::Artist) if artist.is_none() => artist = Some(text),
                 Some(StandardTagKey::Album) if album.is_none() => album = Some(text),
+                Some(StandardTagKey::Date) | Some(StandardTagKey::OriginalDate) | Some(StandardTagKey::EncodingDate) if year.is_none() => {
+                    year = text.chars().take(4).collect::<String>().parse::<u32>().ok();
+                }
                 _ => {}
             }
         }
@@ -147,6 +153,7 @@ pub fn probe_meta(path: &Path) -> Result<FileMeta, String> {
         title: title.filter(|s| !s.is_empty()),
         artist: artist.filter(|s| !s.is_empty()),
         album: album.filter(|s| !s.is_empty()),
+        year,
         replay_gain_db: rg_track.or(rg_album),
         replay_peak: rg_peak.filter(|p| *p > 0.0),
     })

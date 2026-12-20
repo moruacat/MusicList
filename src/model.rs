@@ -970,6 +970,35 @@ pub struct LibraryEntry {
     /// 所属音乐库文件夹（扫描时的根目录）
     #[serde(default)]
     pub folder: String,
+    /// 文件修改时间（Unix 秒，用于增量扫描）
+    #[serde(default)]
+    pub mtime: u64,
+    /// 年份（从元数据解析）
+    #[serde(default)]
+    pub year: Option<u32>,
+    /// 评分 0-5（手动设置）
+    #[serde(default)]
+    pub rating: u8,
+    /// 播放次数
+    #[serde(default)]
+    pub play_count: u32,
+    /// 最近播放时间（Unix 秒）
+    #[serde(default)]
+    pub last_played: u64,
+}
+
+/// 音乐库智能列表（P2-M8）
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SmartList {
+    All,
+    RecentlyAdded { days: u32 },
+    MostPlayed,
+    HighlyRated { min: u8 },
+    Unrated,
+    ByArtist(String),
+    ByAlbum(String),
+    ByYear(u32),
+    ByFolder(String),
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

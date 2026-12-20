@@ -3,7 +3,7 @@
 use crate::app::theme::Palette;
 use crate::app::widgets::*;
 use crate::app::{ConfirmAction, DialogAction, MusicListApp};
-use crate::model::AppMode;
+use crate::model::{AppMode, SmartList};
 use egui::{Align, Color32, CornerRadius, Frame, Layout, RichText, Sense, Stroke, Ui};
 use std::path::Path;
 
@@ -21,6 +21,7 @@ enum SideAction {
     NewProject,
     OpenProject,
     SelectFolder(Option<String>),
+    SelectSmart(SmartList),
     AddFolder,
     Rescan,
     RemoveFolder(String),
@@ -257,6 +258,12 @@ impl MusicListApp {
             }
             SideAction::SelectFolder(f) => {
                 self.selected_folder = f;
+                self.selected_smart = None;
+                self.library_selected = None;
+            }
+            SideAction::SelectSmart(smart) => {
+                self.selected_smart = Some(smart);
+                self.selected_folder = None;
                 self.library_selected = None;
             }
             SideAction::AddFolder => self.add_library_folder(),
@@ -644,6 +651,44 @@ impl MusicListApp {
                 if resp.clicked() {
                     actions.push(SideAction::SelectFolder(None));
                 }
+                // 智能列表（预置视图）
+                ui.add_space(6.0);
+                ui.label(RichText::new("智能列表").size(11.0).color(p.text_tertiary));
+                ui.add_space(2.0);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let smart_items: Vec<(SmartList, String, usize)> = vec![
+                    (SmartList::RecentlyAdded { days: 7 }, "最近添加（7天）".into(),
+                     self.data.player.library.iter().filter(|e| now.saturating_sub(e.mtime) <= 7 * 86400).count()),
+                    (SmartList::MostPlayed, "最常播放".into(),
+                     self.data.player.library.iter().filter(|e| e.play_count > 0).count()),
+                    (SmartList::HighlyRated { min: 4 }, "高评分（4★+）".into(),
+                     self.data.player.library.iter().filter(|e| e.rating >= 4).count()),
+                    (SmartList::Unrated, "未评分".into(),
+                     self.data.player.library.iter().filter(|e| e.rating == 0).count()),
+                ];
+                for (smart, label, count) in smart_items {
+                    let selected = self.selected_smart.as_ref() == Some(&smart);
+                    let (sresp, _) = row_frame(
+                        ui, &p, egui::Id::new(("smart", label.clone())), selected,
+                        p.selection, p.accent, 30.0, 0.0, |ui| {
+                            ui.add_space(20.0);
+                            ui.add(egui::Label::new(
+                                RichText::new(&label).size(12.0).color(if selected { p.text } else { p.text_secondary })
+                            ).truncate());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add_space(10.0);
+                                ui.label(RichText::new(count.to_string()).size(11.0).color(p.text_tertiary));
+                            });
+                        },
+                    );
+                    if sresp.clicked() {
+                        actions.push(SideAction::SelectSmart(smart));
+                    }
+                }
+                ui.add_space(6.0);
                 for folder in &folders {
                     let name = folder_display_name(folder);
                     let count = self
