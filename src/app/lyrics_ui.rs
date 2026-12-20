@@ -4,7 +4,7 @@
 //! - 绘制方法由 App 调用，回调式拿播放位置与执行打点，避免持有 App 借用。
 
 use crate::app::lyrics;
-use crate::app::widgets::{btn, btn_primary, btn_small, hline};
+use crate::app::widgets::{btn, btn_primary, btn_small, fmt_time, hline};
 use crate::app::theme::Palette;
 use crate::app::i18n::tr;
 use crate::model::LyricLine;
@@ -177,6 +177,10 @@ impl LyricEditorState {
             line.char_times.resize(n, line.time);
         }
         line.char_times[self.char_cursor] = pos_sec.max(0.0);
+        // 给第一个字打点即确定本句开始时间，让播放高亮与打点一致
+        if self.char_cursor == 0 {
+            line.time = pos_sec.max(0.0);
+        }
         self.char_cursor += 1;
         if self.char_cursor >= n && self.selected + 1 < self.lines.len() {
             self.selected += 1;
@@ -198,14 +202,6 @@ impl LyricEditorState {
         }
     }
 
-    /// 整句按字数均分预填
-    pub fn even_split_current(&mut self) {
-        self.sync_text();
-        let next = self.lines.get(self.selected + 1).map(|l| l.time);
-        if let Some(line) = self.lines.get_mut(self.selected) {
-            line.even_split(next);
-        }
-    }
 }
 
 /// 歌词条状态：当前行 / 下一行索引（由 App 每帧计算后传入绘制）
@@ -446,34 +442,23 @@ pub fn ui_lyrics_editor(
         if btn_small(ui, play_label, p).clicked() {
             action = EditorAction::PlayPause;
         }
-        if btn_small(ui, "⟲ 行首", p)
-            .on_hover_text("播放头跳到选中行的时间")
+        if btn_small(ui, "↺ 重打本句", p)
+            .on_hover_text("回到本句开头，重新打这一句的节奏")
             .clicked()
         {
             action = EditorAction::JumpLineStart;
         }
-        if btn_small(ui, "◎ 字时间", p)
-            .on_hover_text("播放头跳到当前字的打点时间（未打点则跳行首）")
-            .clicked()
-        {
-            action = EditorAction::JumpCharTime;
-        }
         ui.label(
-            RichText::new(format!("{pos_sec:.2}s"))
+            RichText::new(format!("{} / {}", fmt_time(pos_sec),
+                st.duration.map(fmt_time).unwrap_or_else(|| "--:--".into())))
                 .size(12.0)
                 .monospace()
                 .color(p.accent),
         );
-        if btn_small(ui, "整句均分", p)
-            .on_hover_text("按字数把本行时间均分到每个字，便于再微调")
-            .clicked()
-        {
-            st.even_split_current();
-        }
     });
     ui.add_space(3.0);
     ui.label(
-        RichText::new("先播放歌曲，点字选目标 → 跟着唱逐字敲空格 · 绿色=已打点，灰色=未打点 · ←→ 移字 · 退格撤销 · ↑↓ 切句")
+        RichText::new("先播放歌曲，点字选目标 → 跟着唱逐字敲空格 · 绿色=已打点，灰色=未打点 · 退格撤销 · ↑↓ 切句")
             .size(10.5)
             .color(p.text_tertiary),
     );
@@ -494,17 +479,17 @@ pub fn ui_lyrics_editor(
                 let line = &st.lines[i];
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    // 行时间（点击跳到行首）
-                    let time_resp = ui.add(
+                    // 行号（点击整行选中，跳到该行开头方便重打）
+                    let idx_resp = ui.add(
                         egui::Label::new(
-                            RichText::new(format!("{:05.2}", line.time))
+                            RichText::new(format!("{:02}", i + 1))
                                 .size(10.5)
                                 .monospace()
                                 .color(if selected { p.accent } else { p.text_tertiary }),
                         )
                         .sense(egui::Sense::click()),
                     );
-                    if time_resp.clicked() {
+                    if idx_resp.clicked() {
                         st.selected = i;
                         st.char_cursor = 0;
                         action = EditorAction::JumpLineStart;
