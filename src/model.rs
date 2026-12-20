@@ -1345,6 +1345,12 @@ pub struct AppSettings {
     /// 设置中心上次打开的分类（P3-M11）
     #[serde(default)]
     pub settings_last_category: u8,
+    /// 是否启用界面过渡动画（P3-M12）
+    #[serde(default = "default_true")]
+    pub animation_enabled: bool,
+    /// 减少动态效果（无障碍/低性能模式；开启后动画立即完成）
+    #[serde(default)]
+    pub reduced_motion: bool,
 }
 
 /// vMix GT 字幕推送配置
@@ -1509,6 +1515,8 @@ impl Default for AppSettings {
             lyrics_karaoke: true,
             vmix: VmixConfig::default(),
             settings_last_category: 0,
+            animation_enabled: true,
+            reduced_motion: false,
         }
     }
 }

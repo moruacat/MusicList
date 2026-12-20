@@ -31,6 +31,18 @@
   - 验证：75 项测试全过、`cargo build` 无警告；真机截图核对外观/音频分类切换与搜索「vmix」跨分类定位（左侧仅远程与字幕、右侧只显相关设置）。
   - 待续（M11 第二批）：字体清晰度优化（msyh.ttc index 1 + msyhbd 粗体、整数字号、高 DPI 验证）、每页「重置本页」、窄窗口导航折叠。
 
+- **进展（v0.5 第三十一批 / P3-M11 第二批：字体清晰度、重置本页、窄窗口折叠）**：
+  - 字体：`setup_fonts` 主字体改 `msyh.ttc` index 1（Microsoft YaHei UI），新增 `cjk-bold` 字族（`msyhbd.ttc` 真粗体），`theme::bold_font/bold_label` 供标题用；TextStyle 字号改整数（Body 14 / Button 13 / Small 11 / Mono 12），避免 125%/150% 缩放下小数号发虚。
+  - 重置本页：每分类底部「重置「X」本页设置」按钮，二次确认后按分类把相关字段恢复默认（外观/音频/播放/闪避/远程/数据/快捷键），并同步音量/闪避/限幅到引擎。
+  - 窄窗口折叠：设置窗口内容宽 < 640px 时左侧导航折叠为 52px 图标条（展开按钮 + 分类首字 + tooltip 全名），`MUSICLIST_MIN_SIZE` 钩子可覆盖最小窗口尺寸以回归验证。
+  - 验证：75 项测试全过、build 无警告；真机截图确认字体更清晰、真粗体标题、重置按钮、窄窗口折叠条。
+
+- **进展（v0.5 第三十二批 / P3-M12：动画基础与减少动态效果）**：
+  - 新增 `app/animation.rs`：统一 helper `motion_allowed` / `anim_bool` / `anim_value` / `alpha_at`，基于 egui `animate_bool_with_time` / `animate_value_with_time`（状态 id 避免每帧重置）；`animation_enabled=false` 或 `reduced_motion=true` 时立即完成。
+  - `AppSettings.animation_enabled`（默认 true）/ `reduced_motion`（默认 false）；设置页外观分类加两个开关，纳入外观「重置本页」。
+  - 动画覆盖（分批落地的第一批）：Toast 淡入 + 轻微下滑（每个 toast 唯一动画 id）、歌词条淡入；均用 `ui.set_opacity` 不影响布局尺寸，避免抖动。
+  - 验证：77 项测试全过（新增 2 项动画 helper 测试）；真机截图确认外观分类动画开关与重置按钮。
+
 ### 设计原则
 1. **先专业骨架，后功能堆叠**：撤销、键盘、计量、恢复优先于更多按钮。
 2. **破坏性操作优先可撤销，而非弹窗确认**；仅退出/覆盖不可逆场景保留确认。

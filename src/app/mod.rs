@@ -1,5 +1,6 @@
 pub mod home;
 pub mod i18n;
+pub mod animation;
 pub mod lyrics;
 pub mod lyrics_ui;
 pub mod vmix;
@@ -258,6 +259,8 @@ pub struct MusicListApp {
     pub settings_search: String,
     /// 设置中心是否聚焦搜索框
     pub settings_search_focus: bool,
+    /// 设置中心窄窗口导航是否临时展开
+    pub settings_nav_expanded: bool,
     // 项目模式选择
     pub selected_project: Option<u64>,
     pub selected_program: Option<u64>,
@@ -539,6 +542,7 @@ impl MusicListApp {
             show_settings: false,
             settings_search: String::new(),
             settings_search_focus: false,
+            settings_nav_expanded: false,
             selected_project,
             selected_program,
             selected_item: None,
@@ -5478,11 +5482,23 @@ impl MusicListApp {
             return;
         }
         let p = self.p;
+        // Toast 淡入 + 轻微下滑（P3-M12）；每个 toast 用唯一 id 保证每次都从 0 开始
+        let anim_id = format!("toast_{toast:?}");
+        let appear = animation::anim_bool(
+            ctx,
+            self.data.settings.animation_enabled,
+            self.data.settings.reduced_motion,
+            &anim_id,
+            true,
+            0.18,
+        );
+        let y_offset = 56.0 - 10.0 * animation::alpha_at(appear);
         egui::Area::new(egui::Id::new("musiclist-toast"))
-            .anchor(Align2::RIGHT_TOP, [-16.0, 56.0])
+            .anchor(Align2::RIGHT_TOP, [-16.0, y_offset])
             .order(egui::Order::Foreground)
             .interactable(false)
             .show(ctx, |ui| {
+                ui.set_opacity(animation::alpha_at(appear));
                 Frame::new()
                     .fill(p.card_bg)
                     .stroke(Stroke::new(1.0_f32, p.border))
@@ -8247,6 +8263,16 @@ impl App for MusicListApp {
                 .exact_height(34.0)
                 .frame(Frame::new().fill(p.card_bg))
                 .show(ctx, |ui| {
+                    // 歌词条淡入（P3-M12）
+                    let appear = animation::anim_bool(
+                        ctx,
+                        self.data.settings.animation_enabled,
+                        self.data.settings.reduced_motion,
+                        "lyrics_bar_show",
+                        true,
+                        0.2,
+                    );
+                    ui.set_opacity(animation::alpha_at(appear));
                     lyrics_ui::ui_lyrics_bar(ui, &p, &lines, state, pos, offset, karaoke, visible)
                 });
             let (t, e) = resp.inner;

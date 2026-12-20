@@ -3,6 +3,27 @@
 use crate::model::ThemeMode;
 use egui::{Color32, Context, CornerRadius, FontFamily, FontId, Stroke, TextStyle, Visuals};
 
+/// 真正粗体字族的 FontId（P3-M11）：用于大标题/强调，普通 strong() 只改颜色不算真粗体。
+/// 若平台未加载 msyhbd，egui 会回退到 Proportional 字体，不会出错。
+pub fn bold_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("cjk-bold".into()))
+}
+
+/// 用真正粗体字族绘制一行文字标签（返回 Response）
+pub fn bold_label(ui: &mut egui::Ui, text: impl Into<String>, size: f32, color: Color32) -> egui::Response {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &text.into(),
+        0.0,
+        egui::TextFormat {
+            font_id: bold_font(size),
+            color,
+            ..Default::default()
+        },
+    );
+    ui.add(egui::Label::new(job))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub dark: bool,
@@ -163,12 +184,13 @@ pub fn apply(ctx: &Context, mode: ThemeMode) -> Palette {
     style.spacing.scroll.bar_inner_margin = 4.0;
     style.spacing.menu_margin = egui::Margin::same(6);
     style.spacing.window_margin = egui::Margin::same(12);
+    // P3-M11：字号用整数（13.5/11.5 这类小数在 125%/150% 缩放下会落在非整数物理像素上发虚）
     style.text_styles = [
         (TextStyle::Heading, FontId::new(19.0, FontFamily::Proportional)),
-        (TextStyle::Body, FontId::new(13.5, FontFamily::Proportional)),
-        (TextStyle::Button, FontId::new(13.5, FontFamily::Proportional)),
-        (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
-        (TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace)),
+        (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
+        (TextStyle::Button, FontId::new(13.0, FontFamily::Proportional)),
+        (TextStyle::Small, FontId::new(11.0, FontFamily::Proportional)),
+        (TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace)),
     ]
     .into();
     ctx.set_style(style);

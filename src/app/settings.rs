@@ -85,6 +85,67 @@ impl MusicListApp {
         }
     }
 
+    /// 重置某个分类的设置项为默认值（P3-M11「重置本页」）
+    fn reset_settings_category(&mut self, cat: u8) {
+        let d = crate::model::AppSettings::default();
+        let s = &mut self.data.settings;
+        match cat {
+            0 => {
+                s.theme = d.theme;
+                s.language = d.language;
+                s.animation_enabled = d.animation_enabled;
+                s.reduced_motion = d.reduced_motion;
+            }
+            1 => {
+                s.audio_device = d.audio_device;
+                s.master_volume = d.master_volume;
+                s.music_volume = d.music_volume;
+                s.sfx_volume = d.sfx_volume;
+                s.auto_limit = d.auto_limit;
+                s.limit_threshold_db = d.limit_threshold_db;
+                s.limiter_attack_ms = d.limiter_attack_ms;
+                s.limiter_release_ms = d.limiter_release_ms;
+                s.meter_peak_hold_ms = d.meter_peak_hold_ms;
+                s.replay_gain_enabled = d.replay_gain_enabled;
+            }
+            2 => {
+                s.player_shuffle = d.player_shuffle;
+                s.player_crossfade_sec = d.player_crossfade_sec;
+                s.player_repeat = d.player_repeat;
+            }
+            3 => {
+                s.auto_duck = d.auto_duck;
+                s.duck_amount = d.duck_amount;
+                s.duck_mode = d.duck_mode;
+                s.duck_threshold_db = d.duck_threshold_db;
+                s.duck_attack_ms = d.duck_attack_ms;
+                s.duck_release_ms = d.duck_release_ms;
+                s.duck_hold_ms = d.duck_hold_ms;
+                s.duck_sidechain = d.duck_sidechain;
+            }
+            4 => {
+                s.osc_enabled = d.osc_enabled;
+                s.osc_port = d.osc_port;
+                s.osc_send_host = d.osc_send_host;
+                s.osc_send_port = d.osc_send_port;
+                s.midi_enabled = d.midi_enabled;
+                s.midi_device = d.midi_device;
+                s.vmix = d.vmix;
+            }
+            5 => {
+                s.auto_save = d.auto_save;
+                s.queue_hidden_cols = d.queue_hidden_cols;
+                s.lib_hidden_cols = d.lib_hidden_cols;
+            }
+            6 => { s.hotkeys = d.hotkeys; s.sfx_keys_enabled = d.sfx_keys_enabled; }
+            _ => {}
+        }
+        self.mark_dirty();
+        self.sync_volumes();
+        self.sync_duck();
+        self.sync_limiter();
+    }
+
     pub fn ui_settings(&mut self, ctx: &egui::Context) {
         let mut open = self.show_settings;
         let mut new_theme: Option<ThemeMode> = None;
@@ -103,6 +164,7 @@ impl MusicListApp {
         let mut osc_changed = false;
         let mut midi_changed = false;
         let mut preview_duck = false;
+        let mut reset_confirm = false;
         let mut pick_device: Option<Option<String>> = None;
         let mut new_recording: Option<HotkeyTarget> = None;
         let recording = self.recording.clone();
@@ -119,27 +181,38 @@ impl MusicListApp {
             .collapsible(false)
             .resizable(true)
             .default_size([win_w, win_h])
-            .min_size([640.0, 480.0])
+            .min_size([480.0, 400.0])
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 // 全页设置中心：左侧分类导航 + 右侧内容区
-                let nav_w = 190.0;
+                // 窄窗口（< 640px）导航折叠为图标条，点击可临时展开
+                let content_w = ui.available_width();
+                let collapsed = content_w < 640.0 && !self.settings_nav_expanded;
+                let nav_w = if collapsed { 52.0 } else { 190.0 };
                 ui.horizontal_top(|ui| {
                     // ===== 左侧分类导航 =====
                     ui.vertical(|ui| {
                             ui.set_max_width(nav_w);
-                            ui.label(RichText::new(tr("设置")).size(17.0).strong().color(p.text));
-                            ui.add_space(8.0);
-                            // 搜索框
-                            let search_resp = ui.add(
-                                egui::TextEdit::singleline(&mut self.settings_search)
-                                    .desired_width(nav_w - 10.0)
-                                    .hint_text(format!("{} 设置…", tr("搜索"))),
-                            );
-                            if search_resp.clicked() {
-                                self.settings_search_focus = true;
+                            if collapsed {
+                                // 折叠图标条：展开按钮 + 分类首字（tooltip 全名）
+                                if crate::app::widgets::icon_button(ui, crate::app::widgets::Icon::ChevronRight, 26.0, &p, false, "展开设置导航").clicked() {
+                                    self.settings_nav_expanded = true;
+                                }
+                                ui.add_space(8.0);
+                            } else {
+                                crate::app::theme::bold_label(ui, tr("设置"), 17.0, p.text);
+                                ui.add_space(8.0);
+                                // 搜索框
+                                let search_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut self.settings_search)
+                                        .desired_width(nav_w - 10.0)
+                                        .hint_text(format!("{} 设置…", tr("搜索"))),
+                                );
+                                if search_resp.clicked() {
+                                    self.settings_search_focus = true;
+                                }
+                                ui.add_space(8.0);
                             }
-                            ui.add_space(8.0);
                             // 分类列表
                             let q = self.settings_search.trim().to_lowercase();
                             let cur = self.data.settings.settings_last_category;
@@ -164,14 +237,21 @@ impl MusicListApp {
                                 } else if resp.hovered() {
                                     ui.painter().rect_filled(rect, egui::CornerRadius::same(6), p.hover);
                                 }
+                                // 折叠时只显示首字，全名放 tooltip
+                                let shown = if collapsed {
+                                    name.chars().next().map(|c| c.to_string()).unwrap_or_default()
+                                } else {
+                                    (*name).to_string()
+                                };
                                 ui.painter().text(
-                                    rect.left_center() + vec2(12.0, 0.0),
-                                    Align2::LEFT_CENTER,
-                                    *name,
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    shown,
                                     FontId::proportional(13.0),
                                     if selected { p.accent } else { p.text_secondary },
                                 );
-                                if resp.clicked() {
+                                let tip = resp.on_hover_text(*name);
+                                if tip.clicked() {
                                     self.data.settings.settings_last_category = i as u8;
                                     self.settings_search.clear();
                                     self.mark_dirty();
@@ -226,6 +306,18 @@ impl MusicListApp {
                             Ok(n) => self.show_toast(ToastKind::Success, format!("已加载 {n} 条翻译")),
                             Err(e) => self.show_toast(ToastKind::Error, format!("重载失败：{e}")),
                         }
+                    }
+                });
+                ui.add_space(6.0);
+                // 过渡动画（P3-M12）
+                setting_row(ui, &p, "过渡动画", |ui| {
+                    if toggle(ui, &mut self.data.settings.animation_enabled, "启用界面过渡动画", &p).changed() {
+                        self.mark_dirty();
+                    }
+                });
+                setting_row(ui, &p, "减少动态效果", |ui| {
+                    if toggle(ui, &mut self.data.settings.reduced_motion, "无障碍/低性能：动画立即完成", &p).changed() {
+                        self.mark_dirty();
                     }
                 });
                 ui.add_space(12.0);
@@ -1075,8 +1167,31 @@ impl MusicListApp {
                         });
                     }
                 }
+                scroll_bottom_pad(ui);
+                } // 快捷键段
+
+                // 每页底部：重置本页（二次确认）+ 版本信息
                 ui.add_space(12.0);
                 hline(ui, &p);
+                ui.add_space(8.0);
+                let cat = self.data.settings.settings_last_category;
+                let cat_name = SETTINGS_CATEGORIES[cat as usize].0;
+                ui.horizontal(|ui| {
+                    if !reset_confirm {
+                        if btn_small(ui, &format!("重置「{cat_name}」本页设置"), &p).clicked() {
+                            reset_confirm = true;
+                        }
+                    } else {
+                        ui.label(RichText::new("确定恢复本页默认？").size(11.5).color(p.warning));
+                        if btn_small(ui, "确认重置", &p).clicked() {
+                            self.reset_settings_category(cat);
+                            reset_confirm = false;
+                        }
+                        if btn_small(ui, "取消", &p).clicked() {
+                            reset_confirm = false;
+                        }
+                    }
+                });
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new("MusicList v0.5.0 · 音乐节目排歌软件 · Rust + egui")
@@ -1084,7 +1199,6 @@ impl MusicListApp {
                         .color(p.text_tertiary),
                 );
                 scroll_bottom_pad(ui);
-                } // 快捷键段
                     }); // scroll.show
                     }); // 右侧内容区 vertical
                 }); // horizontal_top
