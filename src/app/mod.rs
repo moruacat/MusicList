@@ -4484,22 +4484,19 @@ impl MusicListApp {
                 let focused = i.focused;
                 let mut digits: Vec<char> = Vec::new();
                 // Shift+数字 输入序号（Ctrl/Alt 同时按下时视为普通组合键，不输入）
+                // 关键：egui 的 key_pressed 用的是「逻辑键」，Shift+1 时逻辑键变成 '!'，
+                // 检测不到 Num1。这里改扫 events 的 physical_key（物理位置，忽略键盘映射），
+                // 这样 Shift+主键盘数字、Shift+小键盘数字都能识别。
                 if shift && !ctrl && !alt {
-                    let keys = [
-                        (egui::Key::Num0, '0'),
-                        (egui::Key::Num1, '1'),
-                        (egui::Key::Num2, '2'),
-                        (egui::Key::Num3, '3'),
-                        (egui::Key::Num4, '4'),
-                        (egui::Key::Num5, '5'),
-                        (egui::Key::Num6, '6'),
-                        (egui::Key::Num7, '7'),
-                        (egui::Key::Num8, '8'),
-                        (egui::Key::Num9, '9'),
-                    ];
-                    for (k, ch) in keys {
-                        if i.key_pressed(k) {
-                            digits.push(ch);
+                    for ev in &i.events {
+                        if let egui::Event::Key {
+                            key, physical_key,
+                            pressed: true, repeat: false, ..
+                        } = ev {
+                            // 优先物理键，回退逻辑键（部分平台 physical_key 为 None）
+                            if let Some(ch) = key_to_digit(physical_key.unwrap_or(*key)) {
+                                digits.push(ch);
+                            }
                         }
                     }
                 }
@@ -7564,6 +7561,25 @@ impl MusicListApp {
     }
 }
 
+/// 把 egui 的按键转成数字字符（主键盘与小键盘的 Num0..Num9 都映射到同一枚举）。
+/// 用于 Shift+数字快速序号：egui 的 `key_pressed` 读逻辑键，Shift+1 会变成 '!'，
+/// 必须读 Event::Key 的 physical_key 才能识别物理数字键。
+fn key_to_digit(key: egui::Key) -> Option<char> {
+    match key {
+        egui::Key::Num0 => Some('0'),
+        egui::Key::Num1 => Some('1'),
+        egui::Key::Num2 => Some('2'),
+        egui::Key::Num3 => Some('3'),
+        egui::Key::Num4 => Some('4'),
+        egui::Key::Num5 => Some('5'),
+        egui::Key::Num6 => Some('6'),
+        egui::Key::Num7 => Some('7'),
+        egui::Key::Num8 => Some('8'),
+        egui::Key::Num9 => Some('9'),
+        _ => None,
+    }
+}
+
 fn list_insert_index(rows: &[(u64, Rect)], pos: egui::Pos2) -> usize {
     for (i, (_id, rect)) in rows.iter().enumerate() {
         if pos.y < rect.center().y {
@@ -8466,6 +8482,22 @@ fn find_missing_candidates(roots: &[PathBuf], targets: &[(u64, String)]) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_to_digit_maps_all_digits() {
+        let pairs = [
+            (egui::Key::Num0, '0'), (egui::Key::Num1, '1'), (egui::Key::Num2, '2'),
+            (egui::Key::Num3, '3'), (egui::Key::Num4, '4'), (egui::Key::Num5, '5'),
+            (egui::Key::Num6, '6'), (egui::Key::Num7, '7'), (egui::Key::Num8, '8'),
+            (egui::Key::Num9, '9'),
+        ];
+        for (k, ch) in pairs {
+            assert_eq!(key_to_digit(k), Some(ch));
+        }
+        // Shift+1 时逻辑键是 '!'，但物理键是 Num1 —— 关键就是不能靠逻辑键
+        assert_eq!(key_to_digit(egui::Key::Exclamationmark), None);
+        assert_eq!(key_to_digit(egui::Key::A), None);
+    }
 
     #[test]
     fn missing_candidates_match_case_insensitive() {
