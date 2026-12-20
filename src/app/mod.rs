@@ -773,9 +773,18 @@ impl MusicListApp {
                 self.open_wave_editor(id);
             }
         }
-        if let Ok(id) = std::env::var("MUSICLIST_SHOW_LYRICS") {
-            if let Ok(id) = id.parse::<u64>() {
+        if let Ok(v) = std::env::var("MUSICLIST_SHOW_LYRICS") {
+            // 支持 "id" 或 "id:rhythm"（后者直接进入打节奏阶段，便于截图/回归）
+            let mut parts = v.split(':');
+            let id_ok = parts.next().and_then(|s| s.parse::<u64>().ok());
+            let rhythm = parts.next() == Some("rhythm");
+            if let Some(id) = id_ok {
                 self.open_lyric_editor(id);
+                if rhythm {
+                    if let Some(st) = self.lyric_editor.as_mut() {
+                        st.to_rhythm();
+                    }
+                }
             }
         }
         if let Ok(v) = std::env::var("MUSICLIST_WAVE_VIEW") {
@@ -2965,6 +2974,10 @@ impl MusicListApp {
     pub fn save_lyric_editor(&mut self) {
         let Some(st) = self.lyric_editor.take() else { return };
         let mut st = st;
+        // 在编写阶段直接保存时，先把文本落成行（保留行时间），避免存旧歌词
+        if st.phase == lyrics_ui::LyricPhase::Write {
+            st.to_rhythm();
+        }
         st.validate();
         if !st.validation.is_empty() {
             // 校验不通过则保留编辑器，提示用户
@@ -2986,6 +2999,10 @@ impl MusicListApp {
         let Some(st) = self.lyric_editor.as_mut() else {
             return false;
         };
+        // 编写阶段不拦截按键（文本框正常输入），只有打节奏阶段消费打点键
+        if st.phase != lyrics_ui::LyricPhase::Rhythm {
+            return false;
+        }
         // 输入框聚焦时不拦截
         if ctx.memory(|m| m.focused().is_some()) {
             return false;
@@ -3183,13 +3200,10 @@ impl MusicListApp {
             match Self::load_lyrics_from_path(&path) {
                 Ok(loaded) => {
                     if let Some(st) = self.lyric_editor.as_mut() {
-                        st.lines = loaded.clone();
-                        st.text_buf = loaded.iter().map(|l| l.text.clone()).collect();
-                        st.selected = 0;
-                        st.char_cursor = 0;
+                        st.set_lines(loaded.clone());
                         st.source_path = path.to_string_lossy().to_string();
                     }
-                    self.show_toast(ToastKind::Success, format!("已查找并载入 {} 行歌词", loaded.len()));
+                    self.show_toast(ToastKind::Success, format!("已查找并载入 {} 行歌词，点「下一步：打节奏」开始打点", loaded.len()));
                 }
                 Err(e) => self.show_toast(ToastKind::Error, format!("歌词加载失败：{e}")),
             }
@@ -3206,13 +3220,10 @@ impl MusicListApp {
         match Self::load_lyrics_from_path(&path) {
             Ok(loaded) => {
                 if let Some(st) = self.lyric_editor.as_mut() {
-                    st.lines = loaded.clone();
-                    st.text_buf = loaded.iter().map(|l| l.text.clone()).collect();
-                    st.selected = 0;
-                    st.char_cursor = 0;
+                    st.set_lines(loaded.clone());
                     st.source_path = path.to_string_lossy().to_string();
                 }
-                self.show_toast(ToastKind::Success, format!("已导入 {} 行歌词", loaded.len()));
+                self.show_toast(ToastKind::Success, format!("已导入 {} 行歌词，点「下一步：打节奏」开始打点", loaded.len()));
             }
             Err(e) => self.show_toast(ToastKind::Error, format!("歌词导入失败：{e}")),
         }

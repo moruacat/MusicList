@@ -10,6 +10,15 @@ use crate::app::i18n::tr;
 use crate::model::LyricLine;
 use egui::{Align, Align2, Color32, CornerRadius, FontId, Layout, RichText, Ui};
 
+/// 编辑器阶段（酷狗式：先编写歌词，再打节奏）
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LyricPhase {
+    /// ① 编写歌词：整首歌词文本编辑，不涉及打点
+    Write,
+    /// ② 打节奏：歌词只读，逐字敲空格打点
+    Rhythm,
+}
+
 /// 歌词编辑器会话状态
 #[derive(Clone, Debug)]
 pub struct LyricEditorState {
@@ -17,7 +26,11 @@ pub struct LyricEditorState {
     pub track_id: u64,
     /// 曲目标题（打开时快照）
     pub title: String,
-    /// 编辑中的歌词行
+    /// 当前阶段
+    pub phase: LyricPhase,
+    /// 编写阶段的整首歌词文本（每行一句）
+    pub text_all: String,
+    /// 编辑中的歌词行（打节奏阶段使用）
     pub lines: Vec<LyricLine>,
     /// 当前选中行
     pub selected: usize,
@@ -38,9 +51,12 @@ pub struct LyricEditorState {
 impl LyricEditorState {
     pub fn new(track_id: u64, title: String, lines: Vec<LyricLine>, source_path: String) -> Self {
         let text_buf = lines.iter().map(|l| l.text.clone()).collect();
+        let text_all = lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n");
         Self {
             track_id,
             title,
+            phase: LyricPhase::Write,
+            text_all,
             lines,
             selected: 0,
             char_cursor: 0,
@@ -50,6 +66,61 @@ impl LyricEditorState {
             duration: None,
             source_path,
         }
+    }
+
+    /// 一次性设置歌词（导入/自动查找时调用，同步两阶段数据）
+    pub fn set_lines(&mut self, lines: Vec<LyricLine>) {
+        self.text_all = lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n");
+        self.text_buf = lines.iter().map(|l| l.text.clone()).collect();
+        self.lines = lines;
+        self.selected = 0;
+        self.char_cursor = 0;
+        self.validation.clear();
+        self.unpainted.clear();
+    }
+
+    /// ① 编写 → ② 打节奏：按 text_all 重建行，尽量保留每行时间与打点。
+    /// 文本未变的行完整保留；文本变了的行保留行时间但清空逐字打点；新增行估算时间。
+    pub fn to_rhythm(&mut self) {
+        let raw = self.text_all.clone();
+        let new_texts: Vec<String> = raw
+            .lines()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let old = self.lines.clone();
+        let mut prev_time = 0.0;
+        let mut built: Vec<LyricLine> = Vec::with_capacity(new_texts.len());
+        for (i, text) in new_texts.iter().enumerate() {
+            let line = if let Some(o) = old.get(i) {
+                if o.text == *text {
+                    o.clone()
+                } else {
+                    LyricLine { time: o.time, text: text.clone(), char_times: Vec::new() }
+                }
+            } else {
+                let t = if i == 0 { 0.0 } else { prev_time + 2.0 };
+                LyricLine::new(t, text.clone())
+            };
+            prev_time = line.time;
+            built.push(line);
+        }
+        self.lines = built;
+        self.text_buf = self.lines.iter().map(|l| l.text.clone()).collect();
+        self.selected = 0;
+        self.char_cursor = 0;
+        self.validation.clear();
+        self.unpainted.clear();
+        self.phase = LyricPhase::Rhythm;
+    }
+
+    /// ② 打节奏 → ① 编写：把行文本拼回整首文本
+    pub fn to_write(&mut self) {
+        self.sync_text();
+        self.text_all = self.lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>().join("\n");
+        self.selected = 0;
+        self.char_cursor = 0;
+        self.phase = LyricPhase::Write;
     }
 
     /// 把文本缓冲同步回行文本（保留时间/逐字数组，字符数变化时调整打点数组）
@@ -81,28 +152,6 @@ impl LyricEditorState {
         self.sync_text();
         self.validation = lyrics::validate_with_duration(&self.lines, self.duration);
         self.unpainted = lyrics::unpainted_lines(&self.lines);
-    }
-
-    pub fn add_line(&mut self) {
-        let time = self
-            .lines
-            .get(self.selected.saturating_sub(1))
-            .map(|l| l.time + 2.0)
-            .unwrap_or(0.0);
-        self.lines.insert(self.selected, LyricLine::new(time, String::new()));
-        self.text_buf.insert(self.selected, String::new());
-        self.selected = (self.selected + 1).min(self.lines.len().saturating_sub(1));
-        self.char_cursor = 0;
-    }
-
-    pub fn remove_line(&mut self) {
-        if self.lines.is_empty() {
-            return;
-        }
-        self.lines.remove(self.selected);
-        self.text_buf.remove(self.selected);
-        self.selected = self.selected.saturating_sub(1).min(self.lines.len().saturating_sub(1));
-        self.char_cursor = 0;
     }
 
     /// 用当前播放位置给「当前字」打点，并推进指针；句末自动跳到下一句。
@@ -279,15 +328,98 @@ pub fn ui_lyrics_editor(
         });
     });
     ui.add_space(2.0);
-    ui.label(
-        RichText::new(format!("{} 行歌词", st.lines.len()))
-            .size(11.0)
-            .color(p.text_tertiary),
-    );
+
+    // 阶段指示条（酷狗式：① 编写歌词 → ② 打节奏）
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let w1 = if st.phase == LyricPhase::Write { p.accent } else { p.text_tertiary };
+        let w2 = if st.phase == LyricPhase::Rhythm { p.accent } else { p.text_tertiary };
+        if ui.add(egui::Label::new(RichText::new("① 编写歌词").size(12.0).strong().color(w1))
+            .sense(egui::Sense::click())).clicked()
+        {
+            st.to_write();
+        }
+        ui.label(RichText::new("→").size(11.0).color(p.text_tertiary));
+        if ui.add(egui::Label::new(RichText::new("② 打节奏").size(12.0).strong().color(w2))
+            .sense(egui::Sense::click())).clicked()
+        {
+            st.to_rhythm();
+        }
+    });
     ui.add_space(4.0);
     hline(ui, p);
 
-    // 工具条
+    if st.phase == LyricPhase::Write {
+        // ===== ① 编写歌词：整首歌词文本编辑 =====
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new("每行一句歌词，可直接粘贴整首歌词。写完后点「下一步：打节奏」。")
+                .size(11.0)
+                .color(p.text_secondary),
+        );
+        ui.add_space(6.0);
+        let lines_count = st.text_all.lines().filter(|s| !s.trim().is_empty()).count();
+        egui::ScrollArea::vertical()
+            .id_salt("lyric_write_text")
+            .max_height(300.0)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut st.text_all)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(12)
+                        .font(egui::TextStyle::Body)
+                        .hint_text("在这里输入或粘贴歌词，每行一句…"),
+                );
+            });
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(format!("{lines_count} 行 · 空行将被忽略"))
+                .size(10.5)
+                .color(p.text_tertiary),
+        );
+        ui.add_space(8.0);
+        hline(ui, p);
+        ui.horizontal(|ui| {
+            if btn(ui, &tr("导入 LRC"), p).clicked() {
+                action = EditorAction::ImportLrc;
+            }
+            if btn(ui, &tr("导入私有格式"), p).clicked() {
+                action = EditorAction::ImportMlrc;
+            }
+            if btn(ui, &tr("自动查找"), p)
+                .on_hover_text("查找同目录同名 .mlrc.json / .lrc")
+                .clicked()
+            {
+                action = EditorAction::AutoFind;
+            }
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if btn_primary(ui, "下一步：打节奏 →", p).clicked() {
+                st.to_rhythm();
+            }
+            if btn(ui, &tr("导出 LRC"), p).clicked() {
+                action = EditorAction::ExportLrc;
+            }
+            if btn(ui, &tr("导出私有格式"), p).clicked() {
+                action = EditorAction::ExportMlrc;
+            }
+        });
+        if !st.validation.is_empty() {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!("校验：{}", st.validation.join("；")))
+                    .size(10.5)
+                    .color(p.warning),
+            );
+        }
+        return action;
+    }
+
+    // ===== ② 打节奏：歌词只读，逐字敲空格 =====
+    ui.add_space(2.0);
+    // 工具条（导入/导出/自动查找）
     ui.horizontal(|ui| {
         if btn(ui, &tr("导入 LRC"), p).clicked() {
             action = EditorAction::ImportLrc;
@@ -332,12 +464,6 @@ pub fn ui_lyrics_editor(
                 .monospace()
                 .color(p.accent),
         );
-        if btn_small(ui, "＋ 行", p).clicked() {
-            st.add_line();
-        }
-        if btn_small(ui, "－ 行", p).clicked() {
-            st.remove_line();
-        }
         if btn_small(ui, "整句均分", p)
             .on_hover_text("按字数把本行时间均分到每个字，便于再微调")
             .clicked()
@@ -347,7 +473,7 @@ pub fn ui_lyrics_editor(
     });
     ui.add_space(3.0);
     ui.label(
-        RichText::new("点字选目标 → 空格打点（跟着唱逐字敲）· 蓝色=已打点，灰色=未打点 · ←→ 移字 · 退格撤销 · ↑↓ 切句")
+        RichText::new("先播放歌曲，点字选目标 → 跟着唱逐字敲空格 · 绿色=已打点，灰色=未打点 · ←→ 移字 · 退格撤销 · ↑↓ 切句")
             .size(10.5)
             .color(p.text_tertiary),
     );
@@ -443,22 +569,6 @@ pub fn ui_lyrics_editor(
             }
         });
 
-    // 改本行文字（次要区域，避免和打点画布抢视觉）
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("改本行文字").size(10.5).color(p.text_tertiary));
-        if st.selected < st.text_buf.len() {
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut st.text_buf[st.selected])
-                    .desired_width(f32::INFINITY)
-                    .font(egui::TextStyle::Body),
-            );
-            if resp.changed() {
-                st.sync_text();
-            }
-        }
-    });
-
     if !st.validation.is_empty() {
         ui.add_space(4.0);
         ui.label(
@@ -482,6 +592,9 @@ pub fn ui_lyrics_editor(
     ui.add_space(8.0);
     hline(ui, p);
     ui.horizontal(|ui| {
+        if btn(ui, "← 上一步：改歌词", p).clicked() {
+            st.to_write();
+        }
         if btn_primary(ui, "保存并关闭", p).clicked() {
             action = EditorAction::Save;
         }
@@ -496,4 +609,52 @@ pub fn ui_lyrics_editor(
 #[allow(dead_code)]
 fn _accent_weak(p: &Palette) -> Color32 {
     p.accent
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn st_with(lines: Vec<LyricLine>) -> LyricEditorState {
+        LyricEditorState::new(1, "测试".into(), lines, String::new())
+    }
+
+    #[test]
+    fn write_to_rhythm_keeps_equal_text_and_resets_changed() {
+        let mut a = LyricLine::new(1.0, "相同".into());
+        a.char_times = vec![1.0, 1.5];
+        let mut st = st_with(vec![a, LyricLine::new(3.0, "旧文本".into())]);
+        assert_eq!(st.phase, LyricPhase::Write);
+
+        // 改第二行文本，删空行
+        st.text_all = "相同\n新文本".into();
+        st.to_rhythm();
+        assert_eq!(st.phase, LyricPhase::Rhythm);
+        assert_eq!(st.lines.len(), 2);
+        // 文本未变：时间/打点保留
+        assert_eq!(st.lines[0].time, 1.0);
+        assert_eq!(st.lines[0].char_times, vec![1.0, 1.5]);
+        // 文本变了：保留行时间、清空打点
+        assert_eq!(st.lines[1].time, 3.0);
+        assert!(st.lines[1].char_times.is_empty());
+    }
+
+    #[test]
+    fn rhythm_to_write_roundtrip() {
+        let mut line = LyricLine::new(1.0, "第一行".into());
+        line.char_times = vec![1.0, 1.2, 1.4];
+        let mut st = st_with(vec![line, LyricLine::new(4.0, "第二行".into())]);
+        st.to_rhythm();
+        st.to_write();
+        assert_eq!(st.phase, LyricPhase::Write);
+        assert_eq!(st.text_all, "第一行\n第二行");
+    }
+
+    #[test]
+    fn set_lines_syncs_both_phases() {
+        let mut st = st_with(vec![]);
+        st.set_lines(vec![LyricLine::new(2.0, "新歌词".into())]);
+        assert_eq!(st.text_all, "新歌词");
+        assert_eq!(st.lines.len(), 1);
+    }
 }
